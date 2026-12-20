@@ -192,10 +192,10 @@ int main() {
     assert(lines.size() == 1 && lines[0].find("n=39 crc=bad") != std::string::npos);
   }
   {
-    // Out-of-range bytes (merged), an equal-address header, an unwrapped HM
-    // frame (checksum not checked) and an idle discard of a partial frame.
+    // Out-of-range bytes (merged), an equal-address header, a classic frame on
+    // the HM bus (XOR checked) and an idle discard of a partial frame.
     auto reader = logged_reader(FrameFormat::HM);
-    const Bytes stream{0xC9, 0xC9, 0x40, 0x40, 0xFE, 0x10, 0x02, 0x80, 0x8A, 0xE6};
+    const Bytes stream{0xC9, 0xC9, 0x40, 0x40, 0xFE, 0x10, 0x02, 0x80, 0x8A, 0xA6};
     assert(feed(reader, stream) == 1);
     auto lines = drain(reader);
     feed(reader, Bytes(AH_PING.begin(), AH_PING.end() - 1));
@@ -205,8 +205,15 @@ int main() {
     assert(lines.size() == 4);
     assert(lines[0] == "RX hm     discard(source) n=2 gap=0ms C9 C9");
     assert(lines[1] == "RX hm     discard(header) n=1 gap=0ms 40");
-    assert(lines[2] == "RX hm     n=7 crc=n/a gap=0ms 40 FE 10 02 80 8A E6");
+    assert(lines[2] == "RX hm     n=7 crc=ok  gap=0ms 40 FE 10 02 80 8A A6");
     assert(lines[3] == "RX hm     discard(idle) n=12 gap=0ms A0 00 10 07 00 08 00 00 FE 00 8A 75");
+  }
+  {
+    // A classic frame with a bad XOR on the HM bus is reported as such.
+    auto reader = logged_reader(FrameFormat::HM);
+    assert(feed(reader, {0x40, 0xFE, 0x10, 0x02, 0x80, 0x8A, 0xE7}) == 1);
+    const auto lines = drain(reader);
+    assert(lines.size() == 1 && lines[0] == "RX hm     n=7 crc=bad gap=0ms 40 FE 10 02 80 8A E7");
   }
   {
     auto reader = logged_reader(FrameFormat::HM);

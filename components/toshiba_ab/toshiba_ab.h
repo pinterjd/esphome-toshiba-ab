@@ -939,12 +939,9 @@ struct DataFrameReader {
           }
         } else {
           crc_valid = frame.validate_crc();
-          // HM frames without the A0:00 wrapper use a checksum that is not
-          // checked, so report it as not applicable.
-          raw_frame_(frame_format_ == FrameFormat::HM ? RawCrc::NA
-                     : crc_valid                      ? RawCrc::OK
-                                                      : RawCrc::BAD,
-                     0, expected_total_);
+          // Classic frames, including those on an HM bus, end in an XOR
+          // checksum that receive_data_frame() enforces.
+          raw_frame_(crc_valid ? RawCrc::OK : RawCrc::BAD, 0, expected_total_);
         }
         complete  = true;
 

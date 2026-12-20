@@ -429,16 +429,17 @@ separately as well.
 Illustrative output (HM; the logger prefix is shown on the first line only):
 
 ```text
-[V][tcc_link.raw:3185]: RX hm     n=13 crc=ok  gap=812ms A0 00 10 07 00 08 00 00 FE 00 8A 75 05
+[V][tcc_link.raw:3234]: RX hm     n=13 crc=ok  gap=812ms A0 00 10 07 00 08 00 00 FE 00 8A 75 05
 RX hm     n=39 crc=ok  gap=57ms A0 00 58 21 00 08 00 00 FE 00 81 35 44 00 00 6A 72 E9 00 55 55 40 00 00 00 76 6E 55 00 00 00 00 00 01 00 00 00 53 B1
 RX hm     discard(idle) n=1 gap=230ms 05
 TX hm     n=13 gap=640ms 40 03 17 08 08 80 EF 00 2C 08 00 02 1D
-RX hm     n=13 crc=n/a echo gap=61ms 40 03 17 08 08 80 EF 00 2C 08 00 02 1D
+RX hm     n=13 crc=ok  echo gap=61ms 40 03 17 08 08 80 EF 00 2C 08 00 02 1D
 ```
 
 - `RX`/`TX`, then the frame format and `n=`, the frame's length in bytes.
-- `crc=ok`, `bad` or `n/a`. `n/a` means the format has no checksum
-  the component checks, such as HM frames without the `A0 00` prefix.
+- `crc=ok` or `bad`: the frame's own checksum. On an HM bus that is the
+  CRC-16 for frames with the `A0 00` prefix and the classic XOR for frames
+  without it (the component drops frames that fail either).
 - `echo` marks a received frame that matches the board's own last
   transmission (the component ignores those).
 - `gap=` is the time since the previous RX or TX line. It is measured when
