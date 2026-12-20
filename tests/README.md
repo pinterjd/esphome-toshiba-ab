@@ -37,6 +37,9 @@ HM sensor-reply checks send the board's real 0x17 query and replay captured
 wrapped 0x1A replies (TA, TCJ, an air handler's TA and a "not available" TO),
 a below-zero TCJ, a reply addressed to another remote, the air handler's 7-byte
 "not available" form and the classic 16-bit fan-speed reply.
+Initial binary-sensor checks verify that Filter Alert and Remote Error publish
+their first decoded value, including false, and that a 0x1C status (which does
+not carry the filter flag) publishes nothing.
 
 ## Estia R32 telemetry
 

@@ -1328,7 +1328,10 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
 
   // sensors  ******************************************
   binary_sensor::BinarySensor *filter_alert_sensor_{nullptr};
-  bool filter_alert_state_{false}; 
+  // Last published states; empty until the first decoded value, so that
+  // value is published even when it is false (otherwise HA shows Unknown).
+  optional<bool> filter_alert_state_;
+  void publish_filter_alert_(bool alert);
   binary_sensor::BinarySensor *connected_binary_sensor_{nullptr};
   ToshibaAbWallMountedLouvreSelect *wall_mounted_louvre_select_{nullptr};
   optional<uint8_t> wall_mounted_louvre_mode_;
@@ -1413,7 +1416,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   optional<uint8_t> estia_first_gen_fault_code_;
   bool estia_first_gen_fault_refresh_pending_{true};
   bool estia_first_gen_master_online_{false};
-  bool remote_error_active_{false};
+  optional<bool> remote_error_active_;
   uint8_t remote_error_autoreset_attempts_{0};
   bool remote_error_autoreset_give_up_logged_{false};
 
