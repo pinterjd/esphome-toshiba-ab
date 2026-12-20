@@ -3214,6 +3214,7 @@ const char *const WAITING = "A0 00 17 0F 00 00 40 08 00 01 37 00 EF 00 14 F5 00 
 const char *const CONFIRM = "A0 00 13 0C 00 00 40 08 00 00 80 00 EF 00 64 01 6F AB";
 const char *const CONFIRM_REPLY = "A0 00 1A 0D 00 08 00 00 40 00 EF 00 80 00 A1 00 64 4D 44";
 const char *const DN_READ = "A0 00 17 0F 00 00 40 08 00 00 80 00 EF 00 14 F5 00 27 00 64 FE";
+// 14 00 27 00 02 00 02: DN 0x27, value 0x00, maximum 0x02. The component never decodes it.
 const char *const DN_READ_REPLY = "A0 00 1A 11 00 08 00 00 40 00 EF 00 80 00 14 00 27 00 02 00 02 85 8D";
 const char *const OTHER_REPLY = "A0 00 1A 0C 00 08 00 00 40 00 EF 00 80 02 1B 21 7F 5B";
 const char *const DN_WRITE = "A0 00 13 0E 00 00 40 08 00 00 80 00 EF 00 15 00 27 01 23 62";
@@ -4021,6 +4022,81 @@ static std::string hm_wrap_text(const std::string &without_crc) {
   return text;
 }
 
+// Log names for the RBC-AWSU52's frames and the lowered head-bus noise.
+static void awsu52_decode_checks() {
+  auto decode = [](const std::string &without_crc, char *detail, size_t size) {
+    const auto f = hm_wire_frame(hex_bytes(hm_wrap_text(without_crc).c_str()));
+    assert(f.validate_hm_crc16());
+    return describe_remote_command(&f, detail, size);
+  };
+  char d[64];
+  // Full state. The two bytes after 55 55 are leftovers, never part of the meaning.
+  const char *leftovers[] = {"00 00", "18 44", "26 BF", "D6 08"};
+  for (const char *x : leftovers) {
+    assert(decode(std::string("A0 00 11 10 00 00 40 08 00 00 4C 09 12 7F 00 55 55 ") + x + " 55", d, sizeof(d)) ==
+           RemoteCommandKind::FULL_STATE);
+    assert(std::string(d) == "b1=09 b2=12 setpoint 28.5 °C");
+  }
+  assert(decode("A0 00 11 10 00 00 40 08 00 00 4C 11 15 6A 00 55 55 00 00 55", d, sizeof(d)) ==
+         RemoteCommandKind::FULL_STATE);
+  assert(std::string(d) == "b1=11 b2=15 setpoint 18.0 °C");  // Silent mode on
+  assert(decode("A0 00 11 10 00 00 40 08 00 00 4C 11 12 6A 00 55 55 00 00 55", d, sizeof(d)) ==
+         RemoteCommandKind::FULL_STATE);
+  assert(std::string(d) == "b1=11 b2=12 setpoint 18.0 °C");  // Silent mode off
+  // The board's own 4C command (33 33 tail) is not the AWSU52's full state.
+  assert(decode("A0 00 11 10 00 00 40 08 00 00 4C 05 60 7F 00 33 33 00 00 00", d, sizeof(d)) ==
+         RemoteCommandKind::OTHER);
+  // Functions.
+  struct Case { const char *data; const char *expected; };
+  const Case functions[] = {
+      {"04 20 00 00 00", "night operation on"}, {"04 00 00 00 00", "night operation off"},
+      {"01 01 00 00 00", "energy saving on"},   {"01 00 00 00 00", "energy saving off"},
+      {"10 80 00 00 00", "soft cooling on"},    {"10 00 00 00 00", "soft cooling off"},
+      {"02 01 00 00 00", "function 0x02 value 0x01"}, {"04 07 00 00 00", "night operation value 0x07"},
+  };
+  for (const auto &c : functions) {
+    assert(decode(std::string("A0 00 11 0C 00 00 40 08 00 00 54 ") + c.data, d, sizeof(d)) ==
+           RemoteCommandKind::FUNCTION);
+    assert(std::string(d) == c.expected);
+  }
+  // Energy-saving percentage and the clock frame.
+  assert(decode("A0 00 11 09 00 00 40 08 00 00 07 C2 50", d, sizeof(d)) == RemoteCommandKind::ENERGY_SAVING_PERCENT);
+  assert(std::string(d) == "80 %");
+  assert(decode("A0 00 11 09 00 00 40 08 00 00 07 C2 4B", d, sizeof(d)) == RemoteCommandKind::ENERGY_SAVING_PERCENT);
+  assert(std::string(d) == "75 %");
+  assert(decode("A0 00 11 0B 00 00 40 08 00 00 24 03 61 00 27", d, sizeof(d)) == RemoteCommandKind::CLOCK);
+  assert(decode("A0 00 11 0B 00 00 40 08 00 00 24 03 61 00 28", d, sizeof(d)) == RemoteCommandKind::OTHER);
+  assert(std::string(d).empty());
+  // A short buffer never overruns.
+  char tiny[4];
+  assert(decode("A0 00 11 0C 00 00 40 08 00 00 54 04 20 00 00 00", tiny, sizeof(tiny)) == RemoteCommandKind::FUNCTION);
+  assert(strlen(tiny) < sizeof(tiny));
+
+  // The head bus master's 49 frame is not a status: nothing changes, whatever <x> is.
+  for (const char *x : {"43", "00"}) {
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    unit.set_master_address(0x03);
+    unit.set_remote_address(0x40);
+    const float target = unit.tcc_state.target_temp;
+    const auto f = hm_wire_frame(hex_bytes(
+        hm_wrap_text(std::string("A0 00 1C 0D 00 08 03 00 FE 00 49 08 03 ") + x + " E9 00 00").c_str()));
+    assert(f.is_hm_wrapped() && f.data[0] == 0x49 && f.data[4] == std::strtoul(x, nullptr, 16));
+    assert(unit.receive_data_frame(&f));
+    assert((std::isnan(target) ? std::isnan(unit.tcc_state.target_temp) : unit.tcc_state.target_temp == target) &&
+           unit.setting_guard_ == TestEstia::SettingGuard::IDLE);
+  }
+  // A classic keepalive on an HM bus (00 FE 10 02 80 8A) is still a keepalive.
+  {
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    unit.set_master_address(0x03);
+    const auto f = hm_wire_frame({0x03, 0xFE, 0x10, 0x02, 0x80, 0x8A, uint8_t(0x03 ^ 0xFE ^ 0x10 ^ 0x02 ^ 0x80 ^ 0x8A)});
+    assert(!f.is_hm_wrapped());
+    assert(unit.receive_data_frame(&f));
+  }
+}
+
 // Function switches (opcode2 0x54), read-backs and the energy-saving percentage.
 static void function_checks() {
   using setting_frames::AH_STATUS_OFF;
@@ -4382,6 +4458,7 @@ int main() {
   setting_mode_checks();
   plausibility_checks();
   power_restore_checks();
+  awsu52_decode_checks();
   function_checks();
   legacy_default_checks();
   TestEstia unit;

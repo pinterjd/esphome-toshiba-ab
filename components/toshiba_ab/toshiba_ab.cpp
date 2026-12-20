@@ -458,6 +458,54 @@ void ToshibaAbClimate::handle_pending_command_ack_(const DataFrame *frame) {
   }
 }
 
+RemoteCommandKind describe_remote_command(const DataFrame *frame, char *detail, size_t size) {
+  if (size > 0)
+    detail[0] = '\0';
+  if (frame->opcode1 != OPCODE_PARAMETER || frame->data_length < 4)
+    return RemoteCommandKind::OTHER;
+  // Canonical HM frames read <opcode2> <pad> <payload ...>, classic ones
+  // <mode> <opcode2> <payload ...>: the payload starts at data[2] either way.
+  const uint8_t opcode2 = frame->is_hm_wrapped() ? frame->data[0] : frame->data[1];
+  const uint8_t *p = frame->data + 2;
+  const size_t n = frame->data_length - 2;
+  if (opcode2 == OPCODE2_SET_TEMP_WITH_FAN && n >= 9 && p[3] == 0x00 && p[4] == 0x55 && p[5] == 0x55) {
+    // Full state: 4C <b1> <b2> <setpoint> 00 55 55 <x> <x> 55. b1 and b2 are
+    // logged raw (09 12 normal, 11 15 Silent mode on, 11 12 off). The two <x>
+    // bytes are leftover buffer bytes of the AWSU52 (the CRC of the preceding
+    // 19-byte monitor reply, else 00 00) and mean nothing: they are ignored
+    // here, and any frame this component builds in this format must send 00 00.
+    snprintf(detail, size, "b1=%02X b2=%02X setpoint %.1f °C", p[0], p[1],
+             static_cast<float>(p[2]) / TEMPERATURE_CONVERSION_RATIO - TEMPERATURE_CONVERSION_OFFSET);
+    return RemoteCommandKind::FULL_STATE;
+  }
+  if (opcode2 == OPCODE2_SAVE) {
+    const char *name = p[0] == 0x04 ? "night operation" : p[0] == 0x01 ? "energy saving"
+                       : p[0] == 0x10 ? "soft cooling" : nullptr;
+    const uint8_t on_value = p[0] == 0x04 ? 0x20 : p[0] == 0x01 ? 0x01 : 0x80;
+    char value[16];
+    if (name != nullptr && p[1] == on_value)
+      snprintf(value, sizeof(value), "on");
+    else if (p[1] == 0x00)
+      snprintf(value, sizeof(value), "off");
+    else
+      snprintf(value, sizeof(value), "value 0x%02X", p[1]);
+    if (name != nullptr)
+      snprintf(detail, size, "%s %s", name, value);
+    else
+      snprintf(detail, size, "function 0x%02X %s", p[0], value);
+    return RemoteCommandKind::FUNCTION;
+  }
+  if (opcode2 == 0x07 && p[0] == 0xC2) {
+    snprintf(detail, size, "%u %%", static_cast<unsigned>(p[1]));
+    return RemoteCommandKind::ENERGY_SAVING_PERCENT;
+  }
+  if (opcode2 == 0x24 && n >= 4 && p[0] == 0x03 && p[1] == 0x61 && p[2] == 0x00 && p[3] == 0x27) {
+    snprintf(detail, size, "24 03 61 00 27");
+    return RemoteCommandKind::CLOCK;
+  }
+  return RemoteCommandKind::OTHER;
+}
+
 void log_data_frame(const std::string &msg, const struct DataFrame *frame, size_t length = 0) {
   std::string res;
   char buf[8];
@@ -2401,7 +2449,12 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
 
       switch (frame->opcode1) {
         case OPCODE_PING: {
-        log_data_frame("PING/ALIVE", frame);
+        if (this->is_hm_variant() && !frame->is_hm_wrapped()) {
+          // Short classic keepalives (00 FE 10 02 80 8A) after a re-init.
+          ESP_LOGV(TAG, "PING/ALIVE (classic frame on an HM bus): %s", frame_to_hex_string(frame).c_str());
+        } else {
+          log_data_frame("PING/ALIVE", frame);
+        }
         this->record_discovered_address_(frame->source, false);
         this->confirm_frame_format_(FrameFormat::NORMAL, "valid keepalive from master");
         if (frame->data_length >= 2 &&
@@ -2475,7 +2528,13 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
           // classic frame never passes the HM offset or the reverse.
           const uint8_t marker_offset = status_marker_offset(frame);
           if (frame->size() <= marker_offset || frame->raw[marker_offset] != 0x81) {
-            log_data_frame("STATUS ignored (marker != 0x81)", frame);
+            // A wall head's own bus also carries the master's 49 frame
+            // (... 49 08 03 <x> E9 00 00, <x> 43 and 00 seen): not a status.
+            if (frame->is_hm_wrapped() && frame->data_length >= 5 && frame->data[0] == 0x49) {
+              ESP_LOGV(TAG, "STATUS ignored (marker 0x49 != 0x81): head master frame, byte 0x%02X", frame->data[4]);
+            } else {
+              ESP_LOGV(TAG, "STATUS ignored (marker != 0x81): %s", frame_to_hex_string(frame).c_str());
+            }
             break;
           }
 
@@ -2631,7 +2690,20 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
       } else if (frame->opcode1 == OPCODE_PARAMETER &&
                  frame->data_length >= 3) {
         // Remote command frames (opcode1 0x11)
-        if (frame->data[1] == 0x4C) {
+        char detail[64];
+        const RemoteCommandKind kind = describe_remote_command(frame, detail, sizeof(detail));
+        if (kind == RemoteCommandKind::FULL_STATE) {
+          log_data_frame("Remote command: full state", frame);
+          ESP_LOGD(TAG, "  full state: %s", detail);
+        } else if (kind == RemoteCommandKind::FUNCTION) {
+          log_data_frame("Remote command: function", frame);
+          ESP_LOGD(TAG, "  function: %s", detail);
+        } else if (kind == RemoteCommandKind::ENERGY_SAVING_PERCENT) {
+          log_data_frame("Remote command: energy saving percent", frame);
+          ESP_LOGD(TAG, "  energy saving percent: %s", detail);
+        } else if (kind == RemoteCommandKind::CLOCK) {
+          log_data_frame("Remote command: clock-related, undecoded", frame);
+        } else if (frame->data[1] == 0x4C) {
           log_data_frame("Remote command: fan/mode/temp change", frame);
         } else if (frame->data[1] == 0x41 && frame->data[2] == 0x02) {
           log_data_frame("Remote command: power off", frame);

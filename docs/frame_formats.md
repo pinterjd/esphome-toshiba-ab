@@ -262,11 +262,11 @@ is our reading of the capture.
 
 | Phase | Frame (wire) | Meaning |
 |---|---|---|
-| Enter | `A0 00 10 08 00 00 40 00 FE 00 61 00 10 FC` ×3 (`10/61`, to `0xFE`) | Observed. The AWSU52 opens the field menu. Every indoor unit in the system stops within a second, including units on other buses. |
+| Enter | `A0 00 10 08 00 00 40 00 FE 00 61 00 10 FC` ×3 (`10/61`, to `0xFE`) | Observed. The AWSU52 opens the field menu. In the DN session every indoor unit in the system stops within a second, including units on other buses. The energy-saving percentage session (15:07–15:10) and the clock-sync session (15:14) stopped the air handler only: the wall head's status still showed power on (`35 44` at 15:10:09 and 15:18:44). |
 | Enter | `A0 00 12 0C 00 00 40 08 00 00 FE 00 EF 00 61 00 82 D3` ×3, then the same with `64` (`12/61`, `12/64`) | Observed, to the master. Inferred: session setup. |
 | Waiting | `A0 00 17 0F 00 00 40 08 00 01 37 00 EF 00 14 F5 00 00 00 03 7A` | Observed, about 20 s, no replies. The byte before opcode2 is `01` (normally `00`) and opcode2 counts down `37`→`31`. The reader drops that byte, so the component recognises the frame by its `EF 00 14 F5` tail with an opcode2 other than `80`. |
 | Confirm | `A0 00 13 0C 00 00 40 08 00 00 80 00 EF 00 64 01 6F AB` → `A0 00 1A 0D 00 08 00 00 40 00 EF 00 80 00 A1 00 64 4D 44` | Observed. |
-| DN read | `A0 00 17 0F 00 00 40 08 00 00 80 00 EF 00 14 F5 00 27 00 64 FE` → `A0 00 1A 11 … 14 00 27 00 02 00 02 85 8D` | Observed. Inferred: DN `0x27` reads `0x0002`. |
+| DN read | `A0 00 17 0F 00 00 40 08 00 00 80 00 EF 00 14 F5 00 27 00 64 FE` → `A0 00 1A 11 … 14 00 27 00 02 00 02 85 8D` | Observed. The reply `14 00 27 00 02 00 02` is DN `0x27`, value `0x00`, maximum `0x02` (the AWSU52 showed `0000` before the write below made it `0001`). |
 | Other reply | `A0 00 1A 0C 00 08 00 00 40 00 EF 00 80 02 1B 21 7F 5B` | Observed, to the AWSU52; meaning unknown. A board at another address ignores it (VERBOSE). |
 | DN write | `A0 00 13 0E 00 00 40 08 00 00 80 00 EF 00 15 00 27 01 23 62` → `… A1 00 15 2F 4A` | Observed. Inferred: DN `0x27` written to `0x01`. |
 | Exit | `A0 00 12 0B 00 00 40 08 00 00 FE 00 EF 00 62 5B E5` ×3, then `A0 00 10 07 00 00 40 00 FE 00 62 FE 39` ×3 (`10/62`) | Observed. The master echoes `A0 00 10 07 00 08 00 00 FE 00 62 1E 43`; a wall head on another bus sends `A0 00 10 07 00 08 03 00 FE 00 62 03 8F`. |
@@ -296,6 +296,37 @@ The component never sends any of these frames. With `frame_format` `normal` or `
   counts toward the A2 back-off; the regular `0x55` temperature report is held until the exit marker; Home Assistant commands
   are dropped with a WARN and the entity is set back to the unit's state.
 - **`A3` reply at any time:** nothing is published or counted, and monitor polling pauses for 60 s.
+
+### AWSU52 frames the log names
+
+The component labels these AWSU52 (`0x40`) frames at DEBUG; nothing depends on them. **Observed** is
+a capture, **inferred** is our reading.
+
+| Frame | Name in the log | Notes |
+|---|---|---|
+| `11/4C` `A0 00 11 10 00 00 40 08 00 00 4C <b1> <b2> <setpoint> 00 55 55 <x> <x> 55` | `Remote command: full state` | Observed. Setpoint is raw / 2 − 35 °C (`7F` = 28.5, `6A` = 18.0). `b1 b2` are logged raw: `09 12` normal, `11 15` with Silent mode (indoor unit) on and the status fan field `44`→`A4`, `11 12` with it off. The two `<x>` bytes are leftover buffer bytes: they equal the CRC of the preceding 19-byte monitor reply (`18 44`, `26 BF`, `D6 08` seen) and are `00 00` when there was none. They carry no meaning, the decoder ignores them, and any frame this component builds in this format must send `00 00`. |
+| `11/54 <function> <value> 00 00 00` | `Remote command: function` | Observed, see [Function frames](#function-frames-1154). `04` night operation, `01` energy saving, `10` soft cooling, any other `function 0xNN`. |
+| `11/07 C2 <percent>` | `Remote command: energy saving percent` | Observed: `50` = 80 %, `4B` = 75 %, `4C` = 76 %. Starts a session. |
+| `11/24 03 61 00 27` | `Remote command: clock-related, undecoded` | Observed when the clock sync was toggled. Starts a session. Meaning inferred from the menu item only. |
+| Head bus, master `A0 00 1C 0D 00 08 03 00 FE 00 49 08 03 <x> E9 00 00` | VERBOSE `STATUS ignored (marker 0x49 != 0x81)` with `<x>` | Observed: `<x>` was `43` at 15:10:09 and `00` at 15:18:44. Not a status (marker `49`); meaning unknown. Was a DEBUG line. |
+| `00 FE 10 02 80 8A E6` (classic, master) | VERBOSE `PING/ALIVE (classic frame on an HM bus)` | Observed after a re-init. Was a DEBUG line. |
+
+Which actions start a session (the units re-initialise and come back off) and which don't:
+
+| Starts a session / re-init | Doesn't |
+|---|---|
+| Entering the field service menu | Energy saving on/off |
+| Changing the energy-saving percentage | Soft cooling on/off |
+| Toggling the clock sync | Night operation on/off |
+| Writing a DN setting | Silent mode (indoor unit) |
+| | Power, setpoint, mode, fan |
+
+**Night operation timer.** The AWSU52 sends `54 04 20` only when its clock crosses the window's start
+time and `54 04 00` at the end. Saving a window that already contains the current time sends nothing.
+With a 24-hour window (start = end) it re-sent `54 04 20` every minute, each one ACKed.
+
+**Open question: the AWSU52 "POWER" bar display** (10 bars). The candidate is the reply to its `E8`
+query (`40:00:15:06:08:E8:00:01:00:9E`), whose data changed `00` → `0F` while heating. Unconfirmed.
 
 ### Function frames (`11/54`)
 

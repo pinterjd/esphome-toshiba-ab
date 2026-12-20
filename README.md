@@ -377,7 +377,9 @@ is skipped.
 ### Field-setting sessions (u-series VRF)
 
 Opening the field menu of an RBC-AWSU52 wired remote (to change DN settings) stops every indoor
-unit in the system, and they come back off. While a session runs, monitor replies are garbage. With
+unit in the system, and they come back off. Changing the energy-saving percentage or toggling the clock
+sync starts a session too, but stopped only the air handler in the captures. Energy saving, soft cooling,
+night operation and Silent mode don't start one. While a session runs, monitor replies are garbage. With
 `frame_format: normal` or `hm`, the component detects the session from the bus
 ([frame details](docs/frame_formats.md#field-setting-sessions-rbc-awsu52-field-menu)) and holds its
 monitor queries, its regular temperature report and Home Assistant commands until the units have
