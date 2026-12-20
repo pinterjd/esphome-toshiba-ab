@@ -156,31 +156,87 @@ These frames are passed through unchanged and must pass the XOR check like any c
 status decoders look for the `0x81` marker by how each frame arrived: `raw[4]` for a frame converted
 from the HM wrapper, `raw[5]` for a classic frame. After the marker the field offsets are the same.
 
-### Sensor replies
+### Sensor replies (service monitor)
 
-The board asks for a sensor with the classic query `SRC:MASTER:17:08:08:80:EF:00:2C:08:00:<ID>:<XOR>`.
-HM indoor units answer temperature IDs HM-wrapped, without the ID:
+The board asks for a sensor with the classic query `SRC:MASTER:17:08:08:80:EF:00:2C:08:00:<code>:<XOR>`.
+This is the query the RBC-AWSU52's service "Monitor function" sends (HM-wrapped, canonical
+`40:00:17:0A:80:00:00:EF:00:2C:08:00:<code>:00`). HM indoor units answer HM-wrapped, without the code:
 
 ```text
-A0:00:1A:0D:00:08:03:00:40:00:EF:00:80:00:2C:00:4A:88:18   TA (0x02) = 0x4A -> 22 °C
-A0:00:1A:0D:00:08:03:00:40:00:EF:00:80:00:A2:00:2C:92:DF   TO (0x61): not available
+A0:00:1A:0D:00:08:03:00:40:00:EF:00:80:00:2C:00:4A:88:18   TA (0x02) = 0x4A = 74 °F
+A0:00:1A:0D:00:08:03:00:40:00:EF:00:80:00:A2:00:2C:92:DF   not available (A2)
 ```
 
-Status `2C` carries a 16-bit value (high byte first); `A2` means the unit has no reading for that ID.
-The reply carries no ID, so it is matched to the board's own outstanding query, and only when
+Status `2C` carries a 16-bit value (high byte first); `A2` means the unit has no reading for that code.
+The reply carries no code, so it is matched to the board's own outstanding query, and only when
 addressed to the board: a wired remote on the same bus (for example an RBC-AWSU52 at `0x40` beside
 the board at `0x41`) polls the same unit, and its replies leave the board's query pending. The
 board keeps one query outstanding and sends them at least 2 s apart.
+
 The value is the service-monitor value, in the units of the unit's service manual. On UL u-series
 VRF models every temperature is whole °F: TA (`0x02`, intake air) `0x48` is 72 °F (22.2 °C), and
-outdoor air read `0x22` while the RBC-AWSU52's Monitor screen showed "outdoor 34 °F". The component
-converts TA and TCJ (`0x03`, coil liquid) to °C as (value − 32) / 1.8. Set
-`monitor_temperature_unit: celsius` for units whose manual lists whole °C (untested). Values are
-treated as signed; no negative reading has been observed yet. Other IDs are published unscaled.
-This applies to every 0x1A reply on an HM bus, HM-wrapped or classic-framed. Status-frame
-temperatures (`0x58` room temperature, `0x55` remote reports: value / 2 − 35 °C) are unaffected. An `A2` reply publishes nothing. After three in a row the code is logged once at INFO and then asked
+outdoor air (`0x19`) read `0x22` while the RBC-AWSU52's Monitor screen showed "outdoor 34 °F". The
+component converts temperatures to °C as (value − 32) / 1.8. Set `monitor_temperature_unit: celsius`
+for units whose manual lists whole °C (untested). Values are treated as signed; no negative reading
+has been observed yet. This applies to every 0x1A reply on an HM bus, HM-wrapped or classic-framed.
+Status-frame temperatures (`0x58` room temperature, `0x55` remote reports: value / 2 − 35 °C) are
+unaffected.
+
+An `A2` reply publishes nothing. After three in a row the code is logged once at INFO and then asked
 at most every 30 minutes; any value resets this.
-Outdoor sensors such as TO (`0x61`) are not supplied by the indoor unit and need a different request.
+
+Outdoor data is relayed by the indoor unit: the AWSU52 asked the air handler for outdoor codes and
+got outdoor values back. Outdoor air (TO) is `0x19` on u-series; `0x61` is not a monitor code there
+and always answers `A2`.
+
+### Monitor codes (u-series VRF, UL models)
+
+Each `sensors:` entry takes an optional `scale:`: `raw`, `temperature` (whole °F, or °C with
+`monitor_temperature_unit: celsius`, published in °C), `div10` (value = raw / 10, the manual's
+"×10"), `mul10` (raw × 10, "×1/10") or `mul100` (raw × 100, "×1/100"). A number is a plain factor,
+as before. On HM an omitted `scale:` is taken from the tables below (`raw` for an unknown code),
+and a number multiplies that default. Other protocols keep raw × factor.
+
+Read on a u-series VRF (air handler line, all units idle in heat):
+
+| Code | Name | Unit / scale | Captured raw → value |
+|---|---|---|---|
+| `02` | Indoor suction air TA | °F ×1 | `0x48` → 72 °F |
+| `03` | Indoor coil TCJ | °F ×1 | `0x4A` → 74 °F |
+| `04` | Indoor coil TC2 | °F ×1 | `0x56` → 86 °F |
+| `05` | Indoor coil TC1 | °F ×1 | `0x5C` → 92 °F |
+| `06` | Indoor discharge TF | °F ×1 | `A2` on the air handler |
+| `07` | Indoor fan speed | rpm ×1 | `A2` on the air handler; about 500–1100 on the wall head |
+| `08` | Indoor PMV opening | pulses ×1/10 (`mul10`) | `0x03` → 30 pulses |
+| `0A` | Connected indoor units | ×1 | 4 |
+| `0B` | Total indoor capacity | tons ×10 (`div10`) | 41 → 4.1 t |
+| `0C` | Outdoor units (manual label unclear) | ×1 | 1 |
+| `0D` | Total outdoor capacity | tons ×10 (`div10`) | 40 → 4.0 t |
+| `10` | High pressure Pd | psi ×10 (`div10`) | `0x048E` → 116.6 psi |
+| `11` | Low pressure Ps | psi ×10 (`div10`) | `0x041C` → 105.2 psi |
+| `12` | Compressor discharge TD | °F ×1 | `0x83` → 131 °F |
+| `14` | Suction TS1 | °F ×1 | `0x46` → 70 °F |
+| `16` | Outdoor heat exchanger TE | °F ×1 | `0x20` → 32 °F |
+| `19` | Outdoor air TO | °F ×1 | `0x22` → 34 °F |
+| `1A` | Liquid side TL1 | °F ×1 | `0x4D` → 77 °F |
+
+`A2` (not available) on that line: `06`, `07` (air handler), `09`, `13`, `15`, `17`, `18`, `1B`–`1E`.
+`0E` (2) and `0F` (7) answered but their meaning is unknown; the component has no entity for them.
+
+From the service manual only, not yet read on a bus:
+
+| Code | Name | Unit / scale |
+|---|---|---|
+| `62` | Outdoor PMV | pulses ×1 |
+| `66` | Compressor current | A ×10 (`div10`) |
+| `68` | Compressor speed | rps ×10 (`div10`) |
+| `6A` | Outdoor fan mode | ×1 |
+| `6B` | Inverter heat sink TH | °F ×1 |
+| `6D` | Fan inverter heat sink | °F ×1 |
+| `B5` | Instantaneous power | W ×1/10 (`mul10`): value = raw × 10 W |
+| `B6` | Integrated energy | Wh ×1/100 (`mul100`): value = raw × 100 Wh |
+
+Single-split and non-VRF units use a different code list (see `complete_example.yaml`).
 
 To send messages, the firmware just uses the normal TCC-Link format and the frames are accepted by the master.
 

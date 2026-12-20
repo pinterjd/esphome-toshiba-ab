@@ -309,6 +309,41 @@ YAML file if you choose to add one.
 
 ## Advanced features and development
 
+### Read unit sensors (service monitor codes)
+
+The board can poll the indoor unit's service-monitor values, the same ones a wired remote's
+Monitor function shows, through `sensors:` under the climate. Outdoor-unit values are relayed by
+the indoor unit, so the board asks its own indoor unit for them. On UL u-series VRF models (HM)
+temperatures are whole °F; the component publishes them in °C. The code table, with the values
+read on a u-series VRF and the codes known only from the service manual, is in
+[docs/frame_formats.md](docs/frame_formats.md#monitor-codes-u-series-vrf-ul-models).
+
+```yaml
+climate:
+  - platform: toshiba_ab
+    frame_format: hm
+    # monitor_temperature_unit: fahrenheit   # default; celsius for non-UL models (untested)
+    sensors:
+      - address: 0x19          # outdoor air TO (u-series VRF)
+        interval: 1min
+        sensor:
+          name: "Outdoor Temperature"
+          unit_of_measurement: "°C"
+          device_class: temperature
+          accuracy_decimals: 1
+      - address: 0x10          # high pressure Pd; HM default scale div10
+        interval: 2min
+        sensor:
+          name: "High Pressure"
+          unit_of_measurement: "psi"
+          accuracy_decimals: 1
+```
+
+`scale:` is optional: `raw`, `temperature`, `div10`, `mul10`, `mul100` or a number. Codes that
+answer "not available" three times in a row are asked again only every 30 minutes. Single-split
+units may use a different code list (see `complete_example.yaml`); on u-series VRF, `0x61` is not
+a monitor code and outdoor air is `0x19`.
+
 ### Send custom raw frames from YAML
 
 The `toshiba_ab.send_raw_frame` action lets ESPHome automations send custom

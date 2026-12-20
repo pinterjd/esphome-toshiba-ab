@@ -127,9 +127,12 @@ climate:
     # --- Optional queries for additional internal AC sensors ---
     # Shared polling supports TCC-Link/HM and TU2C; scale and interval apply to each entry.
     # TU2C uses monitor-function queries; TA at 0x02 is already polled automatically.
+    # scale: raw | temperature | div10 | mul10 | mul100, or a number (a plain factor).
+    # On HM an omitted scale is chosen by code (see docs/frame_formats.md, "Monitor codes");
+    # elsewhere it defaults to 1.0. Codes differ between u-series VRF and single-split units.
     sensors:
-      - address: 0x6A           # Required for every sensor added, in this case, AC current sensor of the external unit
-        scale: 0.1              # default 1.0; here we decode raw/10 as current is reported in deciAmps
+      - address: 0x6A           # Required for every sensor added, in this case, AC current sensor of the external unit (single-split)
+        scale: 0.1              # here we decode raw/10 as current is reported in deciAmps
         interval: 30s           # default 5min
         sensor:
           name: "AC System Current"  #required
@@ -142,12 +145,22 @@ climate:
           device_class: current  #optional but recommended for HA
           state_class: measurement  #optional but recommended for HA
 
-      - address: 0x61        # Required for every sensor added, in this case, outdoor temperature sensor of the external unit
+      - address: 0x19        # outdoor air (TO) on u-series VRF, relayed by the indoor unit (whole °F on UL models)
+        scale: temperature    # optional on HM: 0x19 is a temperature by default; published in °C
+        interval: 1min
         sensor:
           name: "AC System Outdoor Temperature" #required
-          unit_of_measurement: "°C" 
+          unit_of_measurement: "°C"
+          device_class: temperature
+          accuracy_decimals: 1
 
 ################# Available Sensors ##############
+#
+#  u-series VRF (HM, UL models): see docs/frame_formats.md, "Monitor codes".
+#  Temperatures are whole °F there (converted to °C). Outdoor values are relayed by
+#  the indoor unit; outdoor air (TO) is 0x19, and 0x61 answers "not available".
+#
+#  The list below was reported for single-split (non-VRF) units and is unverified here.
 
 ######### indoor unit data #######################
 #
