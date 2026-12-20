@@ -120,6 +120,12 @@ const uint8_t STATUS_FLAG_PREHEATING = 0x02;
 // Observed on a u-series VRF with heating priority: set about 20 s after
 // selecting cool or dry and about 30 s after selecting fan-only.
 const uint8_t STATUS_FLAG_MODE_CONFLICT = 0x04;
+// Louvre position: bits 4..2 of STATUS_DATA_MODEPOWER_BYTE, mirrored in bits
+// 6..4 of a later byte (data[8] in 0x1C, data[10] in 0x58, which carries room
+// temperature and E9 at data[7..8]). 1 = swing; other codes are unit-specific.
+const uint8_t STATUS_LOUVER_MIRROR_BYTE = 8;
+const uint8_t EXTENDED_STATUS_LOUVER_MIRROR_BYTE = 10;
+const uint8_t LOUVER_POSITION_SWING = 1;
 // const uint8_t STATUS_DATA_COOLING_MASK = 0b00001000; // e.g. 48 in
 // 01:52:11:04:80:86:48:01:09 const uint8_t STATUS_DATA_COOLING_SHIFT_BITS = 3;
 // const uint8_t STATUS_DATA_HEATING_MASK = 0b00000001; // e.g. 81 in
@@ -1013,6 +1019,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void set_filter_alert_sensor(binary_sensor::BinarySensor *sensor) { filter_alert_sensor_ = sensor; }
   void set_mode_conflict_binary_sensor(binary_sensor::BinarySensor *sensor) { mode_conflict_binary_sensor_ = sensor; }
   void set_preheating_binary_sensor(binary_sensor::BinarySensor *sensor) { preheating_binary_sensor_ = sensor; }
+  void set_louver_swing_binary_sensor(binary_sensor::BinarySensor *sensor) { louver_swing_binary_sensor_ = sensor; }
+  void set_louver_position_sensor(sensor::Sensor *sensor) { louver_position_sensor_ = sensor; }
   void set_outdoor_temp_sensor(sensor::Sensor *sensor) { outdoor_temp_sensor_ = sensor; }
   void set_dhw_setpoint_sensor(sensor::Sensor *sensor) { dhw_setpoint_sensor_ = sensor; }
   void set_zone1_setpoint_sensor(sensor::Sensor *sensor) { zone1_setpoint_sensor_ = sensor; }
@@ -1349,6 +1357,13 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   optional<bool> mode_conflict_state_;
   binary_sensor::BinarySensor *preheating_binary_sensor_{nullptr};
   optional<bool> preheating_state_;
+  // Read-only louvre state (separate from the writable wall_mounted_louvre select).
+  void decode_louver_broadcast_(const DataFrame *frame);
+  void publish_louver_(uint8_t position);
+  binary_sensor::BinarySensor *louver_swing_binary_sensor_{nullptr};
+  optional<bool> louver_swing_state_;
+  sensor::Sensor *louver_position_sensor_{nullptr};
+  optional<uint8_t> louver_position_state_;
   binary_sensor::BinarySensor *connected_binary_sensor_{nullptr};
   ToshibaAbWallMountedLouvreSelect *wall_mounted_louvre_select_{nullptr};
   optional<uint8_t> wall_mounted_louvre_mode_;

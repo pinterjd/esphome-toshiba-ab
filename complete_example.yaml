@@ -95,6 +95,10 @@ climate:
       name: "AC Mode Conflict"  # mode: cool and dry wait in standby, fan-only keeps running (observed on u-series VRF)
     preheating:                 # On during pre-heat / defrost (hot start); the fan stops meanwhile
       name: "AC Pre-heating"
+    louver_swing:               # Read-only: on while the louvre swings (position code 1)
+      name: "AC Louver Swing"
+    louver_position:            # Read-only raw 3-bit louvre position code (unit-specific; 1 = swing)
+      name: "AC Louver Position"
 
     wall_mounted_louvre:        # Optional addon to select the louvre position, used for wall mounted units with this capability
       name: "AC Louvre"

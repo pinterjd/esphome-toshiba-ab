@@ -2764,6 +2764,74 @@ static void hm_status_extras_checks() {
     both.hm("03:FE:1C:13:81:00:25:64:02:00:7C:00:10:00:00:00:00:00:76:6E:00:00:00");
     assert(conflict.has_state() && !conflict.state);
   }
+  // Item 3: louvre state from 0x1C/0x58 and from the head's louvre broadcast.
+  {
+    HeadUnit unit;
+    binary_sensor::BinarySensor swing;
+    sensor::Sensor position;
+    unit.set_louver_swing_binary_sensor(&swing);
+    unit.set_louver_position_sensor(&position);
+    unsigned swing_publishes = 0, position_publishes = 0;
+    swing.add_on_state_callback([&](bool) { ++swing_publishes; });
+    position.add_on_state_callback([&](float) { ++position_publishes; });
+    unit.hm("03:FE:1C:13:81:00:35:84:00:00:68:00:50:00:00:00:00:00:76:6E:00:00:00");  // default (5)
+    assert(swing.has_state() && !swing.state && swing_publishes == 1);
+    near(position.state, 5);
+    unit.hm("03:FE:1C:13:81:00:35:84:00:00:68:00:50:00:00:00:00:00:76:6E:00:00:00");
+    assert(swing_publishes == 1 && position_publishes == 1);
+    unit.hm("03:FE:1C:13:81:00:25:64:00:00:7C:00:10:00:00:00:00:00:76:6E:00:00:00");  // swing on (1)
+    assert(swing.state && swing_publishes == 2);
+    near(position.state, 1);
+    unit.hm("03:FE:1C:13:81:00:3D:64:00:00:7C:00:70:00:00:00:00:00:76:6E:00:00:00");  // fixed (7)
+    assert(!swing.state);
+    near(position.state, 7);
+    unit.hm("03:FE:1C:13:81:00:4D:64:00:00:68:00:30:00:00:00:00:00:76:6E:00:00:00");  // cool (3)
+    near(position.state, 3);
+    // 0x58: mirror at data[10].
+    unit.classic("03:FE:58:1C:80:81:25:64:02:00:7C:6F:E9:00:10:00:00:00:00:00:76:6E:00:00:00:00:00:00:00:00:00:00:09");
+    assert(swing.state);
+    near(position.state, 1);
+    // Louvre broadcast (HM-wrapped captures) updates at once: fixed, then swing.
+    const auto fixed = hm_wire_frame(hex_bytes("A0 00 10 0A 00 08 03 00 F0 00 4C 21 38 00 E2 1B"));
+    assert(fixed.is_hm_wrapped() && fixed.validate_hm_crc16());
+    assert(unit.receive_data_frame(&fixed));
+    assert(!swing.state);
+    near(position.state, 7);
+    const auto swing_on = hm_wire_frame(hex_bytes("A0 00 10 0A 00 08 03 00 F0 00 4C 21 08 00 54 B9"));
+    assert(swing_on.validate_hm_crc16());
+    const unsigned before = position_publishes;
+    assert(unit.receive_data_frame(&swing_on));
+    assert(swing.state && position_publishes == before + 1);
+    near(position.state, 1);
+    assert(unit.receive_data_frame(&swing_on));  // repeats publish nothing
+    assert(position_publishes == before + 1);
+    // From a source other than the configured master it is ignored.
+    HeadUnit other(0x00, 0x41);
+    binary_sensor::BinarySensor other_swing;
+    sensor::Sensor other_position;
+    other.set_louver_swing_binary_sensor(&other_swing);
+    other.set_louver_position_sensor(&other_position);
+    assert(other.receive_data_frame(&swing_on));
+    assert(!other_swing.has_state() && !other_position.has_state());
+    // A master keep-alive is not a louvre broadcast.
+    const auto ping = hm_wire_frame(HM_MASTER_PING);
+    assert(other.receive_data_frame(&ping));
+    assert(!other_swing.has_state() && !other_position.has_state());
+  }
+  // The air handler's 0x58 publishes no louvre entities unless configured.
+  {
+    HeadUnit unit(0x00, 0x41);
+    binary_sensor::BinarySensor conflict, preheat, swing;
+    sensor::Sensor position;
+    unit.set_mode_conflict_binary_sensor(&conflict);
+    unit.set_preheating_binary_sensor(&preheat);
+    const auto f = hm_wire_frame(hex_bytes("A0 00 58 21 00 08 00 00 FE 00 81 35 44 00 00 6A 72 E9 00 55 55 40 00 00 "
+                                           "00 76 6E 55 00 00 00 00 00 01 00 00 00 53 B1"));
+    assert(unit.receive_data_frame(&f));
+    assert(conflict.has_state() && preheat.has_state());
+    assert(!unit.louver_swing_state_.has_value() && !unit.louver_position_state_.has_value());
+    assert(!swing.has_state() && !position.has_state());
+  }
 }
 
 int main() {

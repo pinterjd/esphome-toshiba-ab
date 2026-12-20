@@ -2056,13 +2056,44 @@ void publish_binary_on_change(binary_sensor::BinarySensor *sensor, optional<bool
   last = value;
   sensor->publish_state(value);
 }
+void publish_code_on_change(sensor::Sensor *sensor, optional<uint8_t> &last, uint8_t value) {
+  if (sensor == nullptr || (last.has_value() && *last == value))
+    return;
+  last = value;
+  sensor->publish_state(value);
+}
 }  // namespace
+
+void ToshibaAbClimate::publish_louver_(uint8_t position) {
+  publish_binary_on_change(this->louver_swing_binary_sensor_, this->louver_swing_state_,
+                           position == LOUVER_POSITION_SWING);
+  publish_code_on_change(this->louver_position_sensor_, this->louver_position_state_, position);
+}
+
+// A wall head announces a louvre change made with its IR remote with three
+// broadcasts ~0.6 s apart, e.g. HM canonical 03:F0:10:05:4C:00:21:08:00:
+// opcode2 0x4C (as the louvre command), then 0x20 | mode, then position << 3.
+// The status frames remain the source of truth; this only updates sooner.
+// Called for 0x10 frames from the configured master.
+__attribute__((noinline)) void ToshibaAbClimate::decode_louver_broadcast_(const DataFrame *frame) {
+  if (this->louver_swing_binary_sensor_ == nullptr && this->louver_position_sensor_ == nullptr)
+    return;
+  if (frame->dest != TOSHIBA_BROADCAST || frame->data_length < 4)
+    return;
+  // opcode2 is data[0] in an HM-converted frame and data[1] in classic framing
+  // (after the mode byte); the louvre bytes are at data[2..3] in both.
+  const uint8_t opcode2 = frame->data[frame->is_hm_wrapped() ? 0 : 1];
+  if (opcode2 != OPCODE2_SET_TEMP_WITH_FAN || (frame->data[2] & 0x20) == 0)
+    return;
+  const uint8_t position = (frame->data[3] >> 3) & 0x07;
+  ESP_LOGD(TAG, "Louvre broadcast from 0x%02X: position %u", frame->source, position);
+  this->publish_louver_(position);
+}
 
 // Read-only fields from 0x1C STATUS and 0x58 EXTENDED STATUS. The caller has
 // checked the 0x81 marker; data[] indices are the same for HM-wrapped and
 // classic frames. Kept out of line so the status handlers' frames stay small.
 __attribute__((noinline)) void ToshibaAbClimate::decode_status_extras_(const DataFrame *frame, bool extended) {
-  (void) extended;
   if (frame->data_length <= STATUS_DATA_FLAGS_BYTE)
     return;
   const uint8_t flags = frame->data[STATUS_DATA_FLAGS_BYTE];
@@ -2070,6 +2101,15 @@ __attribute__((noinline)) void ToshibaAbClimate::decode_status_extras_(const Dat
                            (flags & STATUS_FLAG_MODE_CONFLICT) != 0);
   publish_binary_on_change(this->preheating_binary_sensor_, this->preheating_state_,
                            (flags & STATUS_FLAG_PREHEATING) != 0);
+
+  if (this->louver_swing_binary_sensor_ != nullptr || this->louver_position_sensor_ != nullptr) {
+    const uint8_t position = (frame->data[STATUS_DATA_MODEPOWER_BYTE] >> 2) & 0x07;
+    const uint8_t mirror = extended ? EXTENDED_STATUS_LOUVER_MIRROR_BYTE : STATUS_LOUVER_MIRROR_BYTE;
+    if (frame->data_length > mirror && ((frame->data[mirror] >> 4) & 0x07) != position) {
+      ESP_LOGV(TAG, "Louvre position %u disagrees with mirror byte 0x%02X", position, frame->data[mirror]);
+    }
+    this->publish_louver_(position);
+  }
 }
 
 void ToshibaAbClimate::update_remote_error_(bool active) {
@@ -2141,6 +2181,7 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
       switch (frame->opcode1) {
         case OPCODE_PING: {
         log_data_frame("PING/ALIVE", frame);
+        this->decode_louver_broadcast_(frame);
         this->record_discovered_address_(frame->source, false);
         this->confirm_frame_format_(FrameFormat::NORMAL, "valid keepalive from master");
         if (frame->data_length >= 2 &&
