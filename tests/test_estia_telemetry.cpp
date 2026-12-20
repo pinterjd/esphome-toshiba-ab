@@ -2489,10 +2489,10 @@ static void hm_sensor_reply_checks() {
   };
   const Reply replies[] = {
       // Captured wire frames, CRC-16 trailer included.
-      {0x03, 0x40, 0x02, "A0 00 1A 0D 00 08 03 00 40 00 EF 00 80 00 2C 00 4A 88 18", 22.0f},
-      {0x03, 0x40, 0x03, "A0 00 1A 0D 00 08 03 00 40 00 EF 00 80 00 2C 00 71 07 48", 41.5f},
+      {0x03, 0x40, 0x02, "A0 00 1A 0D 00 08 03 00 40 00 EF 00 80 00 2C 00 4A 88 18", (74 - 32) / 1.8f},
+      {0x03, 0x40, 0x03, "A0 00 1A 0D 00 08 03 00 40 00 EF 00 80 00 2C 00 71 07 48", (113 - 32) / 1.8f},
       {0x03, 0x40, 0x61, "A0 00 1A 0D 00 08 03 00 40 00 EF 00 80 00 A2 00 2C 92 DF", NAN},
-      {0x00, 0x41, 0x02, "A0 00 1A 0D 00 08 00 00 41 00 EF 00 80 00 2C 00 3F 1F 7C", 16.5f},
+      {0x00, 0x41, 0x02, "A0 00 1A 0D 00 08 00 00 41 00 EF 00 80 00 2C 00 3F 1F 7C", (63 - 32) / 1.8f},
   };
   for (const auto &r : replies) {
     TestEstia unit;
@@ -2517,8 +2517,8 @@ static void hm_sensor_reply_checks() {
     assert(unit.crc_failure_count_ == 0);
     if (std::isnan(r.expected)) {
       assert(!polled.has_state() && !intake.has_state());
-      // Logged once per sensor, not counted as an error.
-      assert(unit.sensor_not_available_logged_.test(r.id));
+      // Counted towards the A2 back-off, not as an error.
+      assert(unit.monitor_backoff_(r.id)->misses == 1);
     } else {
       near(polled.state, r.expected);
       if (r.id == 0x02) {
@@ -2530,8 +2530,7 @@ static void hm_sensor_reply_checks() {
     }
   }
 
-  // Below zero (TCJ during a defrost): 0x12 -> -6 °C; and the board's YAML
-  // scale still applies on top.
+  // TCJ during a defrost: 0x12 = 18 °F -> -7.8 °C.
   {
     TestEstia unit;
     unit.set_frame_format(FrameFormat::HM);
@@ -2544,9 +2543,45 @@ static void hm_sensor_reply_checks() {
     const auto f = hm_wire_frame(hm_wrap(
         {0xA0, 0x00, 0x1A, 0x0D, 0x00, 0x08, 0x03, 0x00, 0x40, 0x00, 0xEF, 0x00, 0x80, 0x00, 0x2C, 0x00, 0x12}));
     assert(unit.receive_data_frame(&f));
-    near(coil.state, -6.0f);
-    near(hm_sensor_value(0x03, 0x0000), -15.0f);
-    near(hm_sensor_value(0x02, 0x0001), -14.5f);
+    near(coil.state, (18 - 32) / 1.8f);
+    // Whole °F, signed (a negative reading is unverified): -10 °F -> -23.3 °C.
+    near(hm_sensor_value(0x02, 0xFFF6, false), -23.333f);
+    near(hm_sensor_value(0x03, 0x0020, false), 0.0f);
+    near(hm_sensor_value(0x02, 0x0048, false), 22.222f);
+    // monitor_temperature_unit: celsius reads whole °C.
+    near(hm_sensor_value(0x02, 0x0016, true), 22.0f);
+    near(hm_sensor_value(0x02, 0xFFF6, true), -10.0f);
+    // Other IDs stay unscaled.
+    near(hm_sensor_value(0x07, 0x01F9, false), 505.0f);
+  }
+
+  // monitor_temperature_unit: celsius through the receive path, and a
+  // classic-framed TA reply on an HM bus decoded as the same monitor value;
+  // classic TCC-Link keeps signed whole degrees.
+  for (auto format : {FrameFormat::HM, FrameFormat::NORMAL}) {
+    for (bool celsius : {false, true}) {
+      TestEstia unit;
+      unit.set_frame_format(format);
+      unit.set_master_address(0x00);
+      unit.set_remote_address(0x41);
+      unit.set_monitor_temperature_celsius(celsius);
+      sensor::Sensor intake;
+      unit.set_intake_air_temperature_sensor(&intake);
+      unit.last_sensor_query_id_ = 0x02;
+      unit.sensor_query_outstanding_ = true;
+      const auto classic = hm_wire_frame(hex_bytes("00 41 1A 07 80 EF 80 00 2C 00 16 89"));
+      assert(!classic.is_hm_wrapped() && unit.receive_data_frame(&classic));
+      const bool fahrenheit = format == FrameFormat::HM && !celsius;
+      near(intake.state, fahrenheit ? (22 - 32) / 1.8f : 22.0f);
+      if (format == FrameFormat::HM) {
+        unit.last_sensor_query_id_ = 0x02;
+        unit.sensor_query_outstanding_ = true;
+        const auto wrapped = hm_wire_frame(hm_wrap(
+            {0xA0, 0x00, 0x1A, 0x0D, 0x00, 0x08, 0x00, 0x00, 0x41, 0x00, 0xEF, 0x00, 0x80, 0x00, 0x2C, 0x00, 0x16}));
+        assert(unit.receive_data_frame(&wrapped));
+        near(intake.state, celsius ? 22.0f : (22 - 32) / 1.8f);
+      }
+    }
   }
 
   // A reply addressed to another remote (e.g. the wired AWSU52 at 0x40 on the
@@ -2583,7 +2618,7 @@ static void hm_sensor_reply_checks() {
       assert(!f.is_hm_wrapped() && f.validate_crc());
       assert(unit.receive_data_frame(&f));
       assert(!unit.sensor_query_outstanding_ && !rpm.has_state());
-      assert(unit.sensor_not_available_logged_.test(0x07));
+      assert(unit.monitor_backoff_(0x07)->misses == i + 1);
     }
     assert(unit.crc_failure_count_ == 0);
   }
@@ -3175,6 +3210,214 @@ static void target_range_checks() {
   near(tu2c.target_temperature, 16.0f);
 }
 
+// HM wire 0x1A reply from `src` to `dst`: status 2C with a 16-bit value, or A2.
+static DataFrame hm_monitor_reply(uint8_t src, uint8_t dst, uint16_t value, bool available = true) {
+  std::vector<uint8_t> wire{0xA0, 0x00, 0x1A, 0x0D, 0x00, 0x08, src, 0x00, dst, 0x00, 0xEF, 0x00, 0x80, 0x00};
+  if (available) {
+    wire.insert(wire.end(), {0x2C, uint8_t(value >> 8), uint8_t(value)});
+  } else {
+    wire.insert(wire.end(), {0xA2, 0x00, 0x2C});
+  }
+  const auto f = hm_wire_frame(hm_wrap(wire));
+  assert(f.is_hm_wrapped() && f.validate_hm_crc16());
+  return f;
+}
+
+static void hm_monitor_setup(TestEstia &unit) {
+  unit.set_frame_format(FrameFormat::HM);
+  unit.set_master_address(0x00);
+  unit.set_remote_address(0x41);
+  unit.set_autonomous(false);
+  unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
+  unit.announce_ack_received_ = true;
+  unit.read_only_ = false;
+}
+
+// Answer the board's outstanding query for `id` with `reply`.
+static void hm_monitor_answer(TestEstia &unit, uint8_t id, const DataFrame &reply) {
+  unit.last_sensor_query_id_ = id;
+  unit.sensor_query_outstanding_ = true;
+  assert(unit.receive_data_frame(&reply));
+  assert(!unit.sensor_query_outstanding_ && unit.last_sensor_query_id_ == 0xFF);
+}
+
+// HM service-monitor codes (air handler 0x00, board 0x41), scales and back-off.
+static void hm_monitor_checks() {
+  // Default scale by code, from tonight's captures.
+  struct Code {
+    uint8_t id;
+    uint16_t raw;
+    float expected;
+  };
+  const Code codes[] = {
+      {0x02, 0x0048, 22.222f},  // TA 72 °F
+      {0x03, 0x004A, 23.333f},  // TCJ 74 °F
+      {0x05, 0x005C, 33.333f},  // TC1 92 °F
+      {0x19, 0x0022, 1.111f},   // TO 34 °F
+      {0x12, 0x0083, 55.0f},    // TD 131 °F
+      {0x1A, 0x004D, 25.0f},    // TL1 77 °F
+      {0x10, 0x048E, 116.6f},   // Pd psi x10
+      {0x11, 0x041C, 105.2f},   // Ps psi x10
+      {0x0B, 0x0029, 4.1f},     // total indoor capacity, tons x10
+      {0x08, 0x0003, 30.0f},    // PMV pulses x1/10
+      {0x0A, 0x0004, 4.0f},     // connected indoor units
+      {0xB5, 0x0010, 160.0f},   // power W x1/10 (manual only)
+      {0xB6, 0x0012, 1800.0f},  // energy Wh x1/100 (manual only)
+      {0x0E, 0x0002, 2.0f},     // unknown: raw
+  };
+  for (const auto &c : codes) {
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    sensor::Sensor intake, polled;
+    unit.set_intake_air_temperature_sensor(&intake);
+    unit.add_polled_sensor(c.id, 1.0f, 0, &polled);
+    hm_monitor_answer(unit, c.id, hm_monitor_reply(0x00, 0x41, c.raw));
+    near(polled.state, c.expected);
+    assert(intake.has_state() == (c.id == 0x02));
+    if (c.id == 0x02) near(intake.state, c.expected);
+  }
+
+  // Explicit scales, and a legacy numeric factor on top of the default.
+  {
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    sensor::Sensor raw, div10, mul10, mul100, temp, factor;
+    unit.add_polled_sensor(0x10, 1.0f, 0, &raw, uint8_t(MonitorScale::RAW));
+    unit.add_polled_sensor(0x10, 0.1f, 0, &div10, uint8_t(MonitorScale::DIV10));
+    unit.add_polled_sensor(0x10, 10.0f, 0, &mul10, uint8_t(MonitorScale::MUL10));
+    unit.add_polled_sensor(0x10, 100.0f, 0, &mul100, uint8_t(MonitorScale::MUL100));
+    unit.add_polled_sensor(0x10, 1.0f, 0, &temp, uint8_t(MonitorScale::TEMPERATURE));
+    unit.add_polled_sensor(0x10, 2.0f, 0, &factor);
+    hm_monitor_answer(unit, 0x10, hm_monitor_reply(0x00, 0x41, 0x048E));
+    near(raw.state, 1166.0f);
+    near(div10.state, 116.6f);
+    near(mul10.state, 11660.0f);
+    near(mul100.state, 116600.0f);
+    near(temp.state, (1166 - 32) / 1.8f);
+    near(factor.state, 233.2f);
+  }
+
+  // celsius and a negative value.
+  {
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    unit.set_monitor_temperature_celsius(true);
+    sensor::Sensor to;
+    unit.add_polled_sensor(0x19, 1.0f, 0, &to);
+    hm_monitor_answer(unit, 0x19, hm_monitor_reply(0x00, 0x41, 0x0016));
+    near(to.state, 22.0f);
+    unit.set_monitor_temperature_celsius(false);
+    hm_monitor_answer(unit, 0x19, hm_monitor_reply(0x00, 0x41, 0xFFF6));
+    near(to.state, -23.333f);
+  }
+
+  // A2: nothing published; three in a row back off to every 30 minutes; a
+  // later success resets.
+  for (uint8_t id : {uint8_t(0x07), uint8_t(0x02)}) {
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    sensor::Sensor intake, polled;
+    unit.set_intake_air_temperature_sensor(&intake);
+    if (id != 0x02) unit.add_polled_sensor(id, 1.0f, 0, &polled);
+    unsigned publishes = 0;
+    (id == 0x02 ? intake : polled).add_on_state_callback([&](float) { ++publishes; });
+    auto *backoff = unit.monitor_backoff_(id);
+    assert(backoff != nullptr);
+    for (uint8_t i = 1; i <= MONITOR_BACKOFF_MISSES; ++i) {
+      assert(unit.enqueue_sensor_query_(id));
+      unit.pending_count_ = 0;
+      hm_monitor_answer(unit, id, hm_monitor_reply(0x00, 0x41, 0, false));
+      assert(backoff->misses == i);
+    }
+    assert(publishes == 0);
+    assert(!unit.enqueue_sensor_query_(id));
+    backoff->last_poll_ms = millis() - MONITOR_BACKOFF_INTERVAL_MS + 1000;
+    assert(!unit.enqueue_sensor_query_(id));
+    backoff->last_poll_ms = millis() - MONITOR_BACKOFF_INTERVAL_MS;
+    assert(unit.enqueue_sensor_query_(id));  // The 30-minute retry.
+    unit.pending_count_ = 0;
+    assert(!unit.enqueue_sensor_query_(id));
+    hm_monitor_answer(unit, id, hm_monitor_reply(0x00, 0x41, 0, false));
+    assert(backoff->misses == MONITOR_BACKOFF_MISSES + 1 && publishes == 0);
+    assert(!unit.enqueue_sensor_query_(id));
+    // A successful reply resets the back-off.
+    hm_monitor_answer(unit, id, hm_monitor_reply(0x00, 0x41, 0x0048));
+    assert(backoff->misses == 0 && publishes == 1);
+    assert(unit.enqueue_sensor_query_(id));
+  }
+
+  // A reply to the AWSU52 at 0x40 never satisfies the board's (0x41)
+  // outstanding query; a reply with no query outstanding is ignored too.
+  {
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    sensor::Sensor to;
+    unit.add_polled_sensor(0x19, 1.0f, 0, &to);
+    unit.send_sensor_query(0x19);
+    assert(unit.sensor_query_outstanding_ && unit.last_sensor_query_id_ == 0x19);
+    const auto theirs = hm_monitor_reply(0x00, 0x40, 0x0022);
+    assert(unit.receive_data_frame(&theirs));
+    assert(unit.sensor_query_outstanding_ && unit.last_sensor_query_id_ == 0x19 && !to.has_state());
+    const auto theirs_a2 = hm_monitor_reply(0x00, 0x40, 0, false);
+    assert(unit.receive_data_frame(&theirs_a2));
+    assert(unit.sensor_query_outstanding_ && unit.monitor_backoff_(0x19)->misses == 0);
+    const auto theirs_classic = hm_wire_frame(hex_bytes("00 40 1A 07 80 EF 80 00 2C 00 22 BC"));
+    assert(unit.receive_data_frame(&theirs_classic));
+    assert(unit.sensor_query_outstanding_ && !to.has_state());
+    const auto ours = hm_monitor_reply(0x00, 0x41, 0x0022);
+    assert(unit.receive_data_frame(&ours));
+    assert(!unit.sensor_query_outstanding_);
+    near(to.state, 1.111f);
+    // Nothing outstanding: an addressed reply publishes nothing.
+    const auto stray = hm_monitor_reply(0x00, 0x41, 0x0050);
+    assert(unit.receive_data_frame(&stray));
+    near(to.state, 1.111f);
+  }
+
+  // One query at a time, at least 2 s apart.
+  {
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    assert(unit.enqueue_sensor_query_(0x19) && unit.enqueue_sensor_query_(0x12));
+    unit.last_sensor_query_ms_ = millis() - MONITOR_QUERY_SPACING_MS;
+    unit.drain_sensor_query_queue_();
+    assert(unit.write_queue_.size() == 1 && unit.last_sensor_query_id_ == 0x19);
+    unit.write_queue_ = {};
+    unit.drain_sensor_query_queue_();  // Still outstanding.
+    assert(unit.write_queue_.empty());
+    const auto ours = hm_monitor_reply(0x00, 0x41, 0x0022);
+    assert(unit.receive_data_frame(&ours) && !unit.sensor_query_outstanding_);
+    unit.drain_sensor_query_queue_();  // Answered, but within 2 s.
+    assert(unit.write_queue_.empty());
+    unit.last_sensor_query_ms_ = millis() - MONITOR_QUERY_SPACING_MS;
+    unit.drain_sensor_query_queue_();
+    assert(unit.write_queue_.size() == 1 && unit.last_sensor_query_id_ == 0x12);
+  }
+
+  // Classic TCC-Link keeps its decoding: raw times the numeric factor, with
+  // no default table.
+  {
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    unit.set_frame_format(FrameFormat::NORMAL);
+    sensor::Sensor pd, scaled, ta;
+    unit.add_polled_sensor(0x10, 1.0f, 0, &pd);
+    unit.add_polled_sensor(0x10, 0.1f, 0, &scaled, uint8_t(MonitorScale::DIV10));
+    unit.set_intake_air_temperature_sensor(&ta);
+    unit.last_sensor_query_id_ = 0x10;
+    unit.sensor_query_outstanding_ = true;
+    const auto pd_reply = hm_wire_frame(hex_bytes("00 41 1A 07 80 EF 80 00 2C 04 8E 15"));
+    assert(unit.receive_data_frame(&pd_reply));
+    near(pd.state, 1166.0f);
+    near(scaled.state, 116.6f);
+    unit.last_sensor_query_id_ = 0x02;
+    unit.sensor_query_outstanding_ = true;
+    const auto ta_reply = hm_wire_frame(hex_bytes("00 41 1A 07 80 EF 80 00 2C FF FE 9E"));
+    assert(unit.receive_data_frame(&ta_reply));
+    near(ta.state, -2.0f);
+  }
+}
+
 int main() {
   zone_mode_capability_checks();
   new (&App) Application();
@@ -3211,6 +3454,7 @@ int main() {
   hm_registration_checks();
   four_byte_command_ack_checks();
   target_range_checks();
+  hm_monitor_checks();
   TestEstia unit;
   unit.set_frame_format(FrameFormat::A0);
   ToshibaAbEstiaZoneClimate z1(&unit), z2(&unit, 2);

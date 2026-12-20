@@ -1107,9 +1107,10 @@ bool ToshibaAbClimate::is_tu2c_registration_query_(const DataFrame &frame) const
          frame.raw[4] == 0x49 && frame.raw[5] == 0x0D;
 }
 
-void ToshibaAbClimate::add_polled_sensor(uint8_t id, float scale, uint32_t interval_ms, sensor::Sensor *sensor) {
+void ToshibaAbClimate::add_polled_sensor(uint8_t id, float scale, uint32_t interval_ms, sensor::Sensor *sensor,
+                                         uint8_t mode) {
   const size_t sensor_index = this->polled_sensors_.size();
-  PolledSensor ps{ id, scale, interval_ms, sensor };
+  PolledSensor ps{id, static_cast<MonitorScale>(mode), {}, scale, interval_ms, sensor};
   this->polled_sensors_.push_back(ps);
 
   // Schedule this sensor's periodic query.
@@ -1135,8 +1136,28 @@ void ToshibaAbClimate::add_polled_sensor(uint8_t id, float scale, uint32_t inter
       this->read_only_switch_->publish_state(this->read_only_);
 }
 
+// Back-off state of a monitor code: TA (0x02) has its own, other codes use
+// their first `sensors:` entry. nullptr for an unconfigured code.
+MonitorBackoff *ToshibaAbClimate::monitor_backoff_(uint8_t id) {
+  if (id == 0x02)
+    return &this->intake_air_backoff_;
+  for (auto &ps : this->polled_sensors_) {
+    if (ps.id == id)
+      return &ps.backoff;
+  }
+  return nullptr;
+}
+
 bool ToshibaAbClimate::enqueue_sensor_query_(uint8_t id) {
   if (this->read_only_) return false;
+
+  // A code that keeps answering A2 is asked at most every 30 minutes.
+  MonitorBackoff *backoff = this->monitor_backoff_(id);
+  if (backoff != nullptr && backoff->misses >= MONITOR_BACKOFF_MISSES) {
+    const uint32_t now = millis();
+    if (now - backoff->last_poll_ms < MONITOR_BACKOFF_INTERVAL_MS) return false;
+    backoff->last_poll_ms = now;
+  }
 
   if (this->sensor_query_outstanding_ && this->last_sensor_query_id_ == id) return false;
   if (this->pending_count_ >= MAX_PENDING_SENSOR_QUERIES) {
@@ -1240,6 +1261,11 @@ void ToshibaAbClimate::drain_sensor_query_queue_() {
   if (this->sensor_query_outstanding_) return;
   if (this->pending_count_ == 0) return;
   if (this->write_queue_.size() >= WRITE_QUEUE_THROTTLE) return;
+  // One Normal/HM query at a time, and no more often than every 2 s.
+  const FrameFormat format = this->data_reader.frame_format();
+  if ((format == FrameFormat::NORMAL || format == FrameFormat::HM) &&
+      millis() - this->last_sensor_query_ms_ < MONITOR_QUERY_SPACING_MS)
+    return;
 
   const uint8_t next = this->pending_sensor_queries_[this->pending_head_];
   this->pending_head_ = (this->pending_head_ + 1) & (MAX_PENDING_SENSOR_QUERIES - 1);
@@ -1249,9 +1275,14 @@ void ToshibaAbClimate::drain_sensor_query_queue_() {
 
 
 void ToshibaAbClimate::publish_polled_sensor_value_(uint8_t id, uint16_t raw, bool signed_value) {
-  const float value = signed_value || id == 0x02
-                          ? static_cast<float>(static_cast<int16_t>(raw))
-                          : static_cast<float>(raw);
+  // On an HM bus a classic-framed reply carries the same monitor value as an
+  // HM-wrapped one; other formats keep their own decoding.
+  if (this->data_reader.frame_format() == FrameFormat::HM) {
+    this->publish_hm_monitor_value_(id, raw);
+    return;
+  }
+  const float value =
+      signed_value || id == 0x02 ? static_cast<float>(static_cast<int16_t>(raw)) : static_cast<float>(raw);
   this->publish_polled_sensor_state_(id, value);
   ESP_LOGD(TAG, "Sensor id=0x%02X raw=0x%04X -> %.3f", id, raw, value);
 }
@@ -1268,14 +1299,48 @@ void ToshibaAbClimate::publish_polled_sensor_state_(uint8_t id, float value) {
   }
 }
 
-// An A2 reply means the unit has no reading for this ID (for example an
-// outdoor sensor asked of an indoor unit). Nothing is published and it is not
-// an error; log it once per sensor so regular polling does not flood the log.
+// Publish an HM monitor reply to TA and every `sensors:` entry for `id`, each
+// with its own scale, and end any A2 back-off for the code.
+void ToshibaAbClimate::publish_hm_monitor_value_(uint8_t id, uint16_t raw) {
+  const bool celsius = this->monitor_temperature_celsius_;
+  if (id == 0x02) {
+    this->intake_air_backoff_.misses = 0;
+    this->intake_air_temperature_ = hm_monitor_temperature(raw, celsius);
+    if (this->intake_air_temperature_sensor_ != nullptr)
+      this->intake_air_temperature_sensor_->publish_state(this->intake_air_temperature_);
+  }
+  for (auto &ps : this->polled_sensors_) {
+    if (ps.id != id)
+      continue;
+    ps.backoff.misses = 0;
+    const float value = ps.mode == MonitorScale::AUTO
+                            ? hm_monitor_value(hm_monitor_default_scale(id), raw, celsius) * ps.scale
+                            : hm_monitor_value(ps.mode, raw, celsius);
+    if (ps.sensor != nullptr)
+      ps.sensor->publish_state(value);
+  }
+  ESP_LOGD(TAG, "Monitor id=0x%02X raw=0x%04X (HM)", id, raw);
+}
+
+// An A2 reply means the unit has no reading for this ID (for example a
+// sensor the unit does not have). Nothing is published and it is not an
+// error. After MONITOR_BACKOFF_MISSES in a row the code is polled at most
+// every 30 minutes until it answers again.
 void ToshibaAbClimate::note_sensor_not_available_(uint8_t id) {
-  if (this->sensor_not_available_logged_.test(id))
+  MonitorBackoff *backoff = this->monitor_backoff_(id);
+  if (backoff == nullptr) {
+    ESP_LOGV(TAG, "0x1A: sensor id=0x%02X not available (A2)", id);
     return;
-  this->sensor_not_available_logged_.set(id);
-  ESP_LOGD(TAG, "0x1A: sensor id=0x%02X not available from this unit (A2)", id);
+  }
+  if (backoff->misses < UINT8_MAX)
+    backoff->misses++;
+  if (backoff->misses == MONITOR_BACKOFF_MISSES) {
+    backoff->last_poll_ms = millis();
+    ESP_LOGI(TAG, "0x1A: sensor id=0x%02X not available (A2 %u times); polling it every %u min", id,
+             MONITOR_BACKOFF_MISSES, static_cast<unsigned>(MONITOR_BACKOFF_INTERVAL_MS / 60000));
+  } else {
+    ESP_LOGV(TAG, "0x1A: sensor id=0x%02X not available (A2)", id);
+  }
 }
 
 // Kept out of process_sensor_value_() so the classic path's stack frame does
@@ -1290,19 +1355,11 @@ __attribute__((noinline)) bool ToshibaAbClimate::process_hm_sensor_value_(const 
   if (frame->data_length < 8 || frame->data[0] != 0xEF || frame->data[1] != 0x00 || frame->data[2] != 0x00 ||
       frame->data[3] != this->command_mode_write_ || frame->data[4] != 0x00)
     return false;
-  // The reply carries no ID, so only one addressed to this board can belong
-  // to our outstanding query (another remote, e.g. a wired 0x40, may poll too).
-  if (frame->dest != this->remote_address_) {
-    ESP_LOGV(TAG, "0x1A for 0x%02X ignored (this remote is 0x%02X)", frame->dest, this->remote_address_);
-    return true;
-  }
+  // Addressing and the outstanding query were checked by process_sensor_value_().
   if (frame->data[5] == 0xA2) {
     this->note_sensor_not_available_(prev_id);
-  } else if (frame->data[5] == 0x2C && prev_id != 0xFF) {
-    const uint16_t raw = (static_cast<uint16_t>(frame->data[6]) << 8) | frame->data[7];
-    const float value = hm_sensor_value(prev_id, raw);
-    this->publish_polled_sensor_state_(prev_id, value);
-    ESP_LOGD(TAG, "Sensor id=0x%02X raw=0x%04X -> %.3f (HM)", prev_id, raw, value);
+  } else if (frame->data[5] == 0x2C) {
+    this->publish_hm_monitor_value_(prev_id, (static_cast<uint16_t>(frame->data[6]) << 8) | frame->data[7]);
   } else {
     ESP_LOGW(TAG, "0x1A HM reply with status 0x%02X, last_id=0x%02X", frame->data[5], prev_id);
     log_raw_data("0x1A unrecognized (HM)", frame->raw, frame->size());
@@ -1328,6 +1385,17 @@ void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
              frame->source, this->master_address_, prev_id);
     this->sensor_query_outstanding_ = false;
     this->last_sensor_query_id_     = 0xFF;
+    return;
+  }
+
+  // HM: the reply carries no ID, so it can only answer this board's own
+  // outstanding query, and only when addressed to it (another remote, e.g. a
+  // wired RBC-AWSU52 at 0x40, polls the same unit). Anything else leaves the
+  // outstanding query pending.
+  if (this->data_reader.frame_format() == FrameFormat::HM &&
+      (frame->dest != this->remote_address_ || !this->sensor_query_outstanding_ || prev_id == 0xFF)) {
+    ESP_LOGV(TAG, "0x1A for 0x%02X ignored (this remote is 0x%02X, query 0x%02X)", frame->dest,
+             this->remote_address_, prev_id);
     return;
   }
 

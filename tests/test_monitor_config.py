@@ -1,0 +1,51 @@
+"""Generate real ESPHome configurations to verify the HM monitor options."""
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+import yaml
+
+root = Path(__file__).resolve().parents[1]
+work = root / "work"
+work.mkdir(exist_ok=True)
+
+
+def generate(temp, index, climate):
+    build = temp / f"build-{index}"
+    config = {
+        "esphome": {"name": "monitor-config-test", "build_path": str(build)},
+        "host": {}, "logger": {"baud_rate": 0},
+        "external_components": [{"source": {"type": "local", "path": str(root / "components")}}],
+        "uart": {"port": "/dev/null", "baud_rate": 2400, "parity": "EVEN"},
+        "climate": [{"platform": "toshiba_ab", "name": "AC", **climate}],
+    }
+    path = temp / f"case-{index}.yaml"
+    path.write_text(yaml.safe_dump(config))
+    subprocess.run([sys.executable, "-m", "esphome", "compile", "--only-generate", str(path)], check=True)
+    return (build / "src/main.cpp").read_text()
+
+
+with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
+    temp = Path(temp)
+    # monitor_temperature_unit defaults to fahrenheit (no setter call).
+    source = generate(temp, 0, {"frame_format": "hm"})
+    assert "set_monitor_temperature_celsius" not in source
+    source = generate(temp, 1, {"frame_format": "hm", "monitor_temperature_unit": "celsius"})
+    assert "set_monitor_temperature_celsius(true)" in source
+    # scale: a name gives its MonitorScale and the factor other formats use; a
+    # number stays a plain factor; omitted is AUTO with factor 1.0.
+    def item(address, **extra):
+        return {"address": address, "interval": "1min", "sensor": {"name": f"S{address}"}, **extra}
+
+    source = generate(temp, 2, {"frame_format": "hm", "sensors": [
+        item(0x19), item(0x10, scale="div10"), item(0x08, scale="MUL10"), item(0xB6, scale="mul100"),
+        item(0x03, scale="temperature"), item(0x0E, scale="raw"), item(0x6A, scale=0.1),
+    ]})
+    calls = re.findall(r"add_polled_sensor\((\d+), ([\d.e+-]+)f?, uint32_t\((\d+)\), \w+, (\d+)\)", source)
+    assert [(int(a), float(f), int(m)) for a, f, _, m in calls] == [
+        (0x19, 1.0, 0), (0x10, 0.1, 3), (0x08, 10.0, 4), (0xB6, 100.0, 5),
+        (0x03, 1.0, 2), (0x0E, 1.0, 1), (0x6A, 0.1, 0),
+    ], calls
+print("Monitor configuration checks passed")
