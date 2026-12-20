@@ -3049,6 +3049,16 @@ static void hm_monitor_checks() {
       {0xB5, 0x0010, 160.0f},   // power W x1/10 (manual only)
       {0xB6, 0x0012, 1800.0f},  // energy Wh x1/100 (manual only)
       {0x0E, 0x0002, 2.0f},     // unknown: raw
+      // Read on a u-series VRF, raw by default.
+      {0x6F, 0x0028, 40.0f},    // outdoor unit capacity, tons x10
+      {0xB0, 0x0001, 1.0f},     // heat/cool recovery control
+      {0xB8, 0x270F, 9999.0f},  // termination resistor: 9999 none
+      {0xB9, 0x0001, 1.0f},     // communications protocol
+      {0xBA, 0x0001, 1.0f},     // U line speed
+      {0xBB, 0x0000, 0.0f},     // demand control
+      {0x66, 0x0067, 10.3f},    // compressor current, A x10
+      {0x68, 0x01A1, 41.7f},    // compressor speed, rps x10
+      {0x6B, 0x004C, 24.444f},  // compressor heat sink 76 °F
   };
   for (const auto &c : codes) {
     TestEstia unit;
@@ -4022,6 +4032,26 @@ static std::string hm_wrap_text(const std::string &without_crc) {
   return text;
 }
 
+// Monitor code 0xFF clears the outdoor unit's check code on an HM bus: never queried.
+static void monitor_code_ff_checks() {
+  {
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    assert(!unit.enqueue_sensor_query_(0xFF));
+    assert(unit.pending_count_ == 0);
+    sensor::Sensor polled;
+    unit.add_polled_sensor(0xFF, 1.0f, 0, &polled);
+    assert(!unit.enqueue_sensor_query_(0xFF) && unit.pending_count_ == 0);
+    assert(unit.enqueue_sensor_query_(0xFE) && unit.pending_count_ == 1);
+  }
+  {
+    // Other formats keep their behaviour.
+    TestEstia unit;
+    unit.set_frame_format(FrameFormat::NORMAL);
+    assert(unit.enqueue_sensor_query_(0xFF) && unit.pending_count_ == 1);
+  }
+}
+
 // Log names for the RBC-AWSU52's frames and the lowered head-bus noise.
 static void awsu52_decode_checks() {
   auto decode = [](const std::string &without_crc, char *detail, size_t size) {
@@ -4458,6 +4488,7 @@ int main() {
   setting_mode_checks();
   plausibility_checks();
   power_restore_checks();
+  monitor_code_ff_checks();
   awsu52_decode_checks();
   function_checks();
   legacy_default_checks();

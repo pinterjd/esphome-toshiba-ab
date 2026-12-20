@@ -218,7 +218,7 @@ Read on a u-series VRF (air handler line, all units idle in heat):
 | `04` | Indoor coil TC2 | °F ×1 | `0x56` → 86 °F |
 | `05` | Indoor coil TC1 | °F ×1 | `0x5C` → 92 °F |
 | `06` | Indoor discharge TF | °F ×1 | `A2` on the air handler |
-| `07` | Indoor fan speed | rpm ×1 | `A2` on the air handler; about 500–1100 on the wall head |
+| `07` | Indoor fan speed | rpm ×1 | `A2` on the air handler; 1100 on the wall head |
 | `08` | Indoor PMV opening | pulses ×1/10 (`mul10`) | `0x03` → 30 pulses |
 | `0A` | Connected indoor units | ×1 | 4 |
 | `0B` | Total indoor capacity | tons ×10 (`div10`) | 41 → 4.1 t |
@@ -233,20 +233,46 @@ Read on a u-series VRF (air handler line, all units idle in heat):
 | `1A` | Liquid side TL1 | °F ×1 | `0x4D` → 77 °F |
 
 `A2` (not available) on that line: `06`, `07` (air handler), `09`, `13`, `15`, `17`, `18`, `1B`–`1E`.
-`0E` (2) and `0F` (7) answered but their meaning is unknown; the component has no entity for them.
 
-From the service manual only, not yet read on a bus:
+**Scans of 2026-12-20.** A full scan of all 256 codes on each bus (compressor
+running, 640 s each): 40 codes answered, 216 answered `A2`, no timeouts and no `A3`. The second table
+is what the scan read at the outdoor unit and the remaining codes, air handler / wall head:
 
-| Code | Name | Unit / scale |
-|---|---|---|
-| `62` | Outdoor PMV | pulses ×1 |
-| `66` | Compressor current | A ×10 (`div10`) |
-| `68` | Compressor speed | rps ×10 (`div10`) |
-| `6A` | Outdoor fan mode | ×1 |
-| `6B` | Inverter heat sink TH | °F ×1 |
-| `6D` | Fan inverter heat sink | °F ×1 |
-| `B5` | Instantaneous power | W ×1/10 (`mul10`): value = raw × 10 W |
-| `B6` | Integrated energy | Wh ×1/100 (`mul100`): value = raw × 100 Wh |
+| Code | Name | Unit / scale | Air handler | Wall head |
+|---|---|---|---|---|
+| `07` | Indoor fan speed | rpm ×1 | `A2` | 1100 |
+| `62` | Outdoor PMV | pulses ×1 | 175 | 158 |
+| `66` | Compressor current | A ×10 (`div10`) | 10.3 A | 12.8 A |
+| `68` | Compressor speed | rps ×10 (`div10`) | 41.7 | 50.9 |
+| `6A` | Outdoor fan mode | ×1 | 16 | 16 |
+| `6B` | Compressor inverter heat sink TH | °F ×1 | 76 | 72 |
+| `6D` | Fan inverter heat sink | °F ×1 | 67 | 63 |
+| `6F` | Outdoor unit capacity | tons ×10 (raw by default; `scale: div10` gives tons) | 4.0 | 4.0 |
+| `B0` | Heat/cool recovery control | 0 normal, 1 recovery | 0 | 0 |
+| `B5` | Instantaneous power | W ×1/10 (`mul10`): value = raw × 10 W | 2180 W | 2920 W |
+| `B6` | Integrated energy | Wh ×1/100 (`mul100`): value = raw × 100 Wh | 0 | 1200 Wh |
+| `B8` | Termination resistor setting | indoor address, 9999 = none | 1 | 1 |
+| `B9` | Communications protocol | 0 TCC-LINK, 1 TU2C-LINK | 1 | 1 |
+| `BA` | U line speed | 0 9600 bps, 1 19200 bps | 1 | 1 |
+| `BB` | Demand control | 0 off, 1 on | 0 | 0 |
+| `FF` | Clears the outdoor unit check code | **a command, never polled**, see below | 5 (countdown) | 5 (countdown) |
+
+`B9` (TU2C-LINK) and `BA` (19200 bps) describe the indoor–outdoor U line, while the AB remote bus
+carries HM frames: they are not this bus's protocol. `6F`, `B0`, `B8`, `B9`, `BA` and `BB` are in the
+`vrf_u_series` table with the raw scale, so `sensors:` entries work.
+
+Answered, but not in the manual, so their meaning is unknown and the component has no entity for
+them (air handler / wall head): `0E` 2/2, `0F` 7/7, `BD` 0/0, `BE` 2/2, `CF` 20/20, `E1` 20/20, `E2` 0/0,
+`ED` 0/`A2`, `FB` 2000/1400.
+
+The manual lists `00` and `01` (room temperature for control / from the remote), `F3` (filter hours),
+`F9` (TSA) and `FA` (TOA), but all of them answered `A2` on both buses.
+
+**Code `FF` is a command.** On the AWSU52, selecting monitor code `FF` clears the outdoor unit's check
+code: the display counts `0005` → `0000` at 5 s intervals and the error is cleared at `0000`
+(described in the MCY-MUB0**8HS2P-UL installation manual). The component therefore never queries
+it on an HM bus: a `sensors:` entry with address `0xFF` is a configuration error, and a runtime
+request for it is refused with a warning.
 
 Single-split and non-VRF units use a different code list (see `complete_example.yaml`).
 

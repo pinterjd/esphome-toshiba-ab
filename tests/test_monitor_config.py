@@ -116,4 +116,13 @@ with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
         except subprocess.CalledProcessError:
             continue
         raise AssertionError(f"functions accepted on {fmt}")
+    # Monitor code 0xFF clears the outdoor unit's check code: not a sensor on HM.
+    try:
+        generate(temp, 14, {"frame_format": "hm", "sensors": [item(0xFF)]})
+    except subprocess.CalledProcessError:
+        pass
+    else:
+        raise AssertionError("sensors: 0xFF accepted on hm")
+    generate(temp, 15, {"frame_format": "normal", "sensors": [item(0xFF)]})  # other formats unchanged
+    generate(temp, 16, {"frame_format": "hm", "sensors": [item(0xFE)]})
 print("Monitor configuration checks passed")

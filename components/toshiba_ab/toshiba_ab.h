@@ -454,8 +454,8 @@ inline MonitorScale hm_monitor_generic_scale(uint8_t id) {
 }
 
 // Default scale of an HM monitor code, from the u-series (UL) service manual.
-// Codes 0x02-0x1A were read on a u-series VRF; 0x62-0x6D, 0xB5 and 0xB6 are
-// from the manual only. Unknown codes are raw.
+// Codes 0x02-0x1A and 0x62-0xBB (see docs/frame_formats.md) were read on a
+// u-series VRF. Unknown codes are raw.
 inline MonitorScale hm_monitor_default_scale(uint8_t id) {
   switch (id) {
     case 0x02:  // TA, indoor suction air
@@ -483,6 +483,14 @@ inline MonitorScale hm_monitor_default_scale(uint8_t id) {
       return MonitorScale::MUL10;
     case 0xB6:  // integrated energy, Wh x1/100
       return MonitorScale::MUL100;
+    // Read on a u-series VRF, no scaling defined (use `scale:` to change):
+    case 0x6F:  // outdoor unit capacity, tons x10 (`scale: div10` gives tons)
+    case 0xB0:  // heat/cool recovery control, 0 normal, 1 recovery
+    case 0xB8:  // termination resistor setting: indoor address, 9999 none
+    case 0xB9:  // communications protocol, 0 TCC-LINK, 1 TU2C-LINK
+    case 0xBA:  // U line speed, 0 9600 bps, 1 19200 bps
+    case 0xBB:  // demand control, 0 off, 1 on
+      return MonitorScale::RAW;
     default:
       return MonitorScale::RAW;
   }
@@ -514,6 +522,10 @@ inline float hm_sensor_value(uint8_t id, uint16_t raw, MonitorUnit unit) {
 static constexpr uint8_t MONITOR_BACKOFF_MISSES = 3;
 static constexpr uint32_t MONITOR_BACKOFF_INTERVAL_MS = 30UL * 60UL * 1000UL;
 static constexpr uint32_t MONITOR_QUERY_SPACING_MS = 2000;
+// On an HM u-series bus, selecting monitor code 0xFF on the AWSU52 clears the
+// outdoor unit's check code (the display counts down and the error is gone):
+// it is a command, and is never queried.
+static constexpr uint8_t MONITOR_CODE_CLEAR_CHECK_CODE = 0xFF;
 
 enum class FrameFormat : uint8_t {
   NORMAL = 0,

@@ -1227,6 +1227,11 @@ MonitorBackoff *ToshibaAbClimate::monitor_backoff_(uint8_t id) {
 
 bool ToshibaAbClimate::enqueue_sensor_query_(uint8_t id) {
   if (this->read_only_) return false;
+  // 0xFF clears the outdoor unit's check code on an HM bus: never poll it.
+  if (id == MONITOR_CODE_CLEAR_CHECK_CODE && this->data_reader.frame_format() == FrameFormat::HM) {
+    ESP_LOGW(TAG, "Monitor code 0xFF clears the outdoor unit's check code; not queried");
+    return false;
+  }
 
   // A code that keeps answering A2 is asked at most every 30 minutes.
   MonitorBackoff *backoff = this->monitor_backoff_(id);

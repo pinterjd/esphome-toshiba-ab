@@ -387,6 +387,13 @@ def _validate_wall_mounted_louvre(config):
         raise cv.Invalid("zone2_climate requires frame_format: a0")
     if CONF_CURVE_SHIFT in config and config[CONF_FRAME_FORMAT] != "estia":
         raise cv.Invalid("curve_shift requires frame_format: estia (first-generation R410A)")
+    if config[CONF_FRAME_FORMAT] == "hm":
+        for item in config.get(CONF_SENSORS, []):
+            if item[CONF_ADDRESS] == 0xFF:
+                raise cv.Invalid(
+                    "sensors: address 0xFF can't be polled: on a u-series VRF monitor code 0xFF is a command that "
+                    "clears the outdoor unit's check code (the error is cleared and the display counts down)"
+                )
     if CONF_FUNCTIONS in config and config[CONF_FRAME_FORMAT] not in ("auto", "n", "normal", "tcc-link", "hm"):
         raise cv.Invalid("functions requires a Normal or HM bus (frame_format: auto, normal or hm)")
     if CONF_SILENT_MODE in config and config[CONF_FRAME_FORMAT] != "estia":
