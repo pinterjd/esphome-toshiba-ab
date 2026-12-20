@@ -189,6 +189,11 @@ Outdoor data is relayed by the indoor unit: the AWSU52 asked the air handler for
 got outdoor values back. Outdoor air (TO) is `0x19` on u-series; `0x61` is not a monitor code there
 and always answers `A2`.
 
+On HM, temperature codes answer `FF E1` when the unit has no reading. This was observed for TA
+and TCJ on both units during a field-setting session; read as a value it is −31 °F (−35 °C). The
+component treats it as "not available" on every code with the temperature scale. It is not counted
+as an A2, and polling continues normally.
+
 ### Monitor codes (u-series VRF, UL models)
 
 Each `sensors:` entry takes an optional `scale:`: `raw`, `temperature` (whole °F, or °C with

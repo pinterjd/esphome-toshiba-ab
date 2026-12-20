@@ -1014,9 +1014,32 @@ void ToshibaAbClimate::send_regular_remote_temperature_() {
   const bool sensor_reading = this->ext_temp_sensor_ && this->ext_temp_sensor_->has_state() &&
                               std::isfinite(this->ext_temp_sensor_->state);
   float temperature = 20.0f;
-  if (sensor_reading) temperature = this->ext_temp_sensor_->state;
-  else if (std::isfinite(this->intake_air_temperature_)) temperature = this->intake_air_temperature_ - 0.5f;
-  else if (std::isfinite(this->target_temperature)) temperature = this->target_temperature;
+  if (tu2c) {
+    if (sensor_reading)
+      temperature = this->ext_temp_sensor_->state;
+    else if (std::isfinite(this->intake_air_temperature_))
+      temperature = this->intake_air_temperature_ - 0.5f;
+    else if (std::isfinite(this->target_temperature))
+      temperature = this->target_temperature;
+  } else {
+    // Normal/HM: the external sensor if plausible, else TA - 0.5 while the
+    // last accepted TA is under 10 minutes old, else the target. Never send
+    // a value outside the valid range.
+    const float lo = this->intake_air_valid_min_, hi = this->intake_air_valid_max_;
+    auto valid = [lo, hi](float t) { return std::isfinite(t) && t >= lo && t <= hi; };
+    if (sensor_reading && valid(this->ext_temp_sensor_->state)) {
+      temperature = this->ext_temp_sensor_->state;
+    } else if (std::isfinite(this->intake_air_temperature_) &&
+               millis() - this->intake_air_good_ms_ < TA_LAST_GOOD_MAX_AGE_MS &&
+               valid(this->intake_air_temperature_ - 0.5f)) {
+      temperature = this->intake_air_temperature_ - 0.5f;
+    } else if (valid(this->target_temperature)) {
+      temperature = this->target_temperature;
+    } else {
+      ESP_LOGV(TAG, "Regular temperature report skipped: no plausible temperature");
+      return;
+    }
+  }
   const uint8_t raw = temp_celcius_to_payload(temperature);
   DataFrame cmd{};
   if (tu2c) {
@@ -1292,34 +1315,97 @@ void ToshibaAbClimate::publish_polled_sensor_value_(uint8_t id, uint16_t raw, bo
 
 void ToshibaAbClimate::publish_polled_sensor_state_(uint8_t id, float value) {
   if (id == 0x02) {
+    // TU2C keeps its unfiltered TA.
+    if (this->data_reader.frame_format() != FrameFormat::TU2C && !this->accept_intake_air_(value, 0))
+      return;
     this->intake_air_temperature_ = value;
     if (this->intake_air_temperature_sensor_ != nullptr)
       this->intake_air_temperature_sensor_->publish_state(value);
   }
   for (auto &ps : this->polled_sensors_) {
-    if (ps.id == id && ps.sensor != nullptr)
+    if (ps.id == id && ps.sensor != nullptr && this->accept_polled_value_(ps, value * ps.scale, 0, false))
       ps.sensor->publish_state(value * ps.scale);
   }
+}
+
+// TA plausibility (Normal/HM): valid range, then a jump filter. A step of
+// more than 8 °C from the last accepted value is held and accepted only if
+// the next reading is within 1 °C of it. Rejected or held readings are not
+// published and do not replace the last good value. The first rejection of
+// an episode logs at INFO, repeats at VERBOSE.
+bool ToshibaAbClimate::accept_intake_air_(float value, uint16_t raw) {
+  const char *why = nullptr;
+  if (!std::isfinite(value) || value < this->intake_air_valid_min_ || value > this->intake_air_valid_max_) {
+    why = "outside the valid range";
+  } else if (std::isfinite(this->intake_air_temperature_) &&
+             std::fabs(value - this->intake_air_temperature_) > TA_JUMP_HOLD_C) {
+    if (std::isfinite(this->intake_air_held_) && std::fabs(value - this->intake_air_held_) <= TA_JUMP_CONFIRM_C) {
+      why = nullptr;  // The step is confirmed.
+    } else {
+      this->intake_air_held_ = value;
+      why = "a jump, held for confirmation";
+    }
+  }
+  if (why != nullptr) {
+    if (!this->intake_air_rejecting_) {
+      ESP_LOGI(TAG, "TA (0x02) raw=0x%04X %.1f °C rejected: %s", raw, value, why);
+    } else {
+      ESP_LOGV(TAG, "TA (0x02) raw=0x%04X %.1f °C rejected: %s", raw, value, why);
+    }
+    this->intake_air_rejecting_ = true;
+    return false;
+  }
+  this->intake_air_held_ = NAN;
+  this->intake_air_rejecting_ = false;
+  this->intake_air_good_ms_ = millis();
+  return true;
+}
+
+// The FF E1 sentinel (HM temperature codes) and the entry's optional
+// valid_range. Logged like TA: INFO once per episode, then VERBOSE.
+bool ToshibaAbClimate::accept_polled_value_(PolledSensor &ps, float value, uint16_t raw, bool sentinel) {
+  const bool below = std::isfinite(ps.valid_min) && value < ps.valid_min;
+  const bool above = std::isfinite(ps.valid_max) && value > ps.valid_max;
+  if (!sentinel && !below && !above) {
+    ps.rejecting = false;
+    return true;
+  }
+  if (!ps.rejecting) {
+    ESP_LOGI(TAG, "Sensor 0x%02X raw=0x%04X %.1f rejected: %s", ps.id, raw, value,
+             sentinel ? "not available (FF E1)" : "outside valid_range");
+  } else {
+    ESP_LOGV(TAG, "Sensor 0x%02X raw=0x%04X rejected", ps.id, raw);
+  }
+  ps.rejecting = true;
+  return false;
 }
 
 // Publish an HM monitor reply to TA and every `sensors:` entry for `id`, each
 // with its own scale, and end any A2 back-off for the code.
 void ToshibaAbClimate::publish_hm_monitor_value_(uint8_t id, uint16_t raw) {
   const bool celsius = this->monitor_temperature_celsius_;
+  // TA is a temperature, so FF E1 means "not available", and its value
+  // passes the TA plausibility checks before it is stored or published.
+  bool ta_ok = true;
   if (id == 0x02) {
     this->intake_air_backoff_.misses = 0;
-    this->intake_air_temperature_ = hm_monitor_temperature(raw, celsius);
-    if (this->intake_air_temperature_sensor_ != nullptr)
-      this->intake_air_temperature_sensor_->publish_state(this->intake_air_temperature_);
+    const float ta = hm_monitor_temperature(raw, celsius);
+    ta_ok = this->accept_intake_air_(raw == MONITOR_TEMPERATURE_SENTINEL ? NAN : ta, raw);
+    if (ta_ok) {
+      this->intake_air_temperature_ = ta;
+      if (this->intake_air_temperature_sensor_ != nullptr)
+        this->intake_air_temperature_sensor_->publish_state(ta);
+    }
   }
   for (auto &ps : this->polled_sensors_) {
     if (ps.id != id)
       continue;
     ps.backoff.misses = 0;
-    const float value = ps.mode == MonitorScale::AUTO
-                            ? hm_monitor_value(hm_monitor_default_scale(id), raw, celsius) * ps.scale
-                            : hm_monitor_value(ps.mode, raw, celsius);
-    if (ps.sensor != nullptr)
+    const MonitorScale scale = ps.mode == MonitorScale::AUTO ? hm_monitor_default_scale(id) : ps.mode;
+    const float value = ps.mode == MonitorScale::AUTO ? hm_monitor_value(scale, raw, celsius) * ps.scale
+                                                      : hm_monitor_value(scale, raw, celsius);
+    const bool sentinel = scale == MonitorScale::TEMPERATURE && raw == MONITOR_TEMPERATURE_SENTINEL;
+    if (ta_ok && this->accept_polled_value_(ps, value, raw, sentinel) && ps.sensor != nullptr)
       ps.sensor->publish_state(value);
   }
   ESP_LOGD(TAG, "Monitor id=0x%02X raw=0x%04X (HM)", id, raw);

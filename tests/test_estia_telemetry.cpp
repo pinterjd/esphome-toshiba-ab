@@ -778,6 +778,10 @@ static void intake_air_temperature_checks() {
   long_reply.data_length = 9;
   const uint8_t long_data[] = {0x80, 0xEF, 0x00, 0x2C, 0x08, 0x00, 0x02, 0xFF, 0xFE};
   std::copy(std::begin(long_data), std::end(long_data), long_reply.data);
+  // -2 °C is outside the default TA range and a jump from 27; widen the
+  // range and drop the last good value to test signed decoding alone.
+  unit.set_intake_air_valid_range(-40.0f, 60.0f);
+  unit.intake_air_temperature_ = NAN;
   unit.process_sensor_value_(&long_reply);
   near(intake.state, -2.0f);
   near(yaml_ta.state, -4.0f);
@@ -980,6 +984,7 @@ static void regular_temperature_checks() {
     normal.announce_ack_received_ = true;
     normal.current_temperature = 10.0f;
     normal.intake_air_temperature_ = 24.0f;
+    normal.intake_air_good_ms_ = millis();
     normal.send_regular_remote_temperature_();
     assert(normal.write_queue_.size() == 1);
     auto command = normal.write_queue_.front();
@@ -2565,6 +2570,7 @@ static void hm_sensor_reply_checks() {
       unit.set_master_address(0x00);
       unit.set_remote_address(0x41);
       unit.set_monitor_temperature_celsius(celsius);
+      unit.set_intake_air_valid_range(-40.0f, 60.0f);  // 22 °F is -5.6 °C, below the default 0-45
       sensor::Sensor intake;
       unit.set_intake_air_temperature_sensor(&intake);
       unit.last_sensor_query_id_ = 0x02;
@@ -3177,6 +3183,7 @@ static void hm_monitor_checks() {
     unit.last_sensor_query_id_ = 0x02;
     unit.sensor_query_outstanding_ = true;
     const auto ta_reply = hm_wire_frame(hex_bytes("00 41 1A 07 80 EF 80 00 2C FF FE 9E"));
+    unit.set_intake_air_valid_range(-40.0f, 60.0f);  // -2 °C is outside the default 0-45
     assert(unit.receive_data_frame(&ta_reply));
     near(ta.state, -2.0f);
   }
@@ -3367,6 +3374,7 @@ static void setting_mode_checks() {
     unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
     unit.announce_ack_received_ = true;
     unit.read_only_ = false;
+    unit.target_temperature = 22.0f;
     unit.send_regular_remote_temperature_();
     assert(unit.write_queue_.size() == 1);
     unit.write_queue_ = {};
@@ -3394,6 +3402,148 @@ static void setting_mode_checks() {
     f.data[1] = 0x61;
     unit.observe_setting_session_(&f);
     assert(!unit.setting_guard_active_());
+  }
+}
+
+// Plausibility: TA range and jump filter, FF E1, last-good age, 0x55
+// source order, per-sensor valid_range.
+static uint8_t report_payload(float c) { return static_cast<uint8_t>(std::lround((c + 35.0f) * 2.0f)); }
+
+static void plausibility_checks() {
+  using namespace setting_frames;
+  // FF E1 to TA and TCJ on the head bus. The head bus sees no enter frames, so
+  // the guard is not active: the checks alone keep -35 °C out.
+  {
+    TestEstia unit;
+    unit.set_frame_format(FrameFormat::HM);
+    unit.set_master_address(0x03);
+    unit.set_remote_address(0x40);
+    unit.set_autonomous(false);
+    unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
+    unit.announce_ack_received_ = true;
+    unit.read_only_ = false;
+    sensor::Sensor intake, tcj;
+    std::vector<float> published;
+    intake.add_on_state_callback([&](float v) { published.push_back(v); });
+    tcj.add_on_state_callback([&](float v) { published.push_back(v); });
+    unit.set_intake_air_temperature_sensor(&intake);
+    unit.add_polled_sensor(0x03, 1.0f, 0, &tcj);
+    // A good TA first.
+    unit.last_sensor_query_id_ = 0x02;
+    unit.sensor_query_outstanding_ = true;
+    assert(unit.receive_data_frame(&static_cast<const DataFrame &>(hm_monitor_reply(0x03, 0x40, 0x0048))));
+    assert(published.size() == 1);
+    near(unit.intake_air_temperature_, (72 - 32) / 1.8f);
+    for (uint8_t id : {uint8_t(0x02), uint8_t(0x03), uint8_t(0x02)}) {
+      unit.last_sensor_query_id_ = id;
+      unit.sensor_query_outstanding_ = true;
+      assert(feed(unit, HEAD_TA_GARBAGE));
+      assert(!unit.sensor_query_outstanding_);
+    }
+    assert(published.size() == 1);
+    near(unit.intake_air_temperature_, (72 - 32) / 1.8f);
+    // The 0x55 report uses the last good TA - 0.5, never the garbage.
+    unit.send_regular_remote_temperature_();
+    assert(unit.write_queue_.size() == 1);
+    const uint8_t sent = unit.write_queue_.front().data[3];
+    assert(sent == report_payload(unit.intake_air_temperature_ - 0.5f) && sent != 0x08);
+    unit.write_queue_ = {};
+    // After 10 minutes the last good TA is too old: the target is used.
+    unit.intake_air_good_ms_ = millis() - TA_LAST_GOOD_MAX_AGE_MS;
+    unit.target_temperature = 21.0f;
+    unit.send_regular_remote_temperature_();
+    assert(unit.write_queue_.front().data[3] == report_payload(21.0f));
+    unit.write_queue_ = {};
+    // Nothing plausible: nothing is sent.
+    unit.target_temperature = NAN;
+    unit.send_regular_remote_temperature_();
+    assert(unit.write_queue_.empty());
+    // An external sensor out of range falls back to TA.
+    sensor::Sensor room;
+    unit.set_ext_temp_source(&room);
+    room.publish_state(-35.0f);
+    unit.intake_air_good_ms_ = millis();
+    unit.send_regular_remote_temperature_();
+    assert(unit.write_queue_.front().data[3] == report_payload(unit.intake_air_temperature_ - 0.5f));
+    unit.write_queue_ = {};
+    room.publish_state(23.0f);
+    unit.send_regular_remote_temperature_();
+    assert(unit.write_queue_.front().data[3] == report_payload(23.0f));
+  }
+
+  // Range and jump filter, celsius monitor values for readability.
+  {
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    unit.set_monitor_temperature_celsius(true);
+    sensor::Sensor intake;
+    std::vector<float> published;
+    intake.add_on_state_callback([&](float v) { published.push_back(v); });
+    unit.set_intake_air_temperature_sensor(&intake);
+    auto ta = [&](int16_t c) {
+      unit.last_sensor_query_id_ = 0x02;
+      unit.sensor_query_outstanding_ = true;
+      assert(unit.receive_data_frame(
+          &static_cast<const DataFrame &>(hm_monitor_reply(0x00, 0x41, static_cast<uint16_t>(c)))));
+    };
+    ta(46);  // Above 45: rejected before any good value.
+    assert(published.empty() && std::isnan(unit.intake_air_temperature_));
+    ta(-1);
+    assert(published.empty());
+    ta(22);
+    assert(published.size() == 1);
+    ta(35);  // +13: held.
+    assert(published.size() == 1);
+    near(unit.intake_air_temperature_, 22.0f);
+    ta(23);  // Not confirmed: the outlier is dropped, 23 accepted.
+    assert(published.size() == 2);
+    near(published.back(), 23.0f);
+    ta(33);  // +10: held,
+    ta(34);  // confirmed within 1 °C: the step is accepted.
+    assert(published.size() == 3);
+    near(published.back(), 34.0f);
+    ta(30);
+    near(published.back(), 30.0f);
+    // A configured range applies.
+    unit.set_intake_air_valid_range(10.0f, 31.0f);
+    ta(32);
+    near(published.back(), 30.0f);
+  }
+
+  // valid_range on another code, and the sentinel on non-TA temperature codes.
+  {
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    sensor::Sensor td, tcj, pd;
+    unit.add_polled_sensor(0x05, 1.0f, 0, &td);  // TD, a temperature code
+    unit.set_last_polled_sensor_valid_range(0.0f, 120.0f);
+    unit.add_polled_sensor(0x03, 1.0f, 0, &tcj);  // no range: open
+    unit.add_polled_sensor(0x10, 1.0f, 0, &pd);   // pressure, not a temperature code
+    auto reply = [&](uint8_t id, uint16_t raw) {
+      unit.last_sensor_query_id_ = id;
+      unit.sensor_query_outstanding_ = true;
+      assert(unit.receive_data_frame(&static_cast<const DataFrame &>(hm_monitor_reply(0x00, 0x41, raw))));
+    };
+    reply(0x05, 0x0100);  // 256 °F = 124.4 °C: above the range
+    assert(!td.has_state());
+    reply(0x05, 0x00D4);  // 212 °F = 100 °C
+    near(td.state, 100.0f);
+    reply(0x05, 0xFFE1);
+    near(td.state, 100.0f);
+    reply(0x03, 0xFFE1);
+    assert(!tcj.has_state());
+    reply(0x03, 0xFFE0);  // -32 °F is a value, the sentinel is exactly FF E1
+    near(tcj.state, (-32 - 32) / 1.8f);
+    reply(0x10, 0xFFE1);  // not a temperature code: published as its value
+    assert(pd.has_state());
+  }
+
+  // TU2C keeps its unfiltered TA.
+  {
+    TestEstia unit;
+    unit.set_frame_format(FrameFormat::TU2C);
+    unit.publish_polled_sensor_state_(0x02, 60.0f);
+    near(unit.intake_air_temperature_, 60.0f);
   }
 }
 
@@ -3434,6 +3584,7 @@ int main() {
   target_range_checks();
   hm_monitor_checks();
   setting_mode_checks();
+  plausibility_checks();
   TestEstia unit;
   unit.set_frame_format(FrameFormat::A0);
   ToshibaAbEstiaZoneClimate z1(&unit), z2(&unit, 2);

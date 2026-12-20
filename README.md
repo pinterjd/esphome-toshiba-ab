@@ -344,6 +344,33 @@ answer "not available" three times in a row are asked again only every 30 minute
 units may use a different code list (see `complete_example.yaml`); on u-series VRF, `0x61` is not
 a monitor code and outdoor air is `0x19`.
 
+With `frame_format: normal` or `hm`, implausible readings are not published:
+
+- **TA (`0x02`, intake air):** a value outside `intake_air_valid_range` (default 0–45 °C) is
+  rejected. A step of more than 8 °C from the last accepted value is held, and accepted only if the
+  next reading is within 1 °C of it. A rejected TA keeps the last good value for the regular
+  temperature report.
+- **Temperature codes:** on HM, the raw value `FF E1` (−31 °F) means "not available" and is never
+  published.
+- **Any `sensors:` entry:** an optional `valid_range` (in published units) drops values outside it.
+
+The first rejection in a row is logged at INFO with the code and raw value, and repeats at VERBOSE.
+
+```yaml
+    intake_air_valid_range: {min: 0, max: 45}   # default
+    sensors:
+      - address: 0x05          # discharge TD
+        valid_range: {min: -20, max: 130}
+        sensor:
+          name: "Discharge Temperature"
+```
+
+The regular temperature report (`0x55`, sent by the header remote or with
+`always_report_temperature`) uses the external sensor if its value is in that range. Otherwise it
+uses the last accepted TA − 0.5 °C if that is under 10 minutes old, and otherwise the target
+temperature. A value outside the range is never sent: with none of the three available, the report
+is skipped.
+
 ### Field-setting sessions (u-series VRF)
 
 Opening the field menu of an RBC-AWSU52 wired remote (to change DN settings) stops every indoor
@@ -357,6 +384,8 @@ settled. It never sends setting frames itself.
 |---|---|---|
 | `setting_mode` | none | Optional binary sensor: on while a session runs or settles. |
 | `setting_mode_settle_time` | `60s` | Wait after the first status following the session's exit. |
+| `intake_air_valid_range` | `{min: 0, max: 45}` | Valid TA and regular temperature report range, °C ([above](#read-unit-sensors-service-monitor-codes)). |
+| `sensors:` … `valid_range` | open | Per-entry valid range in published units. |
 
 ### Send custom raw frames from YAML
 

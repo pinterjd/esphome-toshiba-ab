@@ -224,7 +224,20 @@ struct PolledSensor {
   float scale;                    // scale factor to apply to value
   uint32_t interval_ms;           // polling interval
   sensor::Sensor *sensor;         // target sensor to publish into
+  float valid_min{NAN};           // optional valid_range (published units); NAN: open
+  float valid_max{NAN};
+  bool rejecting{false};  // a rejection was logged at INFO in this episode
 };
+
+// HM monitor temperature codes answer FF E1 (-31 °F) when the unit has no
+// reading, e.g. during a field-setting session: treated as not available.
+static constexpr uint16_t MONITOR_TEMPERATURE_SENTINEL = 0xFFE1;
+// TA plausibility: a step larger than this is held until the next reading
+// confirms it within TA_JUMP_CONFIRM_C; the last good TA feeds the regular
+// temperature report for TA_LAST_GOOD_MAX_AGE_MS.
+static constexpr float TA_JUMP_HOLD_C = 8.0f;
+static constexpr float TA_JUMP_CONFIRM_C = 1.0f;
+static constexpr uint32_t TA_LAST_GOOD_MAX_AGE_MS = 10UL * 60UL * 1000UL;
 
 // CRC-16/MCRF4XX: poly 0x8408 (reflected 0x1021), init 0xFFFF, no final XOR.
 // Used by A0/Estia frames and by the trailer of HM frames, both over the
@@ -1255,6 +1268,18 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void set_setting_mode_settle_time(uint32_t ms) { setting_mode_settle_ms_ = ms; }
   // HM monitor temperatures: whole °F (UL models, default) or whole °C.
   void set_monitor_temperature_celsius(bool celsius) { monitor_temperature_celsius_ = celsius; }
+  // Valid TA (and regular temperature report) range, °C; default 0-45.
+  void set_intake_air_valid_range(float min, float max) {
+    intake_air_valid_min_ = min;
+    intake_air_valid_max_ = max;
+  }
+  // Optional valid range (published units) for the last added `sensors:` entry.
+  void set_last_polled_sensor_valid_range(float min, float max) {
+    if (!polled_sensors_.empty()) {
+      polled_sensors_.back().valid_min = min;
+      polled_sensors_.back().valid_max = max;
+    }
+  }
   bool is_tu2c_registration_ack_(const DataFrame *frame) const;
   bool is_tu2c_registration_query_(const DataFrame &frame) const;
   bool is_announce_ack_frame_(const DataFrame *frame) const;
@@ -1545,6 +1570,13 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void publish_hm_monitor_value_(uint8_t id, uint16_t raw);
   MonitorBackoff *monitor_backoff_(uint8_t id);
   MonitorBackoff intake_air_backoff_;
+  float intake_air_valid_min_{0.0f};
+  float intake_air_valid_max_{45.0f};
+  float intake_air_held_{NAN};      // a jump awaiting confirmation
+  uint32_t intake_air_good_ms_{0};  // when intake_air_temperature_ was accepted
+  bool intake_air_rejecting_{false};
+  bool accept_intake_air_(float value, uint16_t raw);
+  bool accept_polled_value_(PolledSensor &ps, float value, uint16_t raw, bool sentinel);
   bool process_hm_sensor_value_(const DataFrame *frame, uint8_t prev_id);
   void note_sensor_not_available_(uint8_t id);
   // Sensor IDs whose "not available" (A2) reply has been logged once.

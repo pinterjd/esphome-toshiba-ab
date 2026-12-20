@@ -58,6 +58,12 @@ dropped uncounted, and the guard clearing once. They also cover `A3` (busy
 back-off and the guard it starts), both failsafes, the wall-head bus where only
 the master's exit echo is seen (the 0x55 report is held), and that TU2C, Estia
 and A0 ignore the frames.
+Plausibility checks replay the wall head's `FF E1` replies to TA and TCJ
+(nothing published, the 0x55 report keeps the last good TA and never sends
+0x08) and cover the TA range, the jump filter (an outlier is held then
+dropped; a confirmed step is accepted), the 10-minute last-good age, an
+out-of-range external sensor falling back to TA, `valid_range` on another
+code, and the sentinel applying only to temperature codes.
 Initial binary-sensor checks verify that Filter Alert and Remote Error publish
 their first decoded value, including false, and that a 0x1C status (which does
 not carry the filter flag) publishes nothing.

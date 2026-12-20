@@ -55,4 +55,14 @@ with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
     assert "set_setting_mode_settle_time(90000)" in source
     source = generate(temp, 4, {"frame_format": "hm"})
     assert "set_setting_mode" not in source
+    # intake_air_valid_range: default 0-45 emits nothing; a custom range is
+    # passed through. valid_range on a sensors: entry, open ends as NAN.
+    source = generate(temp, 5, {"frame_format": "hm", "intake_air_valid_range": {"min": 5, "max": 40},
+                                "sensors": [item(0x05, valid_range={"min": 0, "max": 120}),
+                                            item(0x03, valid_range={"max": 90}), item(0x12)]})
+    assert "set_intake_air_valid_range(5.0f, 40.0f)" in source, source
+    assert "set_last_polled_sensor_valid_range(0.0f, 120.0f)" in source
+    assert "set_last_polled_sensor_valid_range(NAN, 90.0f)" in source
+    assert source.count("set_last_polled_sensor_valid_range") == 2
+    assert "set_intake_air_valid_range" not in generate(temp, 6, {"frame_format": "hm"})
 print("Monitor configuration checks passed")
