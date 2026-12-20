@@ -429,7 +429,7 @@ separately as well.
 Illustrative output (HM; the logger prefix is shown on the first line only):
 
 ```text
-[V][tcc_link.raw:3183]: RX hm     n=13 crc=ok  gap=812ms A0 00 10 07 00 08 00 00 FE 00 8A 75 05
+[V][tcc_link.raw:3185]: RX hm     n=13 crc=ok  gap=812ms A0 00 10 07 00 08 00 00 FE 00 8A 75 05
 RX hm     n=39 crc=ok  gap=57ms A0 00 58 21 00 08 00 00 FE 00 81 35 44 00 00 6A 72 E9 00 55 55 40 00 00 00 76 6E 55 00 00 00 00 00 01 00 00 00 53 B1
 RX hm     discard(idle) n=1 gap=230ms 05
 TX hm     n=13 gap=640ms 40 03 17 08 08 80 EF 00 2C 08 00 02 1D
@@ -449,10 +449,14 @@ RX hm     n=13 crc=n/a echo gap=61ms 40 03 17 08 08 80 EF 00 2C 08 00 02 1D
   boot), `source` (out-of-range source byte), `header` (source equals
   destination), `length`, `end` (TU2C frame without its closing `A0`),
   `overrun`, `restart` (classic restarted frame), `sync` (bytes before a
-  TU2C/A0 prefix) and `timeout` (A0 inter-byte timeout).
+  TU2C/A0 prefix) and `timeout` (A0 inter-byte timeout). Consecutive discards
+  with the same reason are combined into one line.
 
-Frames longer than the 320-character line are cut short with `..+N` (N bytes
-not shown); real frames, up to about 80 bytes, fit in full.
+Events are queued while bytes are read and logged once per main-loop pass, so
+nothing is logged while a frame is being processed. Up to 40 bytes of each
+event are kept, which covers real frames; longer ones end in `..+N` (N bytes
+not shown). If more than four events arrive in one pass, the extra ones are
+counted and reported as `dropped N events (queue full)`.
 
 ## Credits and thanks
 

@@ -1617,7 +1617,7 @@ void ToshibaAbClimate::dump_config() {
 void ToshibaAbClimate::setup() {
   this->boot_millis_ = millis();
 #if TOSHIBA_AB_RAW_LOG
-  this->data_reader.set_raw_observer(&ToshibaAbClimate::raw_log_rx_, this);
+  this->data_reader.set_raw_queue(&this->raw_queue_);
 #endif
   if (this->failed_crcs_sensor_ != nullptr) {
     this->failed_crcs_sensor_->publish_state(0);
@@ -3171,22 +3171,46 @@ bool ToshibaAbClimate::raw_log_enabled_() const {
 #endif
 }
 
-void ToshibaAbClimate::raw_log_(RawLogEntry entry, bool check_echo) {
-  const uint32_t now = millis();
-  entry.gap_ms = now - this->raw_log_last_ms_;
-  this->raw_log_last_ms_ = now;
-  if (!this->raw_log_enabled_())
-    return;
-  // Same rule receive_data_frame() uses to drop our own transmissions.
-  if (check_echo && entry.discard_reason == nullptr)
-    entry.echo = this->is_own_tx_echo_(&this->data_reader.frame);
-  char line[320];
-  format_raw_log_line(line, sizeof(line), entry);
-  ESP_LOGV(RAW_TAG, "%s", line);
+// Called from loop() outside the read loop, so the line buffer and the logger
+// are never on the stack beneath DataFrameReader::put() or frame processing.
+__attribute__((noinline)) void ToshibaAbClimate::flush_raw_log_() {
+  RawLogQueue &queue = this->raw_queue_;
+  const bool enabled = this->raw_log_enabled_();
+  while (const RawLogEvent *event = queue.front()) {
+    const uint32_t gap_ms = event->ms - this->raw_log_last_ms_;
+    this->raw_log_last_ms_ = event->ms;
+    if (enabled) {
+      char line[RAW_LOG_LINE_SIZE];
+      format_raw_log_line(line, sizeof(line), *event, gap_ms);
+      ESP_LOGV(RAW_TAG, "%s", line);
+    }
+    queue.pop();
+  }
+  if (queue.dropped > 0) {
+    if (enabled)
+      ESP_LOGV(RAW_TAG, "dropped %" PRIu32 " events (queue full)", queue.dropped);
+    queue.dropped = 0;
+  }
 }
 
-void ToshibaAbClimate::raw_log_rx_(void *context, const RawLogEntry &entry) {
-  static_cast<ToshibaAbClimate *>(context)->raw_log_(entry, true);
+// Bytes read before the first idle gap (mid-frame at boot) are skipped.
+__attribute__((noinline)) void ToshibaAbClimate::raw_log_wait_byte_(uint8_t byte) {
+  if (this->data_reader.raw_queue() != nullptr)
+    this->raw_queue_.record(this->data_reader.frame_format(), false, "wait", RawCrc::NA, millis(), nullptr, 0, &byte,
+                            1);
+}
+
+// Same rule receive_data_frame() uses to drop our own transmissions.
+__attribute__((noinline)) void ToshibaAbClimate::raw_log_frame_done_() {
+  if (this->data_reader.raw_queue() != nullptr && this->is_own_tx_echo_(&this->data_reader.frame))
+    this->data_reader.mark_raw_echo();
+}
+
+// Queued here and logged from loop(), outside the transmit path.
+__attribute__((noinline)) void ToshibaAbClimate::raw_log_tx_(const uint8_t *bytes, size_t size) {
+  if (this->data_reader.raw_queue() != nullptr)
+    this->raw_queue_.record(this->data_reader.frame_format(), true, nullptr, RawCrc::NA, this->last_sent_frame_millis_,
+                            nullptr, 0, bytes, size);
 }
 #endif
 
@@ -3206,13 +3230,7 @@ void ToshibaAbClimate::write_bus_frame_(const uint8_t *bytes, size_t size) {
     this->last_tu2c_sent_frame_millis_ = this->last_sent_frame_millis_;
   this->last_tx_frame_millis_ = this->last_sent_frame_millis_;
 #if TOSHIBA_AB_RAW_LOG
-  // Logged after the timestamps so logging time does not shift bus timing.
-  RawLogEntry entry;
-  entry.direction = "TX";
-  entry.format = raw_log_format_name(this->data_reader.frame_format());
-  entry.data = bytes;
-  entry.len = size;
-  this->raw_log_(entry, false);
+  this->raw_log_tx_(bytes, size);
 #endif
 }
 
@@ -3449,10 +3467,6 @@ void ToshibaAbClimate::loop() {
   // 2048-byte UART buffer for the next tick.
   constexpr uint8_t MAX_BYTES_PER_LOOP = 32;
   uint8_t loop_budget = MAX_BYTES_PER_LOOP;
-#if TOSHIBA_AB_RAW_LOG
-  uint8_t wait_bytes[MAX_BYTES_PER_LOOP];
-  uint8_t wait_count = 0;
-#endif
 
   // Read from hardware UART0 RX when enabled (no busy-wait), else from the
   // ESPHome software-serial parent (existing behavior).
@@ -3475,7 +3489,7 @@ void ToshibaAbClimate::loop() {
 
       if (!can_read_packet) {
 #if TOSHIBA_AB_RAW_LOG
-        wait_bytes[wait_count++] = static_cast<uint8_t>(byte);
+        this->raw_log_wait_byte_(static_cast<uint8_t>(byte));
 #endif
         continue;  // wait until can read packet
       }
@@ -3486,6 +3500,9 @@ void ToshibaAbClimate::loop() {
         // packet complete
 
         last_received_frame_millis_ = millis();
+#if TOSHIBA_AB_RAW_LOG
+        this->raw_log_frame_done_();
+#endif
 
         auto frame = data_reader.frame;
         if (frame.is_tu2c()) {
@@ -3511,18 +3528,6 @@ void ToshibaAbClimate::loop() {
   }
 
   App.feed_wdt();
-
-#if TOSHIBA_AB_RAW_LOG
-  if (wait_count > 0) {
-    // Bytes read before the first idle gap (mid-frame at boot) are skipped.
-    RawLogEntry entry;
-    entry.format = raw_log_format_name(this->data_reader.frame_format());
-    entry.discard_reason = "wait";
-    entry.data = wait_bytes;
-    entry.len = wait_count;
-    this->raw_log_(entry, false);
-  }
-#endif
 
   if (bytes_read > 0) {
     loops_with_reads_++;
@@ -3558,6 +3563,10 @@ void ToshibaAbClimate::loop() {
       }
     }
   }
+
+#if TOSHIBA_AB_RAW_LOG
+  this->flush_raw_log_();
+#endif
 
   if ((last_master_alive_millis_ > 0 || (this->is_estia_first_gen() && this->estia_first_gen_master_online_)) &&
       (millis() - last_master_alive_millis_) > LAST_ALIVE_TIMEOUT_MILLIS) {
