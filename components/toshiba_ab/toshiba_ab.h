@@ -1046,6 +1046,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void set_louver_swing_binary_sensor(binary_sensor::BinarySensor *sensor) { louver_swing_binary_sensor_ = sensor; }
   void set_louver_position_sensor(sensor::Sensor *sensor) { louver_position_sensor_ = sensor; }
   void set_fan_step_sensor(sensor::Sensor *sensor) { fan_step_sensor_ = sensor; }
+  void set_remote_sensor_temperature_sensor(sensor::Sensor *sensor) { remote_sensor_temperature_sensor_ = sensor; }
   void set_outdoor_temp_sensor(sensor::Sensor *sensor) { outdoor_temp_sensor_ = sensor; }
   void set_dhw_setpoint_sensor(sensor::Sensor *sensor) { dhw_setpoint_sensor_ = sensor; }
   void set_zone1_setpoint_sensor(sensor::Sensor *sensor) { zone1_setpoint_sensor_ = sensor; }
@@ -1391,6 +1392,10 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   optional<uint8_t> louver_position_state_;
   sensor::Sensor *fan_step_sensor_{nullptr};
   optional<uint8_t> fan_step_state_;
+  // Room temperature another wired remote reports in its 0x55 frames.
+  void publish_remote_sensor_temperature_(uint8_t raw);
+  sensor::Sensor *remote_sensor_temperature_sensor_{nullptr};
+  optional<uint8_t> remote_sensor_temperature_raw_;
   binary_sensor::BinarySensor *connected_binary_sensor_{nullptr};
   ToshibaAbWallMountedLouvreSelect *wall_mounted_louvre_select_{nullptr};
   optional<uint8_t> wall_mounted_louvre_mode_;

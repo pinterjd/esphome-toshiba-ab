@@ -2064,6 +2064,15 @@ void publish_code_on_change(sensor::Sensor *sensor, optional<uint8_t> &last, uin
 }
 }  // namespace
 
+__attribute__((noinline)) void ToshibaAbClimate::publish_remote_sensor_temperature_(uint8_t raw) {
+  if (this->remote_sensor_temperature_sensor_ == nullptr ||
+      (this->remote_sensor_temperature_raw_.has_value() && *this->remote_sensor_temperature_raw_ == raw))
+    return;
+  this->remote_sensor_temperature_raw_ = raw;
+  this->remote_sensor_temperature_sensor_->publish_state(static_cast<float>(raw) / TEMPERATURE_CONVERSION_RATIO -
+                                                         TEMPERATURE_CONVERSION_OFFSET);
+}
+
 void ToshibaAbClimate::publish_louver_(uint8_t position) {
   publish_binary_on_change(this->louver_swing_binary_sensor_, this->louver_swing_state_,
                            position == LOUVER_POSITION_SWING);
@@ -2362,10 +2371,13 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
         log_data_frame("Remote announce", frame);
         this->handle_remote_address_collision_(frame->source, "Remote announce collision detected");
 
-      // Remote temperature push: 40 00 55 05 08 81 01 6E 00 ..
+      // Remote temperature push: classic 40 00 55 05 08 81 01 6E 00 ..,
+      // HM-converted 40 00 55 06 81 00 01 71 00 00. The 0x81 marker follows
+      // the frame's framing (as for status frames); the temperature is
+      // data[3] in both.
       } else if (frame->opcode1 == OPCODE_TEMPERATURE &&
           frame->data_length >= 4 &&
-          frame->data[1] == 0x81) {
+          frame->raw[status_marker_offset(frame)] == 0x81) {
         uint8_t raw = frame->data[3] & TEMPERATURE_DATA_MASK;  // raw[7]
         float rmt = static_cast<float>(raw) / TEMPERATURE_CONVERSION_RATIO - TEMPERATURE_CONVERSION_OFFSET;
 
@@ -2373,6 +2385,9 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
         log_data_frame("Remote temperature", frame);
         ESP_LOGD(TAG, "Toshiba Wall Remote reports: %.1f °C", rmt);
         this->update_remote_error_(false);
+        // Another remote's sensor (never this board's own report).
+        if (frame->source != this->remote_address_)
+          this->publish_remote_sensor_temperature_(raw);
         // sync_from_received_state(); we don't update the state, we wait for the next status update from master
         // remote temperature is sent regardless of DN32 setting, ac decides wether to use it or ignore it
         
@@ -2432,7 +2447,7 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
         // unknown remote message
         log_data_frame("Unknown remote data", frame);
       }
-    
+
     } else if (frame->opcode1 == OPCODE_PARAMETER &&
                frame->data_length == 4 &&
                frame->data[1] == 0x89) {

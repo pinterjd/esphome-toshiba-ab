@@ -2872,6 +2872,36 @@ static void hm_status_extras_checks() {
     near(first.state, 0);
     assert(status_fan_step(FAN_PEED_HIGH, true) == -1 && status_fan_step(0x06, false) == -1);
   }
+  // Item 5: another wired remote's sensor temperature (0x55).
+  {
+    HeadUnit unit(0x00, 0x41);  // air handler board; the AWSU52 is 0x40
+    sensor::Sensor remote_temp;
+    binary_sensor::BinarySensor remote_error;
+    unit.set_remote_sensor_temperature_sensor(&remote_temp);
+    unit.set_remote_error_binary_sensor(&remote_error);
+    unsigned publishes = 0;
+    remote_temp.add_on_state_callback([&](float) { ++publishes; });
+    // HM-wrapped AWSU52 report (remote -> master: source mode 00, dest mode 08).
+    unit.hm("40:00:55:06:81:00:01:71:00:00", 0x00, 0x08);
+    near(remote_temp.state, 21.5f);
+    assert(publishes == 1);
+    // It is now recognised as a healthy remote report.
+    assert(remote_error.has_state() && !remote_error.state);
+    unit.hm("40:00:55:06:81:00:01:71:00:00", 0x00, 0x08);
+    assert(publishes == 1);
+    unit.hm("40:00:55:06:81:00:01:72:00:00", 0x00, 0x08);
+    near(remote_temp.state, 22.0f);
+    assert(publishes == 2);
+    // Classic layout from another remote: data[3] too.
+    unit.classic("40 00 55 05 08 81 01 6E 00 F6");
+    near(remote_temp.state, 20.0f);
+    // This board's own report (classic 41 ... 55 05 08 81 00 6D 00) is not published.
+    HeadUnit own(0x03, 0x40);
+    sensor::Sensor own_temp;
+    own.set_remote_sensor_temperature_sensor(&own_temp);
+    own.classic("40 03 55 05 08 81 00 6D 00 F7");
+    assert(!own_temp.has_state());
+  }
 }
 
 int main() {

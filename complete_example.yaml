@@ -101,6 +101,8 @@ climate:
       name: "AC Louver Position"
     fan_step:                   # Read-only fan step 1 (low) to 5 (high), 0 = auto, including the
       name: "AC Fan Step"       # in-between steps an IR remote can select
+    remote_sensor_temperature:  # Diagnostic: room temperature another wired remote on the bus reports
+      name: "AC Wired Remote Temperature"
 
     wall_mounted_louvre:        # Optional addon to select the louvre position, used for wall mounted units with this capability
       name: "AC Louvre"

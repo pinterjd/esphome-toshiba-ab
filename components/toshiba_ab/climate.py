@@ -222,6 +222,7 @@ CONF_PREHEATING = "preheating"
 CONF_LOUVER_SWING = "louver_swing"
 CONF_LOUVER_POSITION = "louver_position"
 CONF_FAN_STEP = "fan_step"
+CONF_REMOTE_SENSOR_TEMPERATURE = "remote_sensor_temperature"
 
 def _normalize_report_sensor_temp(config):
     # Accept the legacy alias; the explicit new name takes precedence.
@@ -609,6 +610,13 @@ CONFIG_SCHEMA = cv.All(
         cv.Optional(CONF_LOUVER_SWING): binary_sensor.binary_sensor_schema(),
         cv.Optional(CONF_LOUVER_POSITION): sensor.sensor_schema(accuracy_decimals=0),
         cv.Optional(CONF_FAN_STEP): sensor.sensor_schema(accuracy_decimals=0),
+        cv.Optional(CONF_REMOTE_SENSOR_TEMPERATURE): sensor.sensor_schema(
+            unit_of_measurement=UNIT_CELSIUS,
+            accuracy_decimals=1,
+            device_class=DEVICE_CLASS_TEMPERATURE,
+            state_class=STATE_CLASS_MEASUREMENT,
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+        ),
         # Estia sensors
         cv.Optional(CONF_OUTDOOR_TEMPERATURE): sensor.sensor_schema(
             unit_of_measurement=UNIT_CELSIUS,
@@ -940,6 +948,9 @@ async def to_code(config):
     if CONF_FAN_STEP in config:
         sens = await sensor.new_sensor(config[CONF_FAN_STEP])
         cg.add(var.set_fan_step_sensor(sens))
+    if CONF_REMOTE_SENSOR_TEMPERATURE in config:
+        sens = await sensor.new_sensor(config[CONF_REMOTE_SENSOR_TEMPERATURE])
+        cg.add(var.set_remote_sensor_temperature_sensor(sens))
 
     # Estia sensors
     if CONF_ZONE1_WATER_TEMPERATURE in config:
