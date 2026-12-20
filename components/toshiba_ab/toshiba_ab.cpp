@@ -1163,6 +1163,11 @@ void ToshibaAbClimate::publish_polled_sensor_value_(uint8_t id, uint16_t raw, bo
   const float value = signed_value || id == 0x02
                           ? static_cast<float>(static_cast<int16_t>(raw))
                           : static_cast<float>(raw);
+  this->publish_polled_sensor_state_(id, value);
+  ESP_LOGD(TAG, "Sensor id=0x%02X raw=0x%04X -> %.3f", id, raw, value);
+}
+
+void ToshibaAbClimate::publish_polled_sensor_state_(uint8_t id, float value) {
   if (id == 0x02) {
     this->intake_air_temperature_ = value;
     if (this->intake_air_temperature_sensor_ != nullptr)
@@ -1172,7 +1177,50 @@ void ToshibaAbClimate::publish_polled_sensor_value_(uint8_t id, uint16_t raw, bo
     if (ps.id == id && ps.sensor != nullptr)
       ps.sensor->publish_state(value * ps.scale);
   }
-  ESP_LOGD(TAG, "Sensor id=0x%02X raw=0x%04X -> %.3f", id, raw, value);
+}
+
+// An A2 reply means the unit has no reading for this ID (for example an
+// outdoor sensor asked of an indoor unit). Nothing is published and it is not
+// an error; log it once per sensor so regular polling does not flood the log.
+void ToshibaAbClimate::note_sensor_not_available_(uint8_t id) {
+  if (this->sensor_not_available_logged_.test(id))
+    return;
+  this->sensor_not_available_logged_.set(id);
+  ESP_LOGD(TAG, "0x1A: sensor id=0x%02X not available from this unit (A2)", id);
+}
+
+// Kept out of process_sensor_value_() so the classic path's stack frame does
+// not grow. Returns false if the frame is not an HM sensor reply.
+__attribute__((noinline)) bool ToshibaAbClimate::process_hm_sensor_value_(const DataFrame *frame, uint8_t prev_id) {
+  // -------------------------
+  // HM-wrapped reply (no ID; canonicalised, so data[1] is the inserted pad):
+  //   wire      A0 00 1A 0D 00 08 SRC 00 DST 00 EF 00 80 00 <st> <hi> <lo> CRC16
+  //   canonical SRC DST 1A 08  EF 00 00 80 00 <st> <hi> <lo>
+  // <st> 2C carries a reading, A2 means not available.
+  // -------------------------
+  if (frame->data_length < 8 || frame->data[0] != 0xEF || frame->data[1] != 0x00 || frame->data[2] != 0x00 ||
+      frame->data[3] != this->command_mode_write_ || frame->data[4] != 0x00)
+    return false;
+  // The reply carries no ID, so only one addressed to this board can belong
+  // to our outstanding query (another remote, e.g. a wired 0x40, may poll too).
+  if (frame->dest != this->remote_address_) {
+    ESP_LOGV(TAG, "0x1A for 0x%02X ignored (this remote is 0x%02X)", frame->dest, this->remote_address_);
+    return true;
+  }
+  if (frame->data[5] == 0xA2) {
+    this->note_sensor_not_available_(prev_id);
+  } else if (frame->data[5] == 0x2C && prev_id != 0xFF) {
+    const uint16_t raw = (static_cast<uint16_t>(frame->data[6]) << 8) | frame->data[7];
+    const float value = hm_sensor_value(prev_id, raw);
+    this->publish_polled_sensor_state_(prev_id, value);
+    ESP_LOGD(TAG, "Sensor id=0x%02X raw=0x%04X -> %.3f (HM)", prev_id, raw, value);
+  } else {
+    ESP_LOGW(TAG, "0x1A HM reply with status 0x%02X, last_id=0x%02X", frame->data[5], prev_id);
+    log_raw_data("0x1A unrecognized (HM)", frame->raw, frame->size());
+  }
+  this->sensor_query_outstanding_ = false;
+  this->last_sensor_query_id_ = 0xFF;
+  return true;
 }
 
 void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
@@ -1194,6 +1242,9 @@ void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
     return;
   }
 
+  if (frame->is_hm_wrapped() && this->process_hm_sensor_value_(frame, prev_id))
+    return;
+
   // All observed 0x1A replies start with: 80 EF ...
   if (frame->data_length < 5 || frame->data[0] != this->command_mode_write_ || frame->data[1] != 0xEF) {
     ESP_LOGW(TAG, "0x1A unrecognized header (len=%u), last_id=0x%02X",
@@ -1207,11 +1258,11 @@ void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
   // -------------------------
   // A2 tag (undefined / no value):
   // payload = 80 EF 80 00 A2                     (len == 5)
+  //           80 EF 80 00 A2 00 2C               (len == 7, HM air handler)
   // -------------------------
-  if (frame->data_length == 5 &&
-      frame->data[2] == this->command_mode_write_ && frame->data[3] == 0x00 && frame->data[4] == 0xA2) {
-
-    ESP_LOGW(TAG, "0x1A: sensor id=0x%02X returned A2 (undefined/not supported).", prev_id);
+  if (frame->data_length >= 5 && frame->data[2] == this->command_mode_write_ && frame->data[3] == 0x00 &&
+      frame->data[4] == 0xA2) {
+    this->note_sensor_not_available_(prev_id);
     // Treat as a completed (but empty) reply so the next poll can proceed
     this->sensor_query_outstanding_ = false;
     this->last_sensor_query_id_     = 0xFF;

@@ -385,6 +385,22 @@ struct DataFrame {
 // TCC-Link framing (src dst opcode len <mode> 81 ...).
 inline uint8_t status_marker_offset(const DataFrame *frame) { return frame->is_hm_wrapped() ? 4 : 5; }
 
+// Value of an HM-wrapped 0x1A sensor reply. HM reports the indoor
+// temperatures in half degrees offset by 15 °C, where classic TCC-Link
+// replies carry signed whole degrees:
+//   - TA (0x02, intake air): 0x48-0x4A (21-22 °C) while the same head's own
+//     0x58 room temperature read 21.5-23 °C; an air handler read 0x3F-0x46
+//     (16.5-20 °C) return air.
+//   - TCJ (0x03, coil liquid): 0x4A-0x4C (22-23 °C) with the head idle at
+//     its setpoint, 0x61-0x7A (33.5-46 °C) after the heat setpoint was
+//     raised to 27 °C, and about -6 °C during a defrost.
+// Other IDs have no HM evidence yet and are returned unscaled.
+inline float hm_sensor_value(uint8_t id, uint16_t raw) {
+  if (id == 0x02 || id == 0x03)
+    return static_cast<float>(static_cast<int16_t>(raw)) / 2.0f - 15.0f;
+  return static_cast<float>(raw);
+}
+
 enum class FrameFormat : uint8_t {
   NORMAL = 0,
   TU2C = 1,
@@ -1408,6 +1424,11 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
                                   float setpoint);
   std::vector<PolledSensor> polled_sensors_;
   void publish_polled_sensor_value_(uint8_t id, uint16_t raw, bool signed_value = false);
+  void publish_polled_sensor_state_(uint8_t id, float value);
+  bool process_hm_sensor_value_(const DataFrame *frame, uint8_t prev_id);
+  void note_sensor_not_available_(uint8_t id);
+  // Sensor IDs whose "not available" (A2) reply has been logged once.
+  std::bitset<256> sensor_not_available_logged_;
   bool always_report_temperature_{false};
   float intake_air_temperature_{NAN};
   sensor::Sensor *intake_air_temperature_sensor_{nullptr};

@@ -2472,6 +2472,144 @@ static void hm_mixed_framing_status_checks() {
   }
 }
 
+// Build an HM-wrapped wire frame (A0 00 ... CRC-16 high byte first).
+static std::vector<uint8_t> hm_wrap(std::vector<uint8_t> wire) {
+  const uint16_t crc = crc16_mcrf4xx(wire.data(), wire.size());
+  wire.push_back(crc >> 8);
+  wire.push_back(crc & 0xFF);
+  return wire;
+}
+
+// HM 0x1A sensor replies (u-series wall head 0x03 and air handler 0x00).
+static void hm_sensor_reply_checks() {
+  struct Reply {
+    uint8_t master, remote, id;
+    const char *wire;
+    float expected;  // NAN: nothing published
+  };
+  const Reply replies[] = {
+      // Captured wire frames, CRC-16 trailer included.
+      {0x03, 0x40, 0x02, "A0 00 1A 0D 00 08 03 00 40 00 EF 00 80 00 2C 00 4A 88 18", 22.0f},
+      {0x03, 0x40, 0x03, "A0 00 1A 0D 00 08 03 00 40 00 EF 00 80 00 2C 00 71 07 48", 41.5f},
+      {0x03, 0x40, 0x61, "A0 00 1A 0D 00 08 03 00 40 00 EF 00 80 00 A2 00 2C 92 DF", NAN},
+      {0x00, 0x41, 0x02, "A0 00 1A 0D 00 08 00 00 41 00 EF 00 80 00 2C 00 3F 1F 7C", 16.5f},
+  };
+  for (const auto &r : replies) {
+    TestEstia unit;
+    unit.set_frame_format(FrameFormat::HM);
+    unit.set_master_address(r.master);
+    unit.set_remote_address(r.remote);
+    unit.read_only_ = false;
+    sensor::Sensor intake, polled;
+    unit.set_intake_air_temperature_sensor(&intake);
+    unit.add_polled_sensor(r.id, 1.0f, 0, &polled);
+    // The board's own classic query, then the HM reply.
+    unit.send_sensor_query(r.id);
+    assert(unit.write_queue_.size() == 1);
+    const auto query = unit.write_queue_.front();
+    assert(query.raw[0] == r.remote && query.raw[1] == r.master && query.raw[2] == OPCODE_SENSOR_QUERY);
+    assert(query.raw[11] == r.id && query.validate_crc());
+    assert(unit.sensor_query_outstanding_ && unit.last_sensor_query_id_ == r.id);
+    const auto f = hm_wire_frame(hex_bytes(r.wire));
+    assert(f.is_hm_wrapped() && f.validate_hm_crc16());
+    assert(unit.receive_data_frame(&f));
+    assert(!unit.sensor_query_outstanding_ && unit.last_sensor_query_id_ == 0xFF);
+    assert(unit.crc_failure_count_ == 0);
+    if (std::isnan(r.expected)) {
+      assert(!polled.has_state() && !intake.has_state());
+      // Logged once per sensor, not counted as an error.
+      assert(unit.sensor_not_available_logged_.test(r.id));
+    } else {
+      near(polled.state, r.expected);
+      if (r.id == 0x02) {
+        near(intake.state, r.expected);
+        near(unit.intake_air_temperature_, r.expected);
+      } else {
+        assert(!intake.has_state());
+      }
+    }
+  }
+
+  // Below zero (TCJ during a defrost): 0x12 -> -6 °C; and the board's YAML
+  // scale still applies on top.
+  {
+    TestEstia unit;
+    unit.set_frame_format(FrameFormat::HM);
+    unit.set_master_address(0x03);
+    unit.set_remote_address(0x40);
+    sensor::Sensor coil;
+    unit.add_polled_sensor(0x03, 1.0f, 0, &coil);
+    unit.last_sensor_query_id_ = 0x03;
+    unit.sensor_query_outstanding_ = true;
+    const auto f = hm_wire_frame(hm_wrap(
+        {0xA0, 0x00, 0x1A, 0x0D, 0x00, 0x08, 0x03, 0x00, 0x40, 0x00, 0xEF, 0x00, 0x80, 0x00, 0x2C, 0x00, 0x12}));
+    assert(unit.receive_data_frame(&f));
+    near(coil.state, -6.0f);
+    near(hm_sensor_value(0x03, 0x0000), -15.0f);
+    near(hm_sensor_value(0x02, 0x0001), -14.5f);
+  }
+
+  // A reply addressed to another remote (e.g. the wired AWSU52 at 0x40 on the
+  // air handler's bus) is not ours: the outstanding query stays pending.
+  {
+    TestEstia unit;
+    unit.set_frame_format(FrameFormat::HM);
+    unit.set_master_address(0x00);
+    unit.set_remote_address(0x41);
+    sensor::Sensor ta;
+    unit.add_polled_sensor(0x02, 1.0f, 0, &ta);
+    unit.last_sensor_query_id_ = 0x02;
+    unit.sensor_query_outstanding_ = true;
+    const auto f = hm_wire_frame(hm_wrap(
+        {0xA0, 0x00, 0x1A, 0x0D, 0x00, 0x08, 0x00, 0x00, 0x40, 0x00, 0xEF, 0x00, 0x80, 0x00, 0x2C, 0x00, 0x40}));
+    assert(unit.receive_data_frame(&f));
+    assert(!ta.has_state());
+    assert(unit.sensor_query_outstanding_ && unit.last_sensor_query_id_ == 0x02);
+  }
+
+  // A2 repeats are quiet and keep the queue moving; the air handler's 7-byte
+  // classic form (80 EF 80 00 A2 00 2C) is "not available" too.
+  {
+    TestEstia unit;
+    unit.set_frame_format(FrameFormat::HM);
+    unit.set_master_address(0x00);
+    unit.set_remote_address(0x41);
+    sensor::Sensor rpm;
+    unit.add_polled_sensor(0x07, 1.0f, 0, &rpm);
+    for (int i = 0; i < 2; ++i) {
+      unit.last_sensor_query_id_ = 0x07;
+      unit.sensor_query_outstanding_ = true;
+      const auto f = hm_wire_frame(hex_bytes("00 41 1A 07 80 EF 80 00 A2 00 2C 3D"));
+      assert(!f.is_hm_wrapped() && f.validate_crc());
+      assert(unit.receive_data_frame(&f));
+      assert(!unit.sensor_query_outstanding_ && !rpm.has_state());
+      assert(unit.sensor_not_available_logged_.test(0x07));
+    }
+    assert(unit.crc_failure_count_ == 0);
+  }
+
+  // The classic short rpm reply (ID 07, 16-bit) still decodes unscaled in HM mode.
+  {
+    TestEstia unit;
+    unit.set_frame_format(FrameFormat::HM);
+    unit.set_master_address(0x03);
+    unit.set_remote_address(0x40);
+    sensor::Sensor rpm;
+    unit.add_polled_sensor(0x07, 1.0f, 0, &rpm);
+    unit.last_sensor_query_id_ = 0x07;
+    unit.sensor_query_outstanding_ = true;
+    auto wire = hex_bytes("03 40 1A 07 80 EF 80 00 2C 01 F9 00");
+    uint8_t x = 0;
+    for (size_t i = 0; i + 1 < wire.size(); ++i)
+      x ^= wire[i];
+    wire.back() = x;
+    const auto f = hm_wire_frame(wire);
+    assert(unit.receive_data_frame(&f));
+    near(rpm.state, 505.0f);
+    assert(!unit.sensor_query_outstanding_);
+  }
+}
+
 int main() {
   zone_mode_capability_checks();
   new (&App) Application();
@@ -2497,6 +2635,7 @@ int main() {
   startup_address_checks();
   intake_air_temperature_checks();
   hm_mixed_framing_status_checks();
+  hm_sensor_reply_checks();
   regular_temperature_checks();
   first_gen_keepalive_checks();
   tu2c_fan_level_checks();

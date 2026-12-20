@@ -156,6 +156,23 @@ These frames are passed through unchanged and must pass the XOR check like any c
 status decoders look for the `0x81` marker by how each frame arrived: `raw[4]` for a frame converted
 from the HM wrapper, `raw[5]` for a classic frame. After the marker the field offsets are the same.
 
+### Sensor replies
+
+The board asks for a sensor with the classic query `SRC:MASTER:17:08:08:80:EF:00:2C:08:00:<ID>:<XOR>`.
+HM indoor units answer temperature IDs HM-wrapped, without the ID:
+
+```text
+A0:00:1A:0D:00:08:03:00:40:00:EF:00:80:00:2C:00:4A:88:18   TA (0x02) = 0x4A -> 22 °C
+A0:00:1A:0D:00:08:03:00:40:00:EF:00:80:00:A2:00:2C:92:DF   TO (0x61): not available
+```
+
+Status `2C` carries a 16-bit value (high byte first); `A2` means the unit has no reading for that ID.
+The reply is matched to the outstanding query, and only replies addressed to this board are used.
+TA (`0x02`, intake air) and TCJ (`0x03`, coil liquid) are reported in half degrees offset by 15 °C
+(value / 2 − 15), unlike classic TCC-Link's whole degrees; other IDs are published unscaled until
+there is evidence for them. An `A2` reply publishes nothing and is logged once per sensor at DEBUG.
+Outdoor sensors such as TO (`0x61`) are not supplied by the indoor unit and need a different request.
+
 To send messages, the firmware just uses the normal TCC-Link format and the frames are accepted by the master.
 
 ### Auto-detection

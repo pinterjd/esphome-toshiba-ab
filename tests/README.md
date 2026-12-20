@@ -33,6 +33,10 @@ queued/raw frames, sensor-query deferral, command retries and post-RX silence.
 HM mixed-framing checks replay a wall head's classic `0x58` captures and an air
 handler's wrapped `0x58` through the production reader and receive path, and
 reject a classic frame with a bad XOR in HM mode as a CRC failure.
+HM sensor-reply checks send the board's real 0x17 query and replay captured
+wrapped 0x1A replies (TA, TCJ, an air handler's TA and a "not available" TO),
+a below-zero TCJ, a reply addressed to another remote, the air handler's 7-byte
+"not available" form and the classic 16-bit fan-speed reply.
 
 ## Estia R32 telemetry
 
