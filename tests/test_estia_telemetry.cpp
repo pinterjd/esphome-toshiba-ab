@@ -2668,6 +2668,143 @@ static void initial_binary_sensor_checks() {
   }
 }
 
+// HM wire frame for a canonical frame (SRC DST OP LEN OPCODE2 00 tail).
+static DataFrame registration_hm(const char *canonical, uint8_t smode = 0x08, uint8_t dmode = 0x00) {
+  const auto c = hex_bytes(canonical);
+  std::vector<uint8_t> wire{0xA0, 0x00, c[2], uint8_t(c[3] + 5), 0x00, smode, c[0], dmode, c[1], 0x00, c[4]};
+  wire.insert(wire.end(), c.begin() + 6, c.end());
+  const auto f = hm_wire_frame(hm_wrap(wire));
+  assert(f.is_hm_wrapped() && f.validate_hm_crc16());
+  return f;
+}
+
+static void registration_setup(TestEstia &unit, uint8_t master, uint8_t remote, bool listening) {
+  unit.set_frame_format(FrameFormat::HM);
+  unit.set_master_address(master);
+  if (remote != 0) unit.set_remote_address(remote);
+  unit.set_autonomous(false);
+  unit.boot_millis_ = listening ? millis() : millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
+}
+
+// Normal/HM registration by the master's ACK of the remote's 0x15/0x0C query.
+// u-series masters never answer the broadcast announce.
+static void hm_registration_checks() {
+  // The head's presence probe as captured on the wire.
+  assert(hm_wrap(hex_bytes("A0 00 15 07 00 08 03 00 40 00 08")) ==
+         hex_bytes("A0 00 15 07 00 08 03 00 40 00 08 27 92"));
+  const auto command = hm_wire_frame(hex_bytes("40:03:11:0B:08:4C:09:2A:6A:00:55:55:00:00:00:54"));
+  struct Ack {
+    uint8_t master, remote;
+    DataFrame frame;
+    bool registers;
+  };
+  const Ack acks[] = {
+      // Bedroom: classic reply to the board's classic query.
+      {0x03, 0x40, hm_wire_frame(hex_bytes("03:40:18:08:80:0C:04:03:00:00:48:00:90")), true},
+      // Air handler: classic reply to the board at 0x41.
+      {0x00, 0x41, hm_wire_frame(hex_bytes("00:41:18:08:80:0C:84:03:00:00:48:00:12")), true},
+      // HM reply addressed to us: 0x0C at raw[4].
+      {0x00, 0x41, registration_hm("00:41:18:08:0C:00:84:03:00:00:48:00"), true},
+      // HM reply to the AWSU52 at 0x40.
+      {0x00, 0x41, registration_hm("00:40:18:08:0C:00:84:03:00:00:48:00"), false},
+      // A reply from another unit.
+      {0x03, 0x40, hm_wire_frame(hex_bytes("00:40:18:08:80:0C:84:03:00:00:48:00:13")), false},
+  };
+  for (const auto &ack : acks) {
+    assert(ack.frame.raw[ack.frame.is_hm_wrapped() ? 4 : 5] == OPCODE2_PING_PONG);
+    for (bool listening : {true, false}) {
+      TestEstia unit;
+      registration_setup(unit, ack.master, ack.remote, listening);
+      unit.send_command(command);
+      assert(unit.write_queue_.empty());  // Dropped while unregistered.
+      unit.remote_reannounce_pending_ = true;
+      assert(unit.receive_data_frame(&ack.frame));
+      const bool registered = ack.registers && !listening;
+      assert(unit.announce_ack_received_ == registered);
+      assert(unit.remote_reannounce_pending_ == !registered);
+      unit.send_command(command);
+      assert(unit.write_queue_.size() == (registered && !listening ? 1u : 0u));
+      if (registered) {
+        // Registered: the tick sends neither announce nor query.
+        unit.write_queue_ = {};
+        unit.registration_tick_();
+        assert(unit.write_queue_.empty());
+        // A second ACK does nothing further.
+        assert(unit.receive_data_frame(&ack.frame));
+        assert(unit.announce_ack_received_ && unit.write_queue_.empty());
+      }
+    }
+  }
+
+  // The listen window ends: one announce and one query, then announces only.
+  {
+    TestEstia unit;
+    registration_setup(unit, 0x03, 0x40, true);
+    unit.registration_tick_();
+    assert(unit.write_queue_.empty());
+    unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
+    unit.registration_tick_();  // Master not confirmed yet: announce only.
+    assert(unit.write_queue_.size() == 1 && unit.registration_query_pending_);
+    unit.write_queue_ = {};
+    unit.master_address_confirmed_ = true;
+    unit.registration_tick_();
+    assert(unit.write_queue_.size() == 2);
+    const auto announce = unit.write_queue_.front();
+    unit.write_queue_.pop();
+    assert(announce.dest == TOSHIBA_BROADCAST && announce.data[1] == 0x0D);
+    const auto query = unit.write_queue_.front();
+    unit.write_queue_.pop();
+    assert(unit.is_registration_query_(query));
+    const uint8_t expected[] = {0x40, 0x03, 0x15, 0x07, 0x08, 0x0C, 0x81, 0x00, 0x00, 0x48, 0x00, 0x9C};
+    assert(query.size() == sizeof(expected) && std::memcmp(query.raw, expected, sizeof(expected)) == 0);
+    unit.registration_tick_();
+    assert(unit.write_queue_.size() == 1 && unit.write_queue_.front().data[1] == 0x0D);
+    unit.write_queue_ = {};
+    const auto ack = hm_wire_frame(hex_bytes("03:40:18:08:80:0C:04:03:00:00:48:00:90"));
+    assert(unit.receive_data_frame(&ack) && unit.announce_ack_received_);
+    unit.registration_tick_();
+    assert(unit.write_queue_.empty());
+    // The existing 0x0D announce ACK still registers.
+    TestEstia classic;
+    registration_setup(classic, 0x03, 0x40, false);
+    const auto announce_ack = hm_wire_frame(hex_bytes("03:40:18:02:80:0D:D4"));
+    assert(classic.receive_data_frame(&announce_ack) && classic.announce_ack_received_);
+  }
+
+  // The head's presence probe neither registers nor causes any TX.
+  {
+    TestEstia unit;
+    registration_setup(unit, 0x03, 0x40, false);
+    const auto probe = hm_wire_frame(hex_bytes("A0 00 15 07 00 08 03 00 40 00 08 27 92"));
+    assert(probe.is_hm_wrapped() && probe.dest == 0x40 && probe.data_length == 2);
+    for (int i = 0; i < 4; ++i) assert(unit.receive_data_frame(&probe));
+    assert(!unit.announce_ack_received_ && unit.write_queue_.empty() && unit.raw_write_queue_.empty());
+  }
+
+  // Address collision still wins: the AWSU52 at 0x40 moves an auto-addressed
+  // board to 0x41, and the master's ACK to the AWSU52 does not register it.
+  {
+    TestEstia unit;
+    registration_setup(unit, 0x00, 0, true);
+    assert(unit.remote_address_ == 0x40);
+    const auto query = registration_hm("40:00:15:07:0C:00:81:00:00:48:00", 0x00, 0x08);
+    assert(unit.receive_data_frame(&query));
+    assert(unit.remote_address_ == 0x41);
+    unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
+    assert(unit.receive_data_frame(&query));
+    const auto ack = registration_hm("00:40:18:08:0C:00:84:03:00:00:48:00");
+    assert(unit.receive_data_frame(&ack));
+    assert(unit.remote_address_ == 0x41 && !unit.announce_ack_received_);
+    const auto ours = hm_wire_frame(hex_bytes("00:41:18:08:80:0C:84:03:00:00:48:00:12"));
+    assert(unit.receive_data_frame(&ours) && unit.announce_ack_received_);
+    // A later collision at our address re-registers, query included.
+    const auto clash = registration_hm("41:00:15:07:0C:00:81:00:00:48:00", 0x00, 0x08);
+    assert(unit.receive_data_frame(&clash));
+    assert(unit.remote_address_ == 0x43 && !unit.announce_ack_received_);
+    assert(unit.remote_reannounce_pending_ && unit.registration_query_pending_);
+  }
+}
+
 int main() {
   zone_mode_capability_checks();
   new (&App) Application();
@@ -2700,6 +2837,7 @@ int main() {
   tu2c_fan_level_checks();
   read_only_transmission_checks();
   command_retry_checks();
+  hm_registration_checks();
   TestEstia unit;
   unit.set_frame_format(FrameFormat::A0);
   ToshibaAbEstiaZoneClimate z1(&unit), z2(&unit, 2);

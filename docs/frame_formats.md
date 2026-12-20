@@ -423,6 +423,27 @@ reserved temperature-sensor address where applicable (Estia retains its full
 address after the silent period; startup registration requests are not queued
 with an earlier candidate. Collision recovery stays active afterward.
 
+TCC-Link/HM registration: when the silent period ends the board broadcasts the
+announce `SRC:F0:15:02:00:0D` (repeated every 2 s) and sends one status query
+`SRC:MASTER:15:07:08:0C:81:00:00:48:00` (also its 30 s keep-alive). Until the
+remote is registered, other commands are dropped for up to 40 s more. Either reply registers it:
+
+- an ACK carrying `0x0D` at `raw[5]`, addressed to the board; or
+- an ACK of the query from the configured master, addressed to the board, that
+  echoes `0x0C` (`raw[5]` classic, `raw[4]` HM-converted). u-series VRF indoor
+  units (a RAV wall head and an MMD-UB air handler) never answer the announce
+  but ACK every query, replying in the framing they were asked in:
+
+```text
+03:40:18:08:80:0C:04:03:00:00:48:00:90        classic, to the board at 0x40
+00:40:18:08:0C:00:84:03:00:00:48:00           HM-converted, to a wired remote at 0x40
+```
+
+ACKs received during the silent period never register. When a registered remote
+goes quiet, the u-series head probes it with the HM frame `03:40:15:02:08:00`
+(three times about 1.2 s apart, then once 30 s later) until its queries resume.
+The component logs this at DEBUG and does not answer it.
+
 
 For A0 / Estia R32, automatic controller addressing starts at `0x0040` and
 advances through `0x0049` when a CRC-valid frame reveals an occupied address.
