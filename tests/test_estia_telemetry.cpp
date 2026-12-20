@@ -5,6 +5,7 @@
 #include <cassert>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <iostream>
 
 using namespace esphome;
@@ -2117,7 +2118,7 @@ static void command_retry_checks() {
       unit.handle_pending_command_ack_(&command);
       assert(unit.last_unconfirmed_command_.has_value());
       other = ack; other.raw[other.size() - 1] ^= 1;
-      if (format != FrameFormat::HM) ignored(other, false);
+      ignored(other, false);
 
       // Silent bus: five identical sends total, each with a fresh timeout.
       for (unsigned attempt = 2; attempt <= 5; ++attempt) {
@@ -2368,6 +2369,109 @@ static void test_a0_address_selection_and_ping() {
   assert(fixed.raw_write_queue_.empty());
 }
 
+static std::vector<uint8_t> hex_bytes(const char *text) {
+  std::vector<uint8_t> bytes;
+  for (const char *p = text; *p != '\0';) {
+    while (*p == ':' || *p == ' ')
+      ++p;
+    if (*p == '\0')
+      break;
+    bytes.push_back(static_cast<uint8_t>(std::strtoul(p, nullptr, 16)));
+    p += 2;
+  }
+  return bytes;
+}
+
+// An HM bus mixes framings: the wall head's 0x58 extended status is classic
+// TCC-Link (no A0:00, XOR checksum) while its other frames are HM-wrapped.
+static void hm_mixed_framing_status_checks() {
+  struct Expected {
+    const char *wire;
+    uint8_t mode, fan;
+    float target, room;
+    uint8_t preheating;
+  };
+  // Wall head (indoor unit 0x03) captures; each ends in a valid XOR.
+  const Expected head[] = {
+      {"03:FE:58:1C:80:81:4D:44:04:00:68:71:E9:00:30:00:00:00:00:00:76:6E:00:00:00:00:00:00:00:00:00:00:6D", MODE_COOL,
+       2, 17.0f, 21.5f, 0},
+      {"03:FE:58:1C:80:81:35:84:00:00:68:71:E9:00:50:00:00:00:00:00:76:6E:00:00:00:00:00:00:00:00:00:00:B1", MODE_HEAT,
+       4, 17.0f, 21.5f, 0},
+      {"03:FE:58:1C:80:81:25:64:02:00:7C:6F:E9:00:10:00:00:00:00:00:76:6E:00:00:00:00:00:00:00:00:00:00:09", MODE_HEAT,
+       3, 27.0f, 20.5f, 1},
+  };
+  for (const auto &expected : head) {
+    TestEstia unit;
+    unit.set_frame_format(FrameFormat::HM);
+    unit.set_master_address(0x03);
+    unit.set_remote_address(0x40);
+    // The production reader in HM mode passes classic frames through.
+    const auto f = hm_wire_frame(hex_bytes(expected.wire));
+    assert(!f.is_hm_wrapped() && !f.hm_crc16_checked() && f.validate_crc());
+    assert(status_marker_offset(&f) == 5 && f.raw[5] == 0x81);
+    assert(unit.receive_data_frame(&f));
+    assert(unit.tcc_state.mode == expected.mode);
+    assert(unit.tcc_state.fan == expected.fan);
+    near(unit.tcc_state.target_temp, expected.target);
+    near(unit.tcc_state.room_temp, expected.room);
+    assert(unit.tcc_state.preheating == expected.preheating);
+    assert(!unit.tcc_state.filter_alert);
+    assert(unit.crc_failure_count_ == 0);
+  }
+
+  // The air handler's HM-wrapped 0x58 still decodes, with the marker at raw[4].
+  {
+    TestEstia unit;
+    unit.set_frame_format(FrameFormat::HM);
+    unit.set_master_address(0x00);
+    unit.set_remote_address(0x41);
+    const auto f = hm_wire_frame(hex_bytes("A0 00 58 21 00 08 00 00 FE 00 81 35 44 00 00 6A 72 E9 00 55 55 40 00 00 "
+                                           "00 76 6E 55 00 00 00 00 00 01 00 00 00 53 B1"));
+    assert(f.is_hm_wrapped() && f.validate_hm_crc16());
+    assert(status_marker_offset(&f) == 4 && f.raw[4] == 0x81);
+    assert(unit.receive_data_frame(&f));
+    assert(unit.tcc_state.mode == MODE_HEAT && unit.tcc_state.fan == 2);
+    near(unit.tcc_state.target_temp, 18.0f);
+    near(unit.tcc_state.room_temp, 22.0f);
+    assert(unit.crc_failure_count_ == 0);
+  }
+
+  // A classic frame with a bad XOR is rejected and counted, also in HM mode.
+  {
+    TestEstia unit;
+    unit.set_frame_format(FrameFormat::HM);
+    unit.set_master_address(0x03);
+    auto wire = hex_bytes(head[0].wire);
+    wire.back() ^= 0x01;
+    DataFrameReader reader;
+    reader.set_frame_format(FrameFormat::HM);
+    for (size_t i = 0; i < wire.size(); ++i)
+      assert(reader.put(wire[i]) == (i + 1 == wire.size()));
+    assert(!reader.crc_valid);
+    assert(!unit.receive_data_frame(&reader.frame));
+    assert(unit.crc_failure_count_ == 1);
+    assert(std::isnan(unit.tcc_state.room_temp));
+  }
+
+  // Each framing is checked at its own offset only: a classic frame whose
+  // raw[4] holds 0x81 (and raw[5] does not) is ignored, and vice versa.
+  {
+    TestEstia unit;
+    unit.set_frame_format(FrameFormat::HM);
+    unit.set_master_address(0x03);
+    auto wire = hex_bytes(head[0].wire);
+    wire[4] = 0x81;
+    wire[5] = 0x80;
+    uint8_t x = 0;
+    for (size_t i = 0; i + 1 < wire.size(); ++i)
+      x ^= wire[i];
+    wire.back() = x;
+    const auto f = hm_wire_frame(wire);
+    assert(unit.receive_data_frame(&f));
+    assert(std::isnan(unit.tcc_state.room_temp));
+  }
+}
+
 int main() {
   zone_mode_capability_checks();
   new (&App) Application();
@@ -2392,6 +2496,7 @@ int main() {
   tu2c_address_checks();
   startup_address_checks();
   intake_air_temperature_checks();
+  hm_mixed_framing_status_checks();
   regular_temperature_checks();
   first_gen_keepalive_checks();
   tu2c_fan_level_checks();

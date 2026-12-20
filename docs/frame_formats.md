@@ -107,8 +107,8 @@ post-RX silence after an arriving keep-alive.
 
 Only the protocol's master keep-alive updates this timing reference. Ordinary
 status, ACKs, remote traffic and keep-alives from other source addresses do not
-move it. Normal, TU2C, ESTIA and A0 packets, and HM packets with the `A0:00` prefix,
-must pass their checksum checks (see the HM section below). Before any keep-alive has been
+move it. Normal, TU2C, ESTIA, A0 and HM packets must pass their checksum checks
+(see the HM section below). Before any keep-alive has been
 observed, the existing startup/quiet-time guards apply. If no new keep-alive
 arrives, the hold-off ends at six seconds and does not repeat until another
 keep-alive is received. Changing the selected master or frame format also resets it.
@@ -142,8 +142,19 @@ positions. The firmware reader "converts" the read messages to the TCC-Link form
 same code for interpretation.
 The two-byte trailer is a CRC-16/MCRF4XX (the same algorithm as `a0`) over the whole frame from
 `A0:00` through the last payload byte, sent high byte first. Frames that fail it are dropped and
-counted as CRC failures. HM frames without the `A0:00` prefix (such as sensor replies) end in a single
-byte whose checksum has not been identified, so it is still not checked.
+counted as CRC failures.
+
+An HM bus also carries classic TCC-Link frames, without the `A0:00` prefix and with the classic
+one-byte XOR checksum. For example, a wall-mounted head on a u-series VRF sends its pings, `0x1C`
+status and `0x1A` sensor replies HM-wrapped, but its `0x58` extended status in classic framing:
+
+```text
+03:FE:58:1C:80:81:4D:44:04:00:68:71:E9:00:30:00:...:00:6D
+```
+
+These frames are passed through unchanged and must pass the XOR check like any classic frame. The
+status decoders look for the `0x81` marker by how each frame arrived: `raw[4]` for a frame converted
+from the HM wrapper, `raw[5]` for a classic frame. After the marker the field offsets are the same.
 
 To send messages, the firmware just uses the normal TCC-Link format and the frames are accepted by the master.
 

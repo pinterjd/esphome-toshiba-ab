@@ -2123,11 +2123,12 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
         case OPCODE_STATUS: {
           // sync power, mode, fan and target temp from the unit to the climate
           // component
-          // HM frames are canonicalised with the 0x81 marker at raw[4], while
-          // classic TCC-Link frames retain it at raw[5]. Checking the offset
-          // for the selected format prevents a forced HM configuration from
-          // making classic traffic look like valid HM traffic.
-          const uint8_t marker_offset = this->is_hm_variant() ? 4 : 5;
+          // Canonicalised HM frames carry the 0x81 marker at raw[4], while
+          // classic TCC-Link frames keep it at raw[5]. The offset follows how
+          // this frame arrived, not the configured format: an HM bus also
+          // carries classic frames (a wall head's 0x58, for example), and a
+          // classic frame never passes the HM offset or the reverse.
+          const uint8_t marker_offset = status_marker_offset(frame);
           if (frame->size() <= marker_offset || frame->raw[marker_offset] != 0x81) {
             log_data_frame("STATUS ignored (marker != 0x81)", frame);
             break;
@@ -2156,9 +2157,9 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
         case OPCODE_EXTENDED_STATUS: {
           // sync power, mode, fan and target temp from the unit to the climate
           // component
-          // See OPCODE_STATUS above: require the marker at the offset for the
-          // selected frame format rather than accepting the other dialect.
-          const uint8_t marker_offset = this->is_hm_variant() ? 4 : 5;
+          // See OPCODE_STATUS above: the marker offset follows the frame's
+          // own framing. After the marker the field offsets are identical.
+          const uint8_t marker_offset = status_marker_offset(frame);
           if (frame->size() <= marker_offset || frame->raw[marker_offset] != 0x81) {
             log_data_frame("EXTENDED STATUS ignored (marker != 0x81)", frame);
             break;
@@ -3036,22 +3037,19 @@ bool ToshibaAbClimate::receive_data_frame(const struct DataFrame *frame) {
     return false;
   }
 
+  // Classic TCC-Link frames end in an XOR checksum, so a mismatch means the
+  // frame is corrupt: drop it. That includes classic frames on an HM bus.
+  // Wrapped HM frames were already checked against their CRC-16 above.
   const uint8_t received_crc = frame->crc();
   const uint8_t calculated_crc = frame->calculate_crc();
-  if (!frame->is_tu2c() && received_crc != calculated_crc) {
-    // Classic TCC-Link: the XOR CRC is the unit's actual algorithm, so a
-    // mismatch means the frame is corrupt — drop it. HM frames without the
-    // A0:00 wrapper (e.g. sensor replies) use a still-undecoded checksum,
-    // so tolerate the mismatch for them and process anyway.
-    if (!this->is_hm_variant()) {
-      this->record_crc_failure_();
-      // The XOR syndrome helps distinguish a recurring flipped bit from
-      // broader line noise, although it cannot identify the affected byte.
-      ESP_LOGW(TAG, "CRC check failed (received=0x%02X calculated=0x%02X syndrome=0x%02X)",
-               received_crc, calculated_crc, received_crc ^ calculated_crc);
-      log_data_frame("Failed frame", frame);
-      return false;
-    }
+  if (!frame->is_tu2c() && !frame->hm_crc16_checked() && received_crc != calculated_crc) {
+    this->record_crc_failure_();
+    // The XOR syndrome helps distinguish a recurring flipped bit from
+    // broader line noise, although it cannot identify the affected byte.
+    ESP_LOGW(TAG, "CRC check failed (received=0x%02X calculated=0x%02X syndrome=0x%02X)", received_crc, calculated_crc,
+             received_crc ^ calculated_crc);
+    log_data_frame("Failed frame", frame);
+    return false;
   }
   // >>> Drop our own TX echo frames (remote-labeled, identical bytes)
   if (this->is_own_tx_echo_(frame)) {

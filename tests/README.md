@@ -22,13 +22,17 @@ Keep assertions enabled (do not define `NDEBUG`). No hardware is needed.
 frames (issue #323) and checks the two-byte CRC-16/MCRF4XX trailer on
 `A0:00`-wrapped frames: single and back-to-back frames, a status frame
 following a remote frame with and without idle gaps, a flipped bit, a truncated
-frame, the canonical layout, and unwrapped frames keeping the one-byte trailer.
+frame, the canonical layout, and unwrapped (classic) frames keeping the one-byte
+XOR trailer, including a wall head's classic `0x58` between wrapped frames.
 
 The host integration suite also verifies the pre-keep-alive transmit hold-off
 for Normal, HM, TU2C, first-generation ESTIA and A0. Checks cover the 4.5-second
 boundary, late/missing keep-alives, clock rollover and timestamp zero, source and
 checksum rejection (HM via its wire CRC-16 trailer), independent status traffic,
 queued/raw frames, sensor-query deferral, command retries and post-RX silence.
+HM mixed-framing checks replay a wall head's classic `0x58` captures and an air
+handler's wrapped `0x58` through the production reader and receive path, and
+reject a classic frame with a bad XOR in HM mode as a CRC failure.
 
 ## Estia R32 telemetry
 

@@ -297,15 +297,24 @@ struct DataFrame {
   // checks before canonicalisation removes the wrapper. Keep the result here,
   // outside the union, so receive_data_frame() can reject a mismatch.
   void set_hm_crc16(uint16_t received, uint16_t calculated) {
-    hm_crc16_checked_ = true;
+    hm_flags_ |= HM_CRC16_CHECKED;
     hm_crc16_received_ = received;
     hm_crc16_calculated_ = calculated;
   }
-  void clear_hm_crc16() { hm_crc16_checked_ = false; }
-  bool hm_crc16_checked() const { return hm_crc16_checked_; }
+  void clear_hm_crc16() { hm_flags_ &= ~HM_CRC16_CHECKED; }
+  bool hm_crc16_checked() const { return hm_flags_ & HM_CRC16_CHECKED; }
   uint16_t hm_crc16_received() const { return hm_crc16_received_; }
   uint16_t hm_crc16_calculated() const { return hm_crc16_calculated_; }
-  bool validate_hm_crc16() const { return hm_crc16_checked_ && hm_crc16_received_ == hm_crc16_calculated_; }
+  bool validate_hm_crc16() const { return hm_crc16_checked() && hm_crc16_received_ == hm_crc16_calculated_; }
+
+  // HM buses carry both A0:00-wrapped frames and classic TCC-Link frames
+  // (for example a wall head's 0x58 extended status). Set when this frame was
+  // canonicalised from the HM wrapper, so decoders can pick the classic or HM
+  // layout per frame instead of by the configured frame format.
+  void set_hm_wrapped(bool wrapped) {
+    hm_flags_ = wrapped ? (hm_flags_ | HM_WRAPPED) : (hm_flags_ & ~HM_WRAPPED);
+  }
+  bool is_hm_wrapped() const { return hm_flags_ & HM_WRAPPED; }
 
   // Estia A0-protocol: raw[] stores bytes AFTER the A0:00 prefix
   // raw[0]=Type, raw[1]=Len(LL), raw[2]=0x00, raw[3:4]=Src, raw[5:6]=Dst, raw[7:8]=DataType, ..., CRC16
@@ -362,10 +371,19 @@ struct DataFrame {
   bool tu2c_{false};
   bool estia_{false};
   uint8_t estia_len_{0};  // LL byte from A0-protocol (not in union, won't be clobbered)
-  bool hm_crc16_checked_{false};
+  // One byte for both HM flags keeps DataFrame (often a stack local) at its
+  // previous size.
+  static constexpr uint8_t HM_CRC16_CHECKED = 0x01;
+  static constexpr uint8_t HM_WRAPPED = 0x02;
+  uint8_t hm_flags_{0};
   uint16_t hm_crc16_received_{0};
   uint16_t hm_crc16_calculated_{0};
 };
+
+// Offset of the 0x81 marker in a STATUS (0x1C) or EXTENDED STATUS (0x58)
+// frame: raw[4] once canonicalised from the HM wrapper, raw[5] in classic
+// TCC-Link framing (src dst opcode len <mode> 81 ...).
+inline uint8_t status_marker_offset(const DataFrame *frame) { return frame->is_hm_wrapped() ? 4 : 5; }
 
 enum class FrameFormat : uint8_t {
   NORMAL = 0,
@@ -681,9 +699,10 @@ struct DataFrameReader {
         // with an A0:00 sync delimiter and a 6-byte interlude that
         // embeds the real source/dest at wire offsets 6 and 8. Canonicalise
         // in place so the rest of the pipeline sees the standard layout
-        // `src dst opcode len opcode2 PAD payload ... crc`. Sensor-reply
-        // frames (e.g. 00:40:1A:...) lack the A0:00 prefix and are passed
-        // through unchanged.
+        // `src dst opcode len opcode2 PAD payload ... crc`. Classic
+        // TCC-Link frames on the same bus (e.g. a wall head's 0x58 extended
+        // status) lack the A0:00 prefix and are passed through unchanged
+        // with their XOR trailer; is_hm_wrapped() tells the two apart.
         //
         // We strip the 6-byte HM wrapper (wire offsets 4..9) and then
         // inject a single 0x00 padding byte right after opcode2 so the
@@ -696,6 +715,7 @@ struct DataFrameReader {
         // the whole wire frame including A0:00, so validate it before the
         // wrapper is removed.
         frame.clear_hm_crc16();
+        frame.set_hm_wrapped(false);
         if (is_hm_wrapped_frame_()) {
           const uint16_t crc_offset = expected_total_ - 2;
           frame.set_hm_crc16((frame.raw[crc_offset] << 8) | frame.raw[crc_offset + 1],
@@ -750,6 +770,7 @@ struct DataFrameReader {
     // validates it beforehand), so store the classic XOR checksum to keep
     // the canonical frame self-consistent.
     hm_frame->raw[DATA_OFFSET_FROM_START + new_data_length] = hm_frame->calculate_crc();
+    hm_frame->set_hm_wrapped(true);
     return true;
   }
 
@@ -879,6 +900,7 @@ private:
     frame.set_tu2c(false);
     frame.set_estia(false);
     frame.clear_hm_crc16();
+    frame.set_hm_wrapped(false);
     crc_valid       = false;
     complete        = false;
     data_index_     = 0;

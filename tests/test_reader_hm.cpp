@@ -40,6 +40,7 @@ struct Received {
   Bytes canonical;
   bool crc_valid;
   bool hm_crc16_checked;
+  bool hm_wrapped;
 };
 
 static DataFrameReader hm_reader() {
@@ -53,7 +54,8 @@ static std::vector<Received> feed(DataFrameReader &reader, const Bytes &bytes) {
   std::vector<Received> received;
   for (uint8_t byte : bytes) {
     if (reader.put(byte)) {
-      received.push_back({reader.frame.get_data(), reader.crc_valid, reader.frame.hm_crc16_checked()});
+      received.push_back(
+          {reader.frame.get_data(), reader.crc_valid, reader.frame.hm_crc16_checked(), reader.frame.is_hm_wrapped()});
       reader.reset(false);
     }
   }
@@ -194,16 +196,47 @@ int main() {
     check_canonical(rx[0], {0x40, 0x00, 0x55, 0x06, 0x81, 0x00, 0x01, 0x71, 0x00, 0x00});
   }
 
-  // Unwrapped frames in HM mode (e.g. sensor replies) keep the classic
-  // one-byte trailer and are not CRC-16 checked.
+  // Unwrapped (classic TCC-Link) frames in HM mode keep the one-byte XOR
+  // trailer and are not CRC-16 checked.
   {
     DataFrameReader reader = hm_reader();
     const Bytes classic{0x00, 0xFE, 0x10, 0x02, 0x80, 0x8A, 0xE6};
     auto rx = feed(reader, concat({&classic, &AH_PING, &classic}));
     assert(rx.size() == 3);
-    assert(rx[0].canonical == classic && rx[0].crc_valid && !rx[0].hm_crc16_checked);
-    assert(rx[1].crc_valid && rx[1].hm_crc16_checked);
-    assert(rx[2].canonical == classic && rx[2].crc_valid && !rx[2].hm_crc16_checked);
+    assert(rx[0].canonical == classic && rx[0].crc_valid && !rx[0].hm_crc16_checked && !rx[0].hm_wrapped);
+    assert(rx[1].crc_valid && rx[1].hm_crc16_checked && rx[1].hm_wrapped);
+    assert(rx[2].canonical == classic && rx[2].crc_valid && !rx[2].hm_crc16_checked && !rx[2].hm_wrapped);
+    assert(reader.consume_reset_count() == 0);
+  }
+
+  // A wall head mixes framings: its 0x58 extended status is classic TCC-Link
+  // (XOR trailer, 0x81 marker at raw[5]) between HM-wrapped frames. Each
+  // frame is flagged by how it arrived, also without a reset in between.
+  for (bool reset_between : {true, false}) {
+    const Bytes head_58{0x03, 0xFE, 0x58, 0x1C, 0x80, 0x81, 0x25, 0x64, 0x02, 0x00, 0x7C,
+                        0x6F, 0xE9, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x76, 0x6E,
+                        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09};
+    Bytes bad_xor = head_58;
+    bad_xor.back() ^= 0x01;
+    DataFrameReader reader = hm_reader();
+    std::vector<Received> rx;
+    for (uint8_t byte : concat({&BR_PING, &head_58, &AH_58, &bad_xor, &BR_PING})) {
+      if (reader.put(byte)) {
+        rx.push_back(
+            {reader.frame.get_data(), reader.crc_valid, reader.frame.hm_crc16_checked(), reader.frame.is_hm_wrapped()});
+        if (reset_between)
+          reader.reset(false);
+      }
+    }
+    assert(rx.size() == 5);
+    assert(rx[0].hm_wrapped && rx[0].crc_valid);
+    assert(rx[1].canonical == head_58 && rx[1].crc_valid && !rx[1].hm_wrapped && !rx[1].hm_crc16_checked);
+    assert(rx[2].hm_wrapped && rx[2].crc_valid && rx[2].canonical[4] == 0x81);
+    assert(rx[3].canonical == bad_xor && !rx[3].crc_valid && !rx[3].hm_wrapped);
+    assert(rx[4].hm_wrapped && rx[4].crc_valid);
+    // reset() clears the flag.
+    reader.reset(false);
+    assert(!reader.frame.is_hm_wrapped());
     assert(reader.consume_reset_count() == 0);
   }
 
