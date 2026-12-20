@@ -2805,6 +2805,88 @@ static void hm_registration_checks() {
   }
 }
 
+// u-series command ACKs carry four data bytes and echo the command's opcode2.
+static void four_byte_command_ack_checks() {
+  struct Case {
+    uint8_t master, remote;
+    const char *command;
+  };
+  const Case cases[] = {
+      // Bedroom head, setting 18 °C (Dec 15 capture).
+      {0x03, 0x40, "40:03:11:0B:08:4C:09:2A:6A:00:55:55:00:00:00:54"},
+      // Air handler, the same command from the board at 0x41.
+      {0x00, 0x41, "41:00:11:0B:08:4C:09:2A:6A:00:55:55:00:00:00:56"},
+  };
+  for (const auto &c : cases) {
+    RecordingUart uart;
+    TestEstia unit;
+    unit.set_uart_parent(&uart);
+    registration_setup(unit, c.master, c.remote, false);
+    unit.announce_ack_received_ = true;
+    const auto command = hm_wire_frame(hex_bytes(c.command));
+    assert(unit.should_track_command_ack_(command));
+    auto quiet = [&]() {
+      unit.last_received_frame_millis_ = millis() - 1000;
+      unit.last_sent_frame_millis_ = millis() - 1000;
+    };
+    quiet();
+    assert(unit.enqueue_command_(command));
+    unit.loop();
+    assert(unit.last_unconfirmed_command_.has_value() && unit.last_unconfirmed_command_attempts_ == 1);
+    const size_t writes = uart.writes.size();
+    assert(writes == 1 && uart.writes.back() == hex_bytes(c.command));
+
+    auto still_pending = [&](const DataFrame &ack) {
+      assert(unit.receive_data_frame(&ack));
+      assert(unit.last_unconfirmed_command_.has_value());
+    };
+    // The AWSU52's HM ACKs, addressed to 0x40, never acknowledge 0x41's command.
+    if (c.remote == 0x41) {
+      still_pending(registration_hm("00:40:18:04:A1:00:00:4C"));
+      still_pending(registration_hm("00:40:18:04:A1:00:00:54"));
+    }
+    // A different echoed opcode2 does not match.
+    const uint8_t m = c.master, r = c.remote;
+    still_pending(hm_wire_frame({m, r, 0x18, 0x04, 0x80, 0xA1, 0x00, 0x54,
+                                 uint8_t(m ^ r ^ 0x18 ^ 0x04 ^ 0x80 ^ 0xA1 ^ 0x54)}));
+    // Neither does the marker in the wrong place for the framing.
+    still_pending(registration_hm(c.remote == 0x41 ? "00:41:18:04:80:00:A1:4C" : "03:40:18:04:80:00:A1:4C"));
+
+    if (c.remote == 0x40) {
+      // The captured classic reply, about 100 ms later.
+      const auto ack = hm_wire_frame(hex_bytes("03:40:18:04:80:A1:00:4C:32"));
+      assert(!ack.is_hm_wrapped() && unit.receive_data_frame(&ack));
+    } else {
+      // HM-converted reply addressed to us, as the air handler sends the AWSU52.
+      const auto ack = registration_hm("00:41:18:04:A1:00:00:4C");
+      assert(unit.receive_data_frame(&ack));
+    }
+    assert(!unit.last_unconfirmed_command_.has_value());
+    // No retries.
+    for (int i = 0; i < 3; ++i) {
+      quiet();
+      unit.last_unconfirmed_command_sent_ms_ = millis() - 1000;
+      unit.loop();
+    }
+    assert(uart.writes.size() == writes);
+  }
+  // The 2-byte ACK still matches.
+  {
+    RecordingUart uart;
+    TestEstia unit;
+    unit.set_uart_parent(&uart);
+    registration_setup(unit, 0x03, 0x40, false);
+    unit.announce_ack_received_ = true;
+    unit.last_received_frame_millis_ = millis() - 1000;
+    unit.last_sent_frame_millis_ = millis() - 1000;
+    assert(unit.enqueue_command_(hm_wire_frame(hex_bytes("40:03:11:0B:08:4C:09:2A:6A:00:55:55:00:00:00:54"))));
+    unit.loop();
+    assert(unit.last_unconfirmed_command_.has_value());
+    const auto ack = hm_wire_frame(hex_bytes("03:40:18:02:80:A1:78"));
+    assert(unit.receive_data_frame(&ack) && !unit.last_unconfirmed_command_.has_value());
+  }
+}
+
 int main() {
   zone_mode_capability_checks();
   new (&App) Application();
@@ -2838,6 +2920,7 @@ int main() {
   read_only_transmission_checks();
   command_retry_checks();
   hm_registration_checks();
+  four_byte_command_ack_checks();
   TestEstia unit;
   unit.set_frame_format(FrameFormat::A0);
   ToshibaAbEstiaZoneClimate z1(&unit), z2(&unit, 2);

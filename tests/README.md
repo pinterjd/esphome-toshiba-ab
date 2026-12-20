@@ -49,6 +49,11 @@ not register, and the probe causes no transmission. They also check that the
 end of the listen window sends one announce plus one query, that announcing
 stops once registered, that the 0x0D announce ACK still registers, and that an
 address collision with the AWSU52 still moves the board before its ACK arrives.
+Four-byte command ACK checks replay the bedroom head's 0x11 command and its
+captured `80 A1 00 4C` reply, and the HM-wrapped `A1 00 00 4C` form addressed to
+0x41: each completes the command after one attempt with no retries. The
+AWSU52's ACKs to 0x40, a different echoed opcode2 or a misplaced marker do not,
+and the two-byte ACK still matches.
 
 ## Estia R32 telemetry
 

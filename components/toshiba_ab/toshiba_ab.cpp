@@ -373,11 +373,20 @@ bool ToshibaAbClimate::is_ack_for_pending_command_(const DataFrame *frame) const
     return false;
   }
 
-  if (frame->opcode1 != OPCODE_ACK || frame->data_length != 2) {
+  if (frame->opcode1 != OPCODE_ACK) {
     return false;
   }
-
-  return frame->data[0] == this->command_mode_write_ && frame->data[1] == OPCODE2_PARAM_ACK;
+  if (frame->data_length == 2) {
+    return frame->data[0] == this->command_mode_write_ && frame->data[1] == OPCODE2_PARAM_ACK;
+  }
+  // u-series units ACK with four bytes, echoing the command's opcode2 last:
+  // classic 80 A1 00 4C, HM-converted A1 00 00 4C (A1 is the HM opcode2).
+  if (frame->data_length == 4) {
+    const uint8_t marker = frame->is_hm_wrapped() ? frame->data[0] : frame->data[1];
+    const uint8_t opcode2 = pending.is_hm_wrapped() ? pending.data[0] : pending.data[1];
+    return marker == OPCODE2_PARAM_ACK && pending.data_length >= 2 && frame->data[3] == opcode2;
+  }
+  return false;
 }
 
 bool ToshibaAbClimate::is_tu2c_command_ack_frame_(const DataFrame *frame) const {
