@@ -126,6 +126,25 @@ const uint8_t STATUS_DATA_POWER_MASK = 0b00000001;
 const uint8_t STATUS_DATA_MODE_MASK = 0b11100000;
 const uint8_t STATUS_DATA_MODE_SHIFT_BITS = 5;
 const uint8_t STATUS_DATA_FLAGS_BYTE = 4;
+// STATUS_DATA_FLAGS_BYTE bits (0x80 filter is decoded inline).
+// 0x02: pre-heat / defrost (hot start); the fan stops and louvres park.
+const uint8_t STATUS_FLAG_PREHEATING = 0x02;
+// 0x04: mode conflict: the requested mode differs from the outdoor unit's
+// current operating mode. Cool and dry wait in standby; fan-only keeps running.
+// Observed on a u-series VRF with heating priority: set about 20 s after
+// selecting cool or dry and about 30 s after selecting fan-only.
+const uint8_t STATUS_FLAG_MODE_CONFLICT = 0x04;
+// Louvre position: bits 4..2 of STATUS_DATA_MODEPOWER_BYTE, mirrored in bits
+// 6..4 of a later byte (data[8] in 0x1C, data[10] in 0x58, which carries room
+// temperature and E9 at data[7..8]). 1 = swing; other codes are unit-specific.
+const uint8_t STATUS_LOUVER_MIRROR_BYTE = 8;
+const uint8_t EXTENDED_STATUS_LOUVER_MIRROR_BYTE = 10;
+const uint8_t LOUVER_POSITION_SWING = 1;
+// Fan half step: bit 0x04 of the byte four after the louvre mirror (data[12]
+// in 0x1C, data[14] in 0x58) marks the step between two fan codes.
+const uint8_t STATUS_FAN_HALF_OFFSET_FROM_MIRROR = 4;
+const uint8_t STATUS_FAN_HALF_MASK = 0x04;
+
 // const uint8_t STATUS_DATA_COOLING_MASK = 0b00001000; // e.g. 48 in
 // 01:52:11:04:80:86:48:01:09 const uint8_t STATUS_DATA_COOLING_SHIFT_BITS = 3;
 // const uint8_t STATUS_DATA_HEATING_MASK = 0b00000001; // e.g. 81 in
@@ -191,6 +210,25 @@ const uint8_t FAN_PEED_AUTO = 0x02;
 const uint8_t FAN_PEED_LOW = 0x05;
 const uint8_t FAN_PEED_MED = 0x04;
 const uint8_t FAN_PEED_HIGH = 0x03;
+
+// Fan step 1-5 (0 = auto) from the status fan code and half-step flag, as
+// verified on a u-series wall head by stepping its IR remote one bar at a time:
+// low 1, low+half 2, medium 3, medium+half 4, high 5. Returns -1 for codes
+// without a known step.
+inline int status_fan_step(uint8_t fan_code, bool half) {
+  switch (fan_code) {
+    case FAN_PEED_AUTO:
+      return 0;
+    case FAN_PEED_LOW:
+      return half ? 2 : 1;
+    case FAN_PEED_MED:
+      return half ? 4 : 3;
+    case FAN_PEED_HIGH:
+      return half ? -1 : 5;
+    default:
+      return -1;
+  }
+}
 
 const uint8_t SET_PARAMETER_PAYLOAD_HEADER_SIZE = 2;
 
@@ -1276,6 +1314,12 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void set_command_mode_read(uint8_t value) { command_mode_read_ = value; }
   void set_command_mode_write(uint8_t value) { command_mode_write_ = value; }
   void set_filter_alert_sensor(binary_sensor::BinarySensor *sensor) { filter_alert_sensor_ = sensor; }
+  void set_mode_conflict_binary_sensor(binary_sensor::BinarySensor *sensor) { mode_conflict_binary_sensor_ = sensor; }
+  void set_preheating_binary_sensor(binary_sensor::BinarySensor *sensor) { preheating_binary_sensor_ = sensor; }
+  void set_louver_swing_binary_sensor(binary_sensor::BinarySensor *sensor) { louver_swing_binary_sensor_ = sensor; }
+  void set_louver_position_sensor(sensor::Sensor *sensor) { louver_position_sensor_ = sensor; }
+  void set_fan_step_sensor(sensor::Sensor *sensor) { fan_step_sensor_ = sensor; }
+  void set_remote_sensor_temperature_sensor(sensor::Sensor *sensor) { remote_sensor_temperature_sensor_ = sensor; }
   void set_outdoor_temp_sensor(sensor::Sensor *sensor) { outdoor_temp_sensor_ = sensor; }
   void set_dhw_setpoint_sensor(sensor::Sensor *sensor) { dhw_setpoint_sensor_ = sensor; }
   void set_zone1_setpoint_sensor(sensor::Sensor *sensor) { zone1_setpoint_sensor_ = sensor; }
@@ -1612,6 +1656,26 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   // value is published even when it is false (otherwise HA shows Unknown).
   optional<bool> filter_alert_state_;
   void publish_filter_alert_(bool alert);
+  // Read-only extras decoded from 0x1C STATUS and 0x58 EXTENDED STATUS. Each
+  // is published on its first value and then only on change.
+  void decode_status_extras_(const DataFrame *frame, bool extended);
+  binary_sensor::BinarySensor *mode_conflict_binary_sensor_{nullptr};
+  optional<bool> mode_conflict_state_;
+  binary_sensor::BinarySensor *preheating_binary_sensor_{nullptr};
+  optional<bool> preheating_state_;
+  // Read-only louvre state (separate from the writable wall_mounted_louvre select).
+  void decode_louver_broadcast_(const DataFrame *frame);
+  void publish_louver_(uint8_t position);
+  binary_sensor::BinarySensor *louver_swing_binary_sensor_{nullptr};
+  optional<bool> louver_swing_state_;
+  sensor::Sensor *louver_position_sensor_{nullptr};
+  optional<uint8_t> louver_position_state_;
+  sensor::Sensor *fan_step_sensor_{nullptr};
+  optional<uint8_t> fan_step_state_;
+  // Room temperature another wired remote reports in its 0x55 frames.
+  void publish_remote_sensor_temperature_(uint8_t raw);
+  sensor::Sensor *remote_sensor_temperature_sensor_{nullptr};
+  optional<uint8_t> remote_sensor_temperature_raw_;
   binary_sensor::BinarySensor *connected_binary_sensor_{nullptr};
   ToshibaAbWallMountedLouvreSelect *wall_mounted_louvre_select_{nullptr};
   optional<uint8_t> wall_mounted_louvre_mode_;

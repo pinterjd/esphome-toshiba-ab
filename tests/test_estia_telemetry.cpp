@@ -2668,6 +2668,242 @@ static void initial_binary_sensor_checks() {
   }
 }
 
+// Rebuild the HM wire frame for a canonical frame (src dst op len opcode2 00
+// tail...; no trailer): A0 00 op len+5 00 SMODE src DMODE dst 00 opcode2 tail CRC16.
+static std::vector<uint8_t> hm_wire_from_canonical(const char *canonical, uint8_t src_mode = 0x08,
+                                                   uint8_t dst_mode = 0x00) {
+  const auto c = hex_bytes(canonical);
+  assert(c.size() == 4u + c[3] && c[5] == 0x00);
+  std::vector<uint8_t> wire{0xA0, 0x00, c[2], static_cast<uint8_t>(c[3] + 5), 0x00, src_mode, c[0], dst_mode,
+                            c[1], 0x00, c[4]};
+  wire.insert(wire.end(), c.begin() + 6, c.end());
+  return hm_wrap(wire);
+}
+
+struct HeadUnit : TestEstia {
+  HeadUnit(uint8_t master = 0x03, uint8_t remote = 0x40) {
+    set_frame_format(FrameFormat::HM);
+    set_master_address(master);
+    set_remote_address(remote);
+  }
+  // Replay a canonical HM frame (rebuilt on the wire) or a classic frame as-is.
+  void hm(const char *canonical, uint8_t src_mode = 0x08, uint8_t dst_mode = 0x00) {
+    const auto f = hm_wire_frame(hm_wire_from_canonical(canonical, src_mode, dst_mode));
+    assert(f.is_hm_wrapped() && f.validate_hm_crc16());
+    assert(receive_data_frame(&f));
+  }
+  void classic(const char *wire) {
+    const auto f = hm_wire_frame(hex_bytes(wire));
+    assert(!f.is_hm_wrapped() && f.validate_crc());
+    assert(receive_data_frame(&f));
+  }
+};
+
+// Read-only status extras on the u-series wall head (0x03).
+static void hm_status_extras_checks() {
+  // Item 1: mode conflict (flags & 0x04).
+  {
+    HeadUnit unit;
+    binary_sensor::BinarySensor conflict;
+    unit.set_mode_conflict_binary_sensor(&conflict);
+    unsigned publishes = 0;
+    conflict.add_on_state_callback([&](bool) { ++publishes; });
+    // First value after boot is published even when off.
+    unit.hm("03:FE:1C:13:81:00:3D:44:00:00:68:00:70:00:00:00:00:00:76:6E:00:00:00");
+    assert(conflict.has_state() && !conflict.state && publishes == 1);
+    unit.hm("03:FE:1C:13:81:00:3D:44:00:00:68:00:70:00:00:00:00:00:76:6E:00:00:00");
+    assert(publishes == 1);
+    unit.hm("03:FE:1C:13:81:00:4D:44:04:00:68:00:30:00:00:00:00:00:76:6E:00:00:00");  // cool, set
+    assert(conflict.state && publishes == 2);
+    unit.hm("03:FE:1C:13:81:00:3D:44:04:00:68:00:70:00:00:00:00:00:76:6E:00:00:00");  // heat, still set
+    assert(conflict.state && publishes == 2);
+    unit.hm("03:FE:1C:13:81:00:3D:44:00:00:68:00:70:00:00:00:00:00:76:6E:00:00:00");  // cleared
+    assert(!conflict.state && publishes == 3);
+    // Classic 0x58 carries the same flag.
+    unit.classic("03:FE:58:1C:80:81:4D:44:04:00:68:71:E9:00:30:00:00:00:00:00:76:6E:00:00:00:00:00:00:00:00:00:00:6D");
+    assert(conflict.state && publishes == 4);
+    // First value from a 0x58 on a fresh unit, set.
+    HeadUnit fresh;
+    binary_sensor::BinarySensor conflict2;
+    fresh.set_mode_conflict_binary_sensor(&conflict2);
+    fresh.classic("03:FE:58:1C:80:81:4D:44:04:00:68:71:E9:00:30:00:00:00:00:00:76:6E:00:00:00:00:00:00:00:00:00:00:6D");
+    assert(conflict2.has_state() && conflict2.state);
+    // Fan-only (fan medium) also sets it, about 30 s after switching from heat,
+    // and the fan keeps running meanwhile.
+    HeadUnit fan_only;
+    binary_sensor::BinarySensor conflict3;
+    fan_only.set_mode_conflict_binary_sensor(&conflict3);
+    fan_only.hm("03:FE:1C:13:81:00:6D:84:00:00:6A:00:30:00:00:00:00:00:76:6E:00:00:00");  // ~30 s earlier
+    assert(conflict3.has_state() && !conflict3.state);
+    assert(fan_only.tcc_state.mode == MODE_FAN_ONLY && fan_only.tcc_state.fan == FAN_PEED_MED);
+    fan_only.hm("03:FE:1C:13:81:00:6D:84:04:00:6A:00:30:00:00:00:00:00:76:6E:00:00:00");
+    assert(conflict3.state);
+    fan_only.classic(
+        "03:FE:58:1C:80:81:6D:84:04:00:6A:73:E9:00:30:00:00:00:00:00:76:6E:00:00:00:00:00:00:00:00:00:00:8D");
+    assert(conflict3.state && fan_only.tcc_state.mode == MODE_FAN_ONLY);
+  }
+  // Item 2: pre-heat / defrost (flags & 0x02), from 0x1C and 0x58.
+  {
+    HeadUnit unit;
+    binary_sensor::BinarySensor preheat;
+    unit.set_preheating_binary_sensor(&preheat);
+    unsigned publishes = 0;
+    preheat.add_on_state_callback([&](bool) { ++publishes; });
+    unit.hm("03:FE:1C:13:81:00:3D:44:00:00:68:00:70:00:00:00:00:00:76:6E:00:00:00");
+    assert(preheat.has_state() && !preheat.state && publishes == 1);
+    assert(unit.tcc_state.preheating == 0);
+    unit.hm("03:FE:1C:13:81:00:25:64:02:00:7C:00:10:00:00:00:00:00:76:6E:00:00:00");
+    assert(preheat.state && publishes == 2 && unit.tcc_state.preheating == 1);
+    unit.classic("03:FE:58:1C:80:81:25:64:02:00:7C:6F:E9:00:10:00:00:00:00:00:76:6E:00:00:00:00:00:00:00:00:00:00:09");
+    assert(preheat.state && publishes == 2);
+    // Pre-heat alone does not set mode conflict.
+    binary_sensor::BinarySensor conflict;
+    HeadUnit both;
+    both.set_mode_conflict_binary_sensor(&conflict);
+    both.set_preheating_binary_sensor(&preheat);
+    both.hm("03:FE:1C:13:81:00:25:64:02:00:7C:00:10:00:00:00:00:00:76:6E:00:00:00");
+    assert(conflict.has_state() && !conflict.state);
+  }
+  // Item 3: louvre state from 0x1C/0x58 and from the head's louvre broadcast.
+  {
+    HeadUnit unit;
+    binary_sensor::BinarySensor swing;
+    sensor::Sensor position;
+    unit.set_louver_swing_binary_sensor(&swing);
+    unit.set_louver_position_sensor(&position);
+    unsigned swing_publishes = 0, position_publishes = 0;
+    swing.add_on_state_callback([&](bool) { ++swing_publishes; });
+    position.add_on_state_callback([&](float) { ++position_publishes; });
+    unit.hm("03:FE:1C:13:81:00:35:84:00:00:68:00:50:00:00:00:00:00:76:6E:00:00:00");  // default (5)
+    assert(swing.has_state() && !swing.state && swing_publishes == 1);
+    near(position.state, 5);
+    unit.hm("03:FE:1C:13:81:00:35:84:00:00:68:00:50:00:00:00:00:00:76:6E:00:00:00");
+    assert(swing_publishes == 1 && position_publishes == 1);
+    unit.hm("03:FE:1C:13:81:00:25:64:00:00:7C:00:10:00:00:00:00:00:76:6E:00:00:00");  // swing on (1)
+    assert(swing.state && swing_publishes == 2);
+    near(position.state, 1);
+    unit.hm("03:FE:1C:13:81:00:3D:64:00:00:7C:00:70:00:00:00:00:00:76:6E:00:00:00");  // fixed (7)
+    assert(!swing.state);
+    near(position.state, 7);
+    unit.hm("03:FE:1C:13:81:00:4D:64:00:00:68:00:30:00:00:00:00:00:76:6E:00:00:00");  // cool (3)
+    near(position.state, 3);
+    // 0x58: mirror at data[10].
+    unit.classic("03:FE:58:1C:80:81:25:64:02:00:7C:6F:E9:00:10:00:00:00:00:00:76:6E:00:00:00:00:00:00:00:00:00:00:09");
+    assert(swing.state);
+    near(position.state, 1);
+    // Louvre broadcast (HM-wrapped captures) updates at once: fixed, then swing.
+    const auto fixed = hm_wire_frame(hex_bytes("A0 00 10 0A 00 08 03 00 F0 00 4C 21 38 00 E2 1B"));
+    assert(fixed.is_hm_wrapped() && fixed.validate_hm_crc16());
+    assert(unit.receive_data_frame(&fixed));
+    assert(!swing.state);
+    near(position.state, 7);
+    const auto swing_on = hm_wire_frame(hex_bytes("A0 00 10 0A 00 08 03 00 F0 00 4C 21 08 00 54 B9"));
+    assert(swing_on.validate_hm_crc16());
+    const unsigned before = position_publishes;
+    assert(unit.receive_data_frame(&swing_on));
+    assert(swing.state && position_publishes == before + 1);
+    near(position.state, 1);
+    assert(unit.receive_data_frame(&swing_on));  // repeats publish nothing
+    assert(position_publishes == before + 1);
+    // From a source other than the configured master it is ignored.
+    HeadUnit other(0x00, 0x41);
+    binary_sensor::BinarySensor other_swing;
+    sensor::Sensor other_position;
+    other.set_louver_swing_binary_sensor(&other_swing);
+    other.set_louver_position_sensor(&other_position);
+    assert(other.receive_data_frame(&swing_on));
+    assert(!other_swing.has_state() && !other_position.has_state());
+    // A master keep-alive is not a louvre broadcast.
+    const auto ping = hm_wire_frame(HM_MASTER_PING);
+    assert(other.receive_data_frame(&ping));
+    assert(!other_swing.has_state() && !other_position.has_state());
+  }
+  // The air handler's 0x58 publishes no louvre entities unless configured.
+  {
+    HeadUnit unit(0x00, 0x41);
+    binary_sensor::BinarySensor conflict, preheat, swing;
+    sensor::Sensor position;
+    unit.set_mode_conflict_binary_sensor(&conflict);
+    unit.set_preheating_binary_sensor(&preheat);
+    const auto f = hm_wire_frame(hex_bytes("A0 00 58 21 00 08 00 00 FE 00 81 35 44 00 00 6A 72 E9 00 55 55 40 00 00 "
+                                           "00 76 6E 55 00 00 00 00 00 01 00 00 00 53 B1"));
+    assert(unit.receive_data_frame(&f));
+    assert(conflict.has_state() && preheat.has_state());
+    assert(!unit.louver_swing_state_.has_value() && !unit.louver_position_state_.has_value());
+    assert(!swing.has_state() && !position.has_state());
+  }
+  // Item 4: five-step fan from the fan code and the half-step flag.
+  {
+    HeadUnit unit;
+    sensor::Sensor step;
+    unit.set_fan_step_sensor(&step);
+    unsigned publishes = 0;
+    step.add_on_state_callback([&](float) { ++publishes; });
+    const struct {
+      const char *canonical;
+      float expected;
+    } bars[] = {
+        {"03:FE:1C:13:81:00:35:A4:00:00:68:00:50:00:00:00:00:00:76:6E:00:00:00", 1},
+        {"03:FE:1C:13:81:00:35:A4:00:00:68:00:50:00:00:00:04:00:76:6E:00:00:00", 2},
+        {"03:FE:1C:13:81:00:35:84:00:00:68:00:50:00:00:00:00:00:76:6E:00:00:00", 3},
+        {"03:FE:1C:13:81:00:35:84:00:00:68:00:50:00:00:00:04:00:76:6E:00:00:00", 4},
+        {"03:FE:1C:13:81:00:35:64:00:00:68:00:50:00:00:00:00:00:76:6E:00:00:00", 5},
+        {"03:FE:1C:13:81:00:3D:44:00:00:68:00:70:00:00:00:00:00:76:6E:00:00:00", 0},  // auto
+    };
+    unsigned expected_publishes = 0;
+    for (const auto &bar : bars) {
+      unit.hm(bar.canonical);
+      near(step.state, bar.expected);
+      assert(publishes == ++expected_publishes);
+      unit.hm(bar.canonical);  // repeat: no publish
+      assert(publishes == expected_publishes);
+    }
+    // The climate entity's fan mode is unchanged by the half step.
+    assert(unit.tcc_state.fan == FAN_PEED_AUTO);
+    // 0x58 (classic), 2 bars: half-step flag at data[14].
+    unit.classic("03:FE:58:1C:80:81:35:A4:00:00:68:72:E9:00:50:00:00:00:04:00:76:6E:00:00:00:00:00:00:00:00:00:00:96");
+    near(step.state, 2);
+    // First value after boot is published even when it is auto (0).
+    HeadUnit fresh;
+    sensor::Sensor first;
+    fresh.set_fan_step_sensor(&first);
+    fresh.hm("03:FE:1C:13:81:00:3D:44:00:00:68:00:70:00:00:00:00:00:76:6E:00:00:00");
+    assert(first.has_state());
+    near(first.state, 0);
+    assert(status_fan_step(FAN_PEED_HIGH, true) == -1 && status_fan_step(0x06, false) == -1);
+  }
+  // Item 5: another wired remote's sensor temperature (0x55).
+  {
+    HeadUnit unit(0x00, 0x41);  // air handler board; the AWSU52 is 0x40
+    sensor::Sensor remote_temp;
+    binary_sensor::BinarySensor remote_error;
+    unit.set_remote_sensor_temperature_sensor(&remote_temp);
+    unit.set_remote_error_binary_sensor(&remote_error);
+    unsigned publishes = 0;
+    remote_temp.add_on_state_callback([&](float) { ++publishes; });
+    // HM-wrapped AWSU52 report (remote -> master: source mode 00, dest mode 08).
+    unit.hm("40:00:55:06:81:00:01:71:00:00", 0x00, 0x08);
+    near(remote_temp.state, 21.5f);
+    assert(publishes == 1);
+    // It is now recognised as a healthy remote report.
+    assert(remote_error.has_state() && !remote_error.state);
+    unit.hm("40:00:55:06:81:00:01:71:00:00", 0x00, 0x08);
+    assert(publishes == 1);
+    unit.hm("40:00:55:06:81:00:01:72:00:00", 0x00, 0x08);
+    near(remote_temp.state, 22.0f);
+    assert(publishes == 2);
+    // Classic layout from another remote: data[3] too.
+    unit.classic("40 00 55 05 08 81 01 6E 00 F6");
+    near(remote_temp.state, 20.0f);
+    // This board's own report (classic 41 ... 55 05 08 81 00 6D 00) is not published.
+    HeadUnit own(0x03, 0x40);
+    sensor::Sensor own_temp;
+    own.set_remote_sensor_temperature_sensor(&own_temp);
+    own.classic("40 03 55 05 08 81 00 6D 00 F7");
+    assert(!own_temp.has_state());
+  }
+}
+
 int main() {
   zone_mode_capability_checks();
   new (&App) Application();
@@ -2695,6 +2931,7 @@ int main() {
   hm_mixed_framing_status_checks();
   hm_sensor_reply_checks();
   initial_binary_sensor_checks();
+  hm_status_extras_checks();
   regular_temperature_checks();
   first_gen_keepalive_checks();
   tu2c_fan_level_checks();

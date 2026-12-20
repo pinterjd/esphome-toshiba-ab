@@ -2056,6 +2056,94 @@ void ToshibaAbClimate::publish_filter_alert_(bool alert) {
     this->filter_alert_sensor_->publish_state(alert);
 }
 
+namespace {
+// Publish on the first value and then only on change, so Home Assistant gets
+// an initial state (even off/0) without a publish for every status frame.
+void publish_binary_on_change(binary_sensor::BinarySensor *sensor, optional<bool> &last, bool value) {
+  if (sensor == nullptr || (last.has_value() && *last == value))
+    return;
+  last = value;
+  sensor->publish_state(value);
+}
+void publish_code_on_change(sensor::Sensor *sensor, optional<uint8_t> &last, uint8_t value) {
+  if (sensor == nullptr || (last.has_value() && *last == value))
+    return;
+  last = value;
+  sensor->publish_state(value);
+}
+}  // namespace
+
+__attribute__((noinline)) void ToshibaAbClimate::publish_remote_sensor_temperature_(uint8_t raw) {
+  if (this->remote_sensor_temperature_sensor_ == nullptr ||
+      (this->remote_sensor_temperature_raw_.has_value() && *this->remote_sensor_temperature_raw_ == raw))
+    return;
+  this->remote_sensor_temperature_raw_ = raw;
+  this->remote_sensor_temperature_sensor_->publish_state(static_cast<float>(raw) / TEMPERATURE_CONVERSION_RATIO -
+                                                         TEMPERATURE_CONVERSION_OFFSET);
+}
+
+void ToshibaAbClimate::publish_louver_(uint8_t position) {
+  publish_binary_on_change(this->louver_swing_binary_sensor_, this->louver_swing_state_,
+                           position == LOUVER_POSITION_SWING);
+  publish_code_on_change(this->louver_position_sensor_, this->louver_position_state_, position);
+}
+
+// A wall head announces a louvre change made with its IR remote with three
+// broadcasts ~0.6 s apart, e.g. HM canonical 03:F0:10:05:4C:00:21:08:00:
+// opcode2 0x4C (as the louvre command), then 0x20 | mode, then position << 3.
+// The status frames remain the source of truth; this only updates sooner.
+// Called for 0x10 frames from the configured master.
+__attribute__((noinline)) void ToshibaAbClimate::decode_louver_broadcast_(const DataFrame *frame) {
+  if (this->louver_swing_binary_sensor_ == nullptr && this->louver_position_sensor_ == nullptr)
+    return;
+  if (frame->dest != TOSHIBA_BROADCAST || frame->data_length < 4)
+    return;
+  // opcode2 is data[0] in an HM-converted frame and data[1] in classic framing
+  // (after the mode byte); the louvre bytes are at data[2..3] in both.
+  const uint8_t opcode2 = frame->data[frame->is_hm_wrapped() ? 0 : 1];
+  if (opcode2 != OPCODE2_SET_TEMP_WITH_FAN || (frame->data[2] & 0x20) == 0)
+    return;
+  const uint8_t position = (frame->data[3] >> 3) & 0x07;
+  ESP_LOGD(TAG, "Louvre broadcast from 0x%02X: position %u", frame->source, position);
+  this->publish_louver_(position);
+}
+
+// Read-only fields from 0x1C STATUS and 0x58 EXTENDED STATUS. The caller has
+// checked the 0x81 marker; data[] indices are the same for HM-wrapped and
+// classic frames. Kept out of line so the status handlers' frames stay small.
+__attribute__((noinline)) void ToshibaAbClimate::decode_status_extras_(const DataFrame *frame, bool extended) {
+  if (frame->data_length <= STATUS_DATA_FLAGS_BYTE)
+    return;
+  const uint8_t flags = frame->data[STATUS_DATA_FLAGS_BYTE];
+  publish_binary_on_change(this->mode_conflict_binary_sensor_, this->mode_conflict_state_,
+                           (flags & STATUS_FLAG_MODE_CONFLICT) != 0);
+  publish_binary_on_change(this->preheating_binary_sensor_, this->preheating_state_,
+                           (flags & STATUS_FLAG_PREHEATING) != 0);
+
+  if (this->louver_swing_binary_sensor_ != nullptr || this->louver_position_sensor_ != nullptr) {
+    const uint8_t position = (frame->data[STATUS_DATA_MODEPOWER_BYTE] >> 2) & 0x07;
+    const uint8_t mirror = extended ? EXTENDED_STATUS_LOUVER_MIRROR_BYTE : STATUS_LOUVER_MIRROR_BYTE;
+    if (frame->data_length > mirror && ((frame->data[mirror] >> 4) & 0x07) != position) {
+      ESP_LOGV(TAG, "Louvre position %u disagrees with mirror byte 0x%02X", position, frame->data[mirror]);
+    }
+    this->publish_louver_(position);
+  }
+
+  if (this->fan_step_sensor_ != nullptr) {
+    const uint8_t fan_code =
+        (frame->data[STATUS_DATA_FANVENT_BYTE] & STATUS_DATA_FAN_MASK) >> STATUS_DATA_FAN_SHIFT_BITS;
+    const uint8_t half_byte = (extended ? EXTENDED_STATUS_LOUVER_MIRROR_BYTE : STATUS_LOUVER_MIRROR_BYTE) +
+                              STATUS_FAN_HALF_OFFSET_FROM_MIRROR;
+    const bool half = frame->data_length > half_byte && (frame->data[half_byte] & STATUS_FAN_HALF_MASK) != 0;
+    const int step = status_fan_step(fan_code, half);
+    if (step >= 0) {
+      publish_code_on_change(this->fan_step_sensor_, this->fan_step_state_, static_cast<uint8_t>(step));
+    } else {
+      ESP_LOGV(TAG, "Fan code %u%s has no known step", fan_code, half ? " +half" : "");
+    }
+  }
+}
+
 void ToshibaAbClimate::update_remote_error_(bool active) {
   if (this->remote_error_active_.has_value() && *this->remote_error_active_ == active) return;
   this->remote_error_active_ = active;
@@ -2125,6 +2213,7 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
       switch (frame->opcode1) {
         case OPCODE_PING: {
         log_data_frame("PING/ALIVE", frame);
+        this->decode_louver_broadcast_(frame);
         this->record_discovered_address_(frame->source, false);
         this->confirm_frame_format_(FrameFormat::NORMAL, "valid keepalive from master");
         if (frame->data_length >= 2 &&
@@ -2199,6 +2288,7 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
 
           log_data_frame("STATUS", frame);
           this->decode_wall_mounted_louvre_(frame);
+          this->decode_status_extras_(frame, false);
 
           tcc_state.power = (frame->data[STATUS_DATA_MODEPOWER_BYTE] & STATUS_DATA_POWER_MASK);
           tcc_state.mode = decode_status_mode(frame->data[STATUS_DATA_MODEPOWER_BYTE]);
@@ -2209,9 +2299,12 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
               static_cast<float>(frame->data[STATUS_DATA_TARGET_TEMP_BYTE]) /
                   TEMPERATURE_CONVERSION_RATIO -
               TEMPERATURE_CONVERSION_OFFSET;
+          // Same flags byte as 0x58 (the 0x58 handler decodes filter too).
+          tcc_state.preheating = (frame->data[STATUS_DATA_FLAGS_BYTE] & STATUS_FLAG_PREHEATING) ? 1 : 0;
 
-          ESP_LOGD(TAG, "Power: %d, Mode: %02X, Fan: %02X, Vent: %02X, Target Temp: %.1f",
-                   tcc_state.power, tcc_state.mode, tcc_state.fan, tcc_state.vent, tcc_state.target_temp);
+          ESP_LOGD(TAG, "Power: %d, Mode: %02X, Fan: %02X, Vent: %02X, Target Temp: %.1f, Preheating: %d",
+                   tcc_state.power, tcc_state.mode, tcc_state.fan, tcc_state.vent, tcc_state.target_temp,
+                   tcc_state.preheating);
 
           sync_from_received_state();
 
@@ -2230,6 +2323,7 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
 
           log_data_frame("EXTENDED STATUS", frame);
           this->decode_wall_mounted_louvre_(frame);
+          this->decode_status_extras_(frame, true);
 
           constexpr uint8_t rt_off = STATUS_DATA_TARGET_TEMP_BYTE + 1;
 
@@ -2286,10 +2380,13 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
         log_data_frame("Remote announce", frame);
         this->handle_remote_address_collision_(frame->source, "Remote announce collision detected");
 
-      // Remote temperature push: 40 00 55 05 08 81 01 6E 00 ..
+      // Remote temperature push: classic 40 00 55 05 08 81 01 6E 00 ..,
+      // HM-converted 40 00 55 06 81 00 01 71 00 00. The 0x81 marker follows
+      // the frame's framing (as for status frames); the temperature is
+      // data[3] in both.
       } else if (frame->opcode1 == OPCODE_TEMPERATURE &&
           frame->data_length >= 4 &&
-          frame->data[1] == 0x81) {
+          frame->raw[status_marker_offset(frame)] == 0x81) {
         uint8_t raw = frame->data[3] & TEMPERATURE_DATA_MASK;  // raw[7]
         float rmt = static_cast<float>(raw) / TEMPERATURE_CONVERSION_RATIO - TEMPERATURE_CONVERSION_OFFSET;
 
@@ -2297,6 +2394,9 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
         log_data_frame("Remote temperature", frame);
         ESP_LOGD(TAG, "Toshiba Wall Remote reports: %.1f °C", rmt);
         this->update_remote_error_(false);
+        // Another remote's sensor (never this board's own report).
+        if (frame->source != this->remote_address_)
+          this->publish_remote_sensor_temperature_(raw);
         // sync_from_received_state(); we don't update the state, we wait for the next status update from master
         // remote temperature is sent regardless of DN32 setting, ac decides wether to use it or ignore it
         
@@ -2356,7 +2456,7 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
         // unknown remote message
         log_data_frame("Unknown remote data", frame);
       }
-    
+
     } else if (frame->opcode1 == OPCODE_PARAMETER &&
                frame->data_length == 4 &&
                frame->data[1] == 0x89) {

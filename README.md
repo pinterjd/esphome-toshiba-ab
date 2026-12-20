@@ -429,7 +429,7 @@ separately as well.
 Illustrative output (HM; the logger prefix is shown on the first line only):
 
 ```text
-[V][tcc_link.raw:3239]: RX hm     n=13 crc=ok  gap=812ms A0 00 10 07 00 08 00 00 FE 00 8A 75 05
+[V][tcc_link.raw:3339]: RX hm     n=13 crc=ok  gap=812ms A0 00 10 07 00 08 00 00 FE 00 8A 75 05
 RX hm     n=39 crc=ok  gap=57ms A0 00 58 21 00 08 00 00 FE 00 81 35 44 00 00 6A 72 E9 00 55 55 40 00 00 00 76 6E 55 00 00 00 00 00 01 00 00 00 53 B1
 RX hm     discard(idle) n=1 gap=230ms 05
 TX hm     n=13 gap=640ms 40 03 17 08 08 80 EF 00 2C 08 00 02 1D
