@@ -250,6 +250,14 @@ From the service manual only, not yet read on a bus:
 
 Single-split and non-VRF units use a different code list (see `complete_example.yaml`).
 
+#### Scanning for codes
+
+`monitor_scan:` (README) queries every code `0x00`–`0xFF` once with this same query, one at a time and
+at least 2 s apart, and logs `SCAN code=0x.. result=ok|a2|a3|timeout|other` lines. Replies are taken as the `EF 00 80 00 <st> <hi> <lo>`
+payload of a `0x1A` addressed to the board (classic framing: `80 EF 80 00 <st> <hi> <lo>`), where
+`<st>` is `2C` (value), `A2` (not available) or `A3` (busy). A reply to a code that timed out is
+dropped, since replies do not echo the code.
+
 To send messages, the firmware just uses the normal TCC-Link format and the frames are accepted by the master.
 
 ### Field-setting sessions (RBC-AWSU52 field menu)

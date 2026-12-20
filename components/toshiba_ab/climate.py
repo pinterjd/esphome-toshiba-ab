@@ -4,7 +4,7 @@ import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome import automation
 import esphome.final_validate as fv
-from esphome.components import climate, uart, binary_sensor, sensor, select, switch, text_sensor, template
+from esphome.components import button, climate, uart, binary_sensor, sensor, select, switch, text_sensor, template
 from esphome.const import (
     CONF_ID,
     CONF_NAME,
@@ -33,7 +33,13 @@ from esphome.const import (
 from esphome.core import CORE
 
 DEPENDENCIES = ["uart"]
-AUTO_LOAD = ["climate", "binary_sensor", "sensor", "select", "switch", "text_sensor"]
+def AUTO_LOAD(config=None):
+    # The button component is loaded only for monitor_scan (a falsy config is a
+    # tooling probe for the maximal set), so other configurations are unchanged.
+    loads = ["climate", "binary_sensor", "sensor", "select", "switch", "text_sensor"]
+    if not config or CONF_MONITOR_SCAN in config:
+        loads.append("button")
+    return loads
 CODEOWNERS = ["@muxa"]
 
 toshiba_ab_ns = cg.esphome_ns.namespace("toshiba_ab")
@@ -71,6 +77,14 @@ CONF_MONITOR_CODE_TABLE = "monitor_code_table"
 # MonitorUnit values in toshiba_ab.h.
 MONITOR_UNITS = {"legacy": 0, "fahrenheit": 1, "celsius": 2}
 CONF_SETTING_MODE = "setting_mode"
+CONF_MONITOR_SCAN = "monitor_scan"
+CONF_BUTTON = "button"
+CONF_STOP_BUTTON = "stop_button"
+CONF_PROGRESS = "progress"
+CONF_REPLY_TIMEOUT = "reply_timeout"
+CONF_SPACING = "spacing"
+CONF_FIRST_CODE = "first_code"
+CONF_LAST_CODE = "last_code"
 CONF_INTAKE_AIR_VALID_RANGE = "intake_air_valid_range"
 CONF_VALID_RANGE = "valid_range"
 CONF_MIN = "min"
@@ -204,6 +218,7 @@ ToshibaAbVentSwitch =  toshiba_ab_ns.class_(
     "ToshibaAbVentSwitch", switch.Switch, cg.Component
 )
 
+ToshibaAbMonitorScanButton = toshiba_ab_ns.class_("ToshibaAbMonitorScanButton", button.Button)
 ToshibaAbRestorePowerSwitch = toshiba_ab_ns.class_(
     "ToshibaAbRestorePowerSwitch", switch.Switch, cg.Component
 )
@@ -380,6 +395,40 @@ def _validate_wall_mounted_louvre(config):
     if (CONF_FAULT_CODE in config or CONF_FAULT_ACTIVE in config) and config[CONF_FRAME_FORMAT] != "estia":
         raise cv.Invalid("fault_code and fault_active require frame_format: estia (first-generation R410A)")
     return config
+
+
+def _monitor_scan_schema(value):
+    value = cv.Schema(
+        {
+            cv.Required(CONF_BUTTON): cv.maybe_simple_value(
+                button.button_schema(ToshibaAbMonitorScanButton, entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
+                key=CONF_NAME,
+            ),
+            cv.Optional(CONF_STOP_BUTTON): cv.maybe_simple_value(
+                button.button_schema(ToshibaAbMonitorScanButton, entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
+                key=CONF_NAME,
+            ),
+            cv.Optional(CONF_PROGRESS): cv.maybe_simple_value(
+                text_sensor.text_sensor_schema(entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
+                key=CONF_NAME,
+            ),
+            # How long to wait for a reply to one query.
+            cv.Optional(CONF_REPLY_TIMEOUT, default="5s"): cv.All(
+                cv.positive_time_period_milliseconds,
+                cv.Range(min=cv.TimePeriod(seconds=1), max=cv.TimePeriod(seconds=60)),
+            ),
+            # Minimum gap between queries; never below the regular monitor spacing.
+            cv.Optional(CONF_SPACING, default="2s"): cv.All(
+                cv.positive_time_period_milliseconds,
+                cv.Range(min=cv.TimePeriod(seconds=2), max=cv.TimePeriod(seconds=60)),
+            ),
+            cv.Optional(CONF_FIRST_CODE, default=0x00): cv.hex_uint8_t,
+            cv.Optional(CONF_LAST_CODE, default=0xFF): cv.hex_uint8_t,
+        }
+    )(value)
+    if value[CONF_FIRST_CODE] > value[CONF_LAST_CODE]:
+        raise cv.Invalid("first_code must not exceed last_code")
+    return value
 
 
 CONFIG_SCHEMA = cv.All(
@@ -656,6 +705,8 @@ CONFIG_SCHEMA = cv.All(
         cv.Optional(CONF_MONITOR_CODE_TABLE, default="none"): cv.one_of("none", "vrf_u_series", lower=True),
         # On while a wired remote's field-setting session runs or settles (Normal/HM).
         cv.Optional(CONF_SETTING_MODE): binary_sensor.binary_sensor_schema(),
+        # One-shot scan of monitor codes 0x00-0xFF, one log line per code (Normal/HM only).
+        cv.Optional(CONF_MONITOR_SCAN): _monitor_scan_schema,
         # Valid TA and regular temperature report range, °C (Normal/HM).
         cv.Optional(CONF_INTAKE_AIR_VALID_RANGE, default={}): _valid_range(0.0, 45.0),
         cv.Optional(CONF_SETTING_MODE_SETTLE_TIME, default="60s"): cv.positive_time_period_milliseconds,
@@ -992,6 +1043,20 @@ async def to_code(config):
     if rng is not None and (rng[CONF_MIN], rng[CONF_MAX]) != (0.0, 45.0):
         cg.add(var.set_intake_air_valid_range(
             -1000.0 if rng[CONF_MIN] is None else rng[CONF_MIN], 1000.0 if rng[CONF_MAX] is None else rng[CONF_MAX]))
+    if CONF_MONITOR_SCAN in config:
+        scan = config[CONF_MONITOR_SCAN]
+        cg.add_define("USE_TOSHIBA_AB_MONITOR_SCAN")
+        await button.new_button(scan[CONF_BUTTON], var, False)
+        if CONF_STOP_BUTTON in scan:
+            await button.new_button(scan[CONF_STOP_BUTTON], var, True)
+        if CONF_PROGRESS in scan:
+            progress = await text_sensor.new_text_sensor(scan[CONF_PROGRESS])
+            cg.add(var.set_monitor_scan_progress(progress))
+        if (scan[CONF_FIRST_CODE], scan[CONF_LAST_CODE]) != (0x00, 0xFF):
+            cg.add(var.set_monitor_scan_range(scan[CONF_FIRST_CODE], scan[CONF_LAST_CODE]))
+        if (scan[CONF_REPLY_TIMEOUT].total_milliseconds, scan[CONF_SPACING].total_milliseconds) != (5000, 2000):
+            cg.add(var.set_monitor_scan_timing(
+                scan[CONF_REPLY_TIMEOUT].total_milliseconds, scan[CONF_SPACING].total_milliseconds))
     if CONF_SETTING_MODE in config:
         sens = await binary_sensor.new_binary_sensor(config[CONF_SETTING_MODE])
         cg.add(var.set_setting_mode_binary_sensor(sens))

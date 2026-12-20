@@ -46,6 +46,12 @@ climate:
     setting_mode_hint_status: setting_mode_hint_provider
     test_mode_active:
       name: Test Mode Active
+    # Also unused by A0: builds the scan buttons and defines USE_TOSHIBA_AB_MONITOR_SCAN
+    # for the Normal/HM scan tests.
+    monitor_scan:
+      button: Scan Monitor Codes
+      stop_button: Stop Monitor Scan
+      progress: Monitor Scan Progress
 binary_sensor:
   - platform: template
     id: setting_mode_hint_mirror

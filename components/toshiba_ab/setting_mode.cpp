@@ -118,6 +118,9 @@ void __attribute__((noinline)) ToshibaAbClimate::observe_setting_session_(const 
 }
 
 void ToshibaAbClimate::setting_guard_enter_(const char *trigger) {
+#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
+  this->monitor_scan_abort_("setting mode");  // never resumes by itself
+#endif
   const uint32_t now = millis();
   if (this->setting_guard_ == SettingGuard::IN_SESSION) {
     this->setting_guard_a3_only_ = false;  // Real session evidence.
@@ -139,6 +142,9 @@ void ToshibaAbClimate::setting_guard_enter_(const char *trigger) {
 }
 
 void ToshibaAbClimate::setting_guard_exit_marker_(const char *source) {
+#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
+  this->monitor_scan_abort_("setting mode");
+#endif
   const uint32_t now = millis();
   if (this->setting_guard_ == SettingGuard::IDLE) {
     // A bus that never sees the enter frames (the wall head's) learns of

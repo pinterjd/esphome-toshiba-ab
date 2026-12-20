@@ -3,6 +3,7 @@
 #include "esphome/components/host/preferences.h"
 #include "esphome/components/template/number/template_number.h"
 #include <cassert>
+#include <functional>
 #include <array>
 #include <cmath>
 #include <cstdlib>
@@ -3926,6 +3927,474 @@ static void power_restore_checks() {
 // none) publish exactly what 54e83ca did for the same replies. Expected values
 // are float bits recorded by running these replies through 54e83ca's code
 // (intake, then sensors: 02, 03, 03 x0.5, 10 x0.1, 19, 12, 07).
+// ---------------------------------------------------------------------------
+// monitor_scan: one query per code, log lines, pause of regular polling, aborts.
+// ---------------------------------------------------------------------------
+namespace scan_test {
+
+static DataFrame hm_status_reply(uint8_t src, uint8_t dst, std::vector<uint8_t> tail) {
+  std::vector<uint8_t> wire{0xA0, 0x00, 0x1A, uint8_t(0x0A + tail.size()), 0x00, 0x08, src, 0x00, dst, 0x00,
+                            0xEF, 0x00, 0x80, 0x00};
+  wire.insert(wire.end(), tail.begin(), tail.end());
+  const auto f = hm_wire_frame(hm_wrap(wire));
+  assert(f.is_hm_wrapped() && f.validate_hm_crc16());
+  return f;
+}
+static DataFrame hm_value(uint8_t src, uint8_t dst, uint16_t v) {
+  return hm_status_reply(src, dst, {0x2C, uint8_t(v >> 8), uint8_t(v)});
+}
+static DataFrame hm_a2(uint8_t src, uint8_t dst) { return hm_status_reply(src, dst, {0xA2, 0x00, 0x2C}); }
+static DataFrame hm_a3(uint8_t src, uint8_t dst) { return hm_status_reply(src, dst, {0xA3, 0x00, 0x2C}); }
+
+// Classic framing: SRC DST 1A LEN 80 EF 80 00 <status...> XOR
+static DataFrame classic_reply(uint8_t src, uint8_t dst, std::vector<uint8_t> status_and_value) {
+  std::vector<uint8_t> bytes{src, dst, 0x1A, uint8_t(4 + status_and_value.size()), 0x80, 0xEF, 0x80, 0x00};
+  bytes.insert(bytes.end(), status_and_value.begin(), status_and_value.end());
+  uint8_t x = 0;
+  for (auto b : bytes) x ^= b;
+  bytes.push_back(x);
+  const auto f = hm_wire_frame(bytes);
+  assert(!f.is_hm_wrapped() && f.validate_crc());
+  return f;
+}
+
+struct Sim {
+  TestEstia &unit;
+  std::string log;
+  struct Query {
+    uint32_t t;
+    uint8_t code;
+  };
+  std::vector<Query> queries;
+  struct Due {
+    uint32_t t;
+    DataFrame f;
+  };
+  std::vector<Due> due;
+  std::function<void(Sim &, uint8_t code, unsigned attempt, uint32_t t)> behaviour;
+  unsigned attempts[256] = {};
+  uint32_t now{1000};
+
+  explicit Sim(TestEstia &u) : unit(u) { g_scan_log_capture = &log; g_scan_clock_ms = now; }
+  ~Sim() { g_scan_log_capture = nullptr; }
+  void reply_at(uint32_t t, const DataFrame &f) { due.push_back({t, f}); }
+
+  // Advance one millisecond: deliver replies, run the scan, put its query on the bus.
+  void step() {
+    ++now;
+    g_scan_clock_ms = now;
+    for (size_t i = 0; i < due.size();) {
+      if (due[i].t <= now) {
+        const DataFrame f = due[i].f;
+        due.erase(due.begin() + i);
+        assert(unit.receive_data_frame(&f));
+      } else {
+        ++i;
+      }
+    }
+    unit.monitor_scan_tick_(now, true);
+    drain();
+  }
+  // Everything the board puts on the wire must be the standard monitor query.
+  void drain() {
+    while (!unit.write_queue_.empty()) {
+      const DataFrame f = unit.write_queue_.front();
+      unit.write_queue_.pop();
+      assert(f.opcode1 == OPCODE_SENSOR_QUERY && f.data_length == 8);
+      assert(f.source == unit.remote_address_ && f.dest == unit.master_address_);
+      assert(f.data[0] == unit.command_mode_read_ && f.data[1] == 0x80 && f.data[2] == 0xEF && f.data[3] == 0x00 &&
+             f.data[4] == 0x2C && f.data[5] == unit.command_mode_read_ && f.data[6] == 0x00);
+      queries.push_back({now, f.data[7]});
+      if (behaviour) behaviour(*this, f.data[7], ++attempts[f.data[7]], now);
+    }
+    assert(unit.raw_write_queue_.empty());
+  }
+  void run(uint32_t max_ms) {
+    for (uint32_t i = 0; i < max_ms && unit.scan_.active; ++i) step();
+  }
+  bool has(const char *line) const { return log.find(std::string(line) + "\n") != std::string::npos; }
+  bool has_prefix(const char *p) const { return log.find(p) != std::string::npos; }
+};
+
+static void setup_air_handler(TestEstia &unit) {
+  hm_monitor_setup(unit);
+  unit.setting_session_seen_ = true;  // an A3 could start the guard on this bus
+  unit.set_monitor_scan_range(0x00, 0x09);
+}
+
+}  // namespace scan_test
+
+static void monitor_scan_checks() {
+  using namespace scan_test;
+  using namespace setting_frames;
+
+  // 1. A scan over every kind of answer.
+  {
+    TestEstia unit;
+    setup_air_handler(unit);
+    text_sensor::TextSensor progress;
+    std::vector<std::string> progress_states;
+    progress.add_on_state_callback([&](const std::string &s) { progress_states.push_back(s); });
+    unit.set_monitor_scan_progress(&progress);
+    sensor::Sensor intake, polled;
+    unit.set_intake_air_temperature_sensor(&intake);
+    unit.add_polled_sensor(0x08, 1.0f, 0, &polled);
+    unit.intake_air_backoff_.misses = 2;  // one more A2 would start the 30-minute back-off
+    assert(unit.enqueue_sensor_query_(0x02) && unit.pending_count_ == 1);
+
+    Sim sim(unit);
+    sim.behaviour = [](Sim &s, uint8_t code, unsigned attempt, uint32_t t) {
+      const uint8_t m = 0x00, b = 0x41;
+      switch (code) {
+        case 0x00: s.reply_at(t + 118, hm_value(m, b, 0x002B)); break;
+        case 0x01: case 0x02: case 0x03: s.reply_at(t + 121, hm_a2(m, b)); break;
+        case 0x04: s.reply_at(t + 130, attempt == 1 ? hm_a3(m, b) : hm_value(m, b, 0x0048)); break;
+        case 0x05: s.reply_at(t + 130, hm_a3(m, b)); break;
+        case 0x06: break;  // never answers
+        case 0x07: s.reply_at(t + 5600, hm_value(m, b, 0x7777)); break;  // late: after the 5 s timeout
+        case 0x08: s.reply_at(t + 125, hm_value(m, b, 0x0123)); break;
+        case 0x09: s.reply_at(t + 125, hm_status_reply(m, b, {0x5A, 0x00, 0x01})); break;
+      }
+    };
+    unit.start_monitor_scan();
+    assert(unit.scan_.active);
+    assert(unit.pending_count_ == 0);  // regular polling dropped
+    assert(sim.has("SCAN start first=0x00 last=0x09 reply_timeout=5000ms spacing=2000ms"));
+
+    // Regular polling is paused for the whole scan.
+    assert(!unit.enqueue_sensor_query_(0x02) && !unit.enqueue_sensor_query_(0x08));
+    // Nothing but the scan's own queries leaves the board: HA commands, temperature reports, pings, raw frames.
+    {
+      auto call = unit.make_call();
+      call.set_target_temperature(24.0f);
+      call.perform();
+      unit.send_regular_remote_temperature_();
+      unit.send_remote_temp(21.0f);
+      unit.send_ping();
+      assert(!unit.send_raw_frame_from_text("A0 00 15 0C"));
+      assert(unit.write_queue_.empty() && unit.raw_write_queue_.empty());
+    }
+    unit.drain_sensor_query_queue_();
+    assert(unit.write_queue_.empty());
+
+    sim.run(120000);
+    assert(!unit.scan_.active && unit.scan_.end == 1);
+
+    // One query per code, one extra each for the two A3 codes; in order.
+    const uint8_t order[] = {0, 1, 2, 3, 4, 4, 5, 5, 6, 7, 8, 9};
+    assert(sim.queries.size() == sizeof(order));
+    for (size_t i = 0; i < sizeof(order); ++i) assert(sim.queries[i].code == order[i]);
+    // Spacing: never under 2 s; 10 s after an A3; 7 s after a timeout (5 s + 2 s).
+    for (size_t i = 1; i < sim.queries.size(); ++i) {
+      const uint32_t gap = sim.queries[i].t - sim.queries[i - 1].t;
+      assert(gap >= MONITOR_QUERY_SPACING_MS);
+      if (sim.queries[i].code == sim.queries[i - 1].code) assert(gap == 130 + 10000);  // A3 retry
+    }
+    assert(sim.queries[1].t - sim.queries[0].t == 118 + 2000);
+    assert(sim.queries[9].t - sim.queries[8].t == 5000 + 2000);   // 06 -> 07
+    assert(sim.queries[10].t - sim.queries[9].t == 5000 + 2000);  // 07 -> 08: the late reply came in between
+    // The first query waits one spacing after the press.
+    assert(sim.queries[0].t == 3000);
+
+    // Exactly one line per code, in the documented format.
+    assert(sim.has("SCAN code=0x00 result=ok raw=0x002B ms=118"));
+    assert(sim.has("SCAN code=0x01 result=a2 ms=121"));
+    assert(sim.has("SCAN code=0x02 result=a2 ms=121"));
+    assert(sim.has("SCAN code=0x03 result=a2 ms=121"));
+    assert(sim.has("SCAN code=0x04 result=ok raw=0x0048 ms=130 retried=1"));
+    assert(sim.has("SCAN code=0x05 result=a3 ms=130 retried=1"));
+    assert(sim.has("SCAN code=0x06 result=timeout ms=5000"));
+    assert(sim.has("SCAN code=0x07 result=timeout ms=5000"));
+    assert(sim.has("SCAN code=0x08 result=ok raw=0x0123 ms=125"));  // not the late 0x7777
+    assert(sim.has("SCAN code=0x09 result=other ms=125 frame=EF:00:80:00:5A:00:01"));
+    assert(!sim.has_prefix("raw=0x7777"));
+    size_t code_lines = 0;
+    for (size_t pos = 0; (pos = sim.log.find("SCAN code=", pos)) != std::string::npos; ++pos) ++code_lines;
+    assert(code_lines == 10);
+    assert(sim.has_prefix("SCAN done answered=3 a2=3 a3=1 timeout=2 other=1 elapsed="));
+    assert(unit.scan_.answered == 3 && unit.scan_.a2 == 3 && unit.scan_.a3 == 1 && unit.scan_.timeouts == 2 &&
+           unit.scan_.other == 1);
+
+    // The regular monitor saw nothing: no values, no back-off count, no A3 pause or guard.
+    assert(!intake.has_state() && !polled.has_state());
+    assert(unit.intake_air_backoff_.misses == 2);
+    assert(!unit.monitor_busy_ && !unit.setting_guard_active_());
+    assert(!unit.sensor_query_outstanding_ && unit.last_sensor_query_id_ == 0xFF);
+
+    // Progress text.
+    assert(!progress_states.empty());
+    assert(progress_states.front() == "0x00/0x09");
+    assert(std::find(progress_states.begin(), progress_states.end(), "0x05/0x09") != progress_states.end());
+    for (int i = 0; i < 5; ++i) unit.monitor_scan_tick_(g_scan_clock_ms, true);
+    assert(progress_states.back() == "done: 3 answered");
+
+    // Regular polling resumes: a TA query is sent and its reply published.
+    assert(unit.enqueue_sensor_query_(0x02));
+    unit.last_sensor_query_ms_ = millis() - MONITOR_QUERY_SPACING_MS;
+    unit.drain_sensor_query_queue_();
+    assert(unit.write_queue_.size() == 1 && unit.write_queue_.front().data[7] == 0x02);
+    unit.write_queue_ = {};
+    assert(unit.receive_data_frame(&static_cast<const DataFrame &>(hm_value(0x00, 0x41, 0x0048))));
+    assert(intake.has_state());
+  }
+
+  // 2. A session frame mid-scan aborts it, with no automatic resume.
+  {
+    TestEstia unit;
+    setup_air_handler(unit);
+    text_sensor::TextSensor progress;
+    unit.set_monitor_scan_progress(&progress);
+    Sim sim(unit);
+    sim.behaviour = [](Sim &s, uint8_t, unsigned, uint32_t t) { s.reply_at(t + 100, hm_value(0x00, 0x41, 0x0001)); };
+    unit.start_monitor_scan();
+    for (int i = 0; i < 6000; ++i) sim.step();  // codes 0 and 1 done, 2 in flight or waiting
+    assert(unit.scan_.active && sim.queries.size() >= 2);
+    const size_t before = sim.queries.size();
+    assert(feed(unit, ENTER_10_61));  // the AWSU52 opens its field menu
+    assert(!unit.scan_.active && unit.scan_.end == 2);
+    assert(unit.setting_guard_active_());
+    assert(sim.has_prefix("SCAN aborted reason=\"setting mode\" code=0x"));
+    for (int i = 0; i < 3; ++i) sim.step();
+    assert(progress.state == "aborted: setting mode");
+    // The session ends and the guard clears; the scan stays stopped.
+    for (const char *w : {EXIT_10_62, MASTER_EXIT_ECHO, REINIT_95, AH_STATUS_OFF}) assert(feed(unit, w));
+    unit.setting_guard_tick_(unit.setting_guard_phase_ms_ + 60000);
+    assert(!unit.setting_guard_active_());
+    for (int i = 0; i < 20000; ++i) sim.step();
+    assert(sim.queries.size() == before && !unit.scan_.active);
+    assert(!sim.has_prefix("SCAN done"));
+  }
+
+  // 3. Refusals.
+  {
+    // Guard active.
+    TestEstia unit;
+    setup_air_handler(unit);
+    text_sensor::TextSensor progress;
+    unit.set_monitor_scan_progress(&progress);
+    Sim sim(unit);
+    assert(feed(unit, ENTER_10_61));
+    unit.start_monitor_scan();
+    assert(!unit.scan_.active && sim.has("SCAN refused: setting mode is active"));
+    sim.step();
+    assert(progress.state == "refused: setting mode is active");
+    for (int i = 0; i < 5000; ++i) sim.step();
+    assert(sim.queries.empty());
+  }
+  {
+    // read_only.
+    TestEstia unit;
+    setup_air_handler(unit);
+    Sim sim(unit);
+    unit.read_only_ = true;
+    unit.start_monitor_scan();
+    assert(!unit.scan_.active && sim.has("SCAN refused: read-only mode is on"));
+    for (int i = 0; i < 5000; ++i) sim.step();
+    assert(sim.queries.empty());
+    // read_only turned on mid-scan aborts it.
+    unit.read_only_ = false;
+    unit.start_monitor_scan();
+    assert(unit.scan_.active);
+    unit.read_only_ = true;
+    sim.step();
+    assert(!unit.scan_.active && sim.has_prefix("SCAN aborted reason=\"read-only mode\""));
+  }
+  {
+    // Already scanning: the second press changes nothing.
+    TestEstia unit;
+    setup_air_handler(unit);
+    text_sensor::TextSensor progress;
+    unit.set_monitor_scan_progress(&progress);
+    Sim sim(unit);
+    sim.behaviour = [](Sim &s, uint8_t, unsigned, uint32_t t) { s.reply_at(t + 100, hm_value(0x00, 0x41, 0x0002)); };
+    unit.start_monitor_scan();
+    for (int i = 0; i < 2600; ++i) sim.step();
+    const auto started = unit.scan_.started_ms;
+    const auto code = unit.scan_.code;
+    const auto answered = unit.scan_.answered;
+    const std::string shown = progress.state;
+    unit.start_monitor_scan();
+    assert(unit.scan_.active && unit.scan_.started_ms == started && unit.scan_.code == code &&
+           unit.scan_.answered == answered && unit.scan_.end == 0);
+    assert(sim.has("SCAN refused: a scan is already running"));
+    sim.step();
+    assert(progress.state == shown || progress.state.rfind("0x", 0) == 0);  // never "refused"
+    // Stop button.
+    unit.stop_monitor_scan();
+    assert(!unit.scan_.active && sim.has_prefix("SCAN aborted reason=\"stopped\""));
+    sim.step();
+    assert(progress.state == "aborted: stopped");
+    const size_t queries = sim.queries.size();
+    for (int i = 0; i < 5000; ++i) sim.step();
+    assert(sim.queries.size() == queries);
+    unit.stop_monitor_scan();  // nothing running: harmless
+  }
+  {
+    // Not Normal/HM, and not yet registered.
+    for (FrameFormat format : {FrameFormat::A0, FrameFormat::TU2C, FrameFormat::ESTIA}) {
+      TestEstia unit;
+      setup_air_handler(unit);
+      unit.set_frame_format(format);
+      Sim sim(unit);
+      unit.start_monitor_scan();
+      assert(!unit.scan_.active && sim.has("SCAN refused: needs a Normal or HM bus"));
+    }
+    TestEstia unit;
+    setup_air_handler(unit);
+    unit.announce_ack_received_ = false;
+    unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
+    Sim sim(unit);
+    unit.start_monitor_scan();
+    assert(!unit.scan_.active && sim.has("SCAN refused: the board is not registered yet"));
+    // A command still waiting to go out (or to be acknowledged) delays the start.
+    TestEstia busy;
+    setup_air_handler(busy);
+    Sim sim2(busy);
+    auto call = busy.make_call();
+    call.set_target_temperature(24.0f);
+    call.perform();
+    assert(!busy.write_queue_.empty());
+    busy.start_monitor_scan();
+    assert(!busy.scan_.active && sim2.has("SCAN refused: a command is still being sent"));
+    busy.write_queue_ = {};
+    busy.start_monitor_scan();
+    assert(busy.scan_.active);
+    busy.stop_monitor_scan();
+  }
+
+  // 4. Wall head bus (master 0x03, board 0x40): classic replies, A3 after a retry, a busy-then-ok code.
+  {
+    TestEstia unit;
+    unit.set_frame_format(FrameFormat::NORMAL);
+    unit.set_master_address(0x03);
+    unit.set_remote_address(0x40);
+    unit.set_autonomous(false);
+    unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
+    unit.announce_ack_received_ = true;
+    unit.read_only_ = false;
+    unit.set_monitor_scan_range(0x05, 0x09);
+    Sim sim(unit);
+    sim.behaviour = [](Sim &s, uint8_t code, unsigned attempt, uint32_t t) {
+      const uint8_t m = 0x03, b = 0x40;
+      switch (code) {
+        case 0x05: s.reply_at(t + 100, classic_reply(m, b, {0x2C, 0x02, 0x00})); break;      // 07 works on a wall head
+        case 0x06: s.reply_at(t + 100, classic_reply(m, b, {0xA2})); break;                 // 5-byte A2
+        case 0x07: s.reply_at(t + 100, classic_reply(m, b, {0xA2, 0x00, 0x2C})); break;     // 7-byte A2
+        case 0x08: s.reply_at(t + 100, attempt == 1 ? classic_reply(m, b, {0xA3, 0x00, 0x2C})
+                                                      : classic_reply(m, b, {0x2C, 0x00, 0x22})); break;
+        case 0x09: s.reply_at(t + 100, classic_reply(0x03, 0x41, {0x2C, 0x00, 0x01})); break;  // for someone else
+      }
+    };
+    unit.start_monitor_scan();
+    assert(unit.scan_.active);
+    sim.run(120000);
+    assert(sim.has("SCAN code=0x05 result=ok raw=0x0200 ms=100"));
+    assert(sim.has("SCAN code=0x06 result=a2 ms=100"));
+    assert(sim.has("SCAN code=0x07 result=a2 ms=100"));
+    assert(sim.has("SCAN code=0x08 result=ok raw=0x0022 ms=100 retried=1"));
+    assert(sim.has("SCAN code=0x09 result=timeout ms=5000"));  // another remote's reply is not ours
+    assert(sim.has_prefix("SCAN done answered=2 a2=2 a3=0 timeout=1 other=0 elapsed="));
+  }
+
+  // 5. Timing options and a short first/last range.
+  {
+    TestEstia unit;
+    setup_air_handler(unit);
+    unit.set_monitor_scan_range(0x70, 0x71);
+    unit.set_monitor_scan_timing(1500, 3000);
+    Sim sim(unit);
+    unit.start_monitor_scan();
+    sim.run(60000);
+    assert(sim.queries.size() == 2 && sim.queries[0].code == 0x70 && sim.queries[1].code == 0x71);
+    assert(sim.queries[1].t - sim.queries[0].t == 1500 + 3000);
+    assert(sim.has("SCAN code=0x70 result=timeout ms=1500"));
+    assert(sim.has_prefix("SCAN done answered=0 a2=0 a3=0 timeout=2 other=0"));
+    // A full range ends at 0xFF without wrapping.
+    TestEstia full;
+    setup_air_handler(full);
+    full.set_monitor_scan_range(0xFE, 0xFF);
+    Sim sim2(full);
+    sim2.behaviour = [](Sim &s, uint8_t, unsigned, uint32_t t) { s.reply_at(t + 90, hm_value(0x00, 0x41, 0x0001)); };
+    full.start_monitor_scan();
+    sim2.run(60000);
+    assert(sim2.queries.size() == 2 && sim2.queries[1].code == 0xFF && !full.scan_.active);
+  }
+
+  // 6. A reply to someone else's query during the scan, and a reply with the scan not running, are not ours.
+  {
+    TestEstia unit;
+    setup_air_handler(unit);
+    Sim sim(unit);
+    unit.start_monitor_scan();
+    // Nothing outstanding yet: a reply addressed to the board is dropped, not credited to code 0x00.
+    assert(unit.receive_data_frame(&static_cast<const DataFrame &>(hm_value(0x00, 0x41, 0x1234))));
+    assert(unit.scan_.answered == 0);
+    unit.stop_monitor_scan();
+  }
+
+  // 7. Disabled: with no scan running nothing changes for the regular path (also covered by the HM monitor checks).
+  {
+    TestEstia unit;
+    setup_air_handler(unit);
+    assert(!unit.scan_.active && !unit.monitor_scan_blocks_tx_());
+    sensor::Sensor intake;
+    unit.set_intake_air_temperature_sensor(&intake);
+    unit.last_sensor_query_id_ = 0x02;
+    unit.sensor_query_outstanding_ = true;
+    assert(unit.receive_data_frame(&static_cast<const DataFrame &>(hm_value(0x00, 0x41, 0x0048))));
+    assert(intake.has_state());
+  }
+
+  // Optional: write the captured log for the parser test.
+  if (const char *out = std::getenv("SCAN_LOG_OUT")) {
+    TestEstia unit;
+    setup_air_handler(unit);
+    unit.set_monitor_scan_range(0x00, 0x0D);
+    Sim sim(unit);
+    sim.behaviour = [](Sim &s, uint8_t code, unsigned attempt, uint32_t t) {
+      const uint8_t m = 0x00, b = 0x41;
+      switch (code) {
+        case 0x02: s.reply_at(t + 118, hm_value(m, b, 0x0048)); break;   // TA 72 F
+        case 0x03: s.reply_at(t + 118, hm_value(m, b, 0x004A)); break;
+        case 0x06: s.reply_at(t + 120, hm_a2(m, b)); break;
+        case 0x07: s.reply_at(t + 125, hm_a3(m, b)); break;
+        case 0x08: s.reply_at(t + 125, hm_value(m, b, 0x0003)); break;
+        case 0x0A: s.reply_at(t + 125, hm_value(m, b, 0x0004)); break;
+        case 0x0B: s.reply_at(t + 125, hm_value(m, b, 0x0029)); break;
+        case 0x0C: s.reply_at(t + 125, hm_status_reply(m, b, {0x5A, 0x00, 0x01})); break;
+        case 0x0D: s.reply_at(t + 125, hm_value(m, b, 0x0028)); break;
+        default: if (code < 0x0A) s.reply_at(t + 125, hm_a2(m, b));
+      }
+      (void) attempt;
+    };
+    unit.start_monitor_scan();
+    sim.run(300000);
+    assert(!unit.scan_.active);
+    // Dress it like a real log: ESPHome prefix, ANSI colour, a logger's date prefix, other noise.
+    std::string dressed = "[12:00:00][D][tcc_link.climate:1234]: unrelated line\n";
+    unsigned n = 0;
+    size_t pos = 0;
+    while (pos < sim.log.size()) {
+      const size_t eol = sim.log.find('\n', pos);
+      const std::string line = sim.log.substr(pos, eol - pos);
+      pos = eol + 1;
+      char buf[64];
+      if (n % 3 == 0)
+        std::snprintf(buf, sizeof(buf), "[12:%02u:%02u][I][tcc_link.scan:99]: ", n / 60 % 60, n % 60);
+      else if (n % 3 == 1)
+        std::snprintf(buf, sizeof(buf), "2026-12-20T12:%02u:%02uZ \x1b[0;32m[12:00:00][I][tcc_link.scan:99]: ", n / 60 % 60, n % 60);
+      else
+        std::snprintf(buf, sizeof(buf), "Dec 20 12:%02u:%02u truenas esphome: [I][tcc_link.scan:99]: ", n / 60 % 60, n % 60);
+      dressed += buf + line + (n % 3 == 1 ? "\x1b[0m\n" : "\n");
+      ++n;
+    }
+    FILE *fh = std::fopen(out, "w");
+    assert(fh != nullptr);
+    std::fwrite(dressed.data(), 1, dressed.size(), fh);
+    std::fclose(fh);
+  }
+}
+
 static void legacy_default_checks() {
   constexpr uint32_t NONE = 0xFFFFFFFF;
   struct Row {
@@ -4065,6 +4534,7 @@ int main() {
   plausibility_checks();
   power_restore_checks();
   legacy_default_checks();
+  monitor_scan_checks();
   TestEstia unit;
   unit.set_frame_format(FrameFormat::A0);
   ToshibaAbEstiaZoneClimate z1(&unit), z2(&unit, 2);
