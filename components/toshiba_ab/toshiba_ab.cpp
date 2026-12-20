@@ -432,6 +432,10 @@ bool ToshibaAbClimate::should_track_command_ack_(const DataFrame &frame) const {
     return false;
   }
 
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+  if (frame.data[1] == OPCODE2_SAVE)
+    return true;  // function switches
+#endif
   return frame.data[1] == OPCODE2_SET_POWER || frame.data[1] == OPCODE2_SET_MODE ||
          frame.data[1] == OPCODE2_SET_TEMP_WITH_FAN;
 }
@@ -2151,8 +2155,14 @@ void ToshibaAbClimate::setup() {
   }
   if (this->setting_guard_applies_())
     this->setting_mode_tick_(millis());
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+  this->functions_tick_(millis());
+#endif
 });
   this->publish_setting_mode_(false);
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+  this->functions_setup_();
+#endif
   // Restore-power switch: restored state, default on.
   if (this->restore_power_switch_ != nullptr) {
     this->restore_power_switch_on_ = this->restore_power_switch_->get_initial_state_with_restore_mode().value_or(true);
@@ -2471,6 +2481,9 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
 
           log_data_frame("STATUS", frame);
           this->decode_wall_mounted_louvre_(frame);
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+          this->function_status_seen_(frame);
+#endif
 
           tcc_state.power = (frame->data[STATUS_DATA_MODEPOWER_BYTE] & STATUS_DATA_POWER_MASK);
           tcc_state.mode = decode_status_mode(frame->data[STATUS_DATA_MODEPOWER_BYTE]);
@@ -2502,6 +2515,9 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
 
           log_data_frame("EXTENDED STATUS", frame);
           this->decode_wall_mounted_louvre_(frame);
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+          this->function_status_seen_(frame);
+#endif
 
           constexpr uint8_t rt_off = STATUS_DATA_TARGET_TEMP_BYTE + 1;
 
@@ -3395,6 +3411,10 @@ bool ToshibaAbClimate::receive_data_frame(const struct DataFrame *frame) {
   }
 
   this->handle_pending_command_ack_(frame);
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+  if (!frame->is_tu2c() && !frame->is_estia())
+    this->function_frame_seen_(frame);
+#endif
 
   // still notify any listeners of real frames
   this->set_data_received_callback_.call(frame);
@@ -3531,6 +3551,12 @@ void ToshibaAbClimate::loop() {
           ESP_LOGE(TAG, "Command opcode 0x%02X not acknowledged after %u attempts",
                    command_opcode_for_ack_log(*this->last_unconfirmed_command_),
                    static_cast<unsigned>(this->last_unconfirmed_command_attempts_));
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+          if (this->last_unconfirmed_command_->opcode1 == OPCODE_PARAMETER &&
+              this->last_unconfirmed_command_->data_length >= 2 &&
+              this->last_unconfirmed_command_->data[1] == OPCODE2_SAVE)
+            this->function_command_failed_(*this->last_unconfirmed_command_);
+#endif
           this->last_unconfirmed_command_.reset();
           this->last_unconfirmed_command_attempts_ = 0;
           this->last_unconfirmed_command_sent_ms_ = 0;

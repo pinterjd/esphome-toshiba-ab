@@ -92,4 +92,28 @@ with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
     assert "set_setting_mode_hint(hint)" in source and "set_setting_mode_hint_status(provider)" in source
     defines = (temp / "build-8/src/esphome/core/defines.h").read_text()
     assert "#define USE_BINARY_SENSOR_FILTER" in defines
+    # functions: absent emits nothing (no define, no setters); present builds
+    # the switches, the resend interval and the percentage sensor.
+    source = generate(temp, 10, {"frame_format": "hm"})
+    assert "set_function_switch" not in source and "set_energy_saving_percent" not in source
+    assert "USE_TOSHIBA_AB_FUNCTIONS" not in (temp / "build-10/src/esphome/core/defines.h").read_text()
+    source = generate(temp, 11, {"frame_format": "hm", "functions": {
+        "night_operation": {"name": "Night", "resend_interval": "5min"},
+        "energy_saving": "Saving", "soft_cooling": {"name": "Soft"},
+        "energy_saving_percent": {"name": "Percent"}}})
+    assert "USE_TOSHIBA_AB_FUNCTIONS" in (temp / "build-11/src/esphome/core/defines.h").read_text()
+    assert source.count("set_function_switch(") == 3
+    assert "set_function_switch(0," in source and "set_function_switch(1," in source and "set_function_switch(2," in source
+    assert "set_night_operation_resend_interval(300000)" in source
+    assert "set_energy_saving_percent_sensor(" in source
+    # One switch only; no resend interval unless asked.
+    source = generate(temp, 12, {"frame_format": "normal", "functions": {"soft_cooling": "Soft"}})
+    assert source.count("set_function_switch(") == 1 and "set_night_operation_resend_interval" not in source
+    # Only Normal and HM buses.
+    for fmt in ("a0", "estia", "tu2c"):
+        try:
+            generate(temp, 13, {"frame_format": fmt, "functions": {"soft_cooling": "Soft"}})
+        except subprocess.CalledProcessError:
+            continue
+        raise AssertionError(f"functions accepted on {fmt}")
 print("Monitor configuration checks passed")

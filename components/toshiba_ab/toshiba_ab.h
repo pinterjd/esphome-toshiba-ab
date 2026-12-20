@@ -7,6 +7,9 @@
 #include "esphome/components/switch/switch.h"
 #include "esphome/components/text_sensor/text_sensor.h"
 #include "esphome/components/uart/uart.h"
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+#include "esphome/core/preferences.h"
+#endif
 #include <algorithm>
 #include <array>
 #include <bitset>
@@ -1288,6 +1291,14 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void set_uncommanded_off_window(uint32_t ms) { uncommanded_off_window_ms_ = ms; }
   void set_restore_power_switch(switch_::Switch *sw) { restore_power_switch_ = sw; }
   void set_restore_power_switch_state(bool on);
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+  // Function switches and the energy-saving percentage (functions.cpp).
+  // Index: 0 night operation, 1 energy saving, 2 soft cooling.
+  void set_function_switch(uint8_t index, switch_::Switch *sw) { function_switch_[index] = sw; }
+  void set_night_operation_resend_interval(uint32_t ms) { night_resend_ms_ = ms; }
+  void set_energy_saving_percent_sensor(sensor::Sensor *sensor) { energy_saving_percent_sensor_ = sensor; }
+  void write_function(uint8_t index, bool on);
+#endif
   // Hint from another board's setting_mode; status is the provider's
   // packet_transport status sensor (optional).
   void set_setting_mode_hint(binary_sensor::BinarySensor *hint);
@@ -1528,6 +1539,23 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   uint32_t commanded_off_ms_{0};  // last 0x41 power-off on the bus or from HA
   uint32_t uncommanded_off_window_ms_{20UL * 60UL * 1000UL};
   switch_::Switch *restore_power_switch_{nullptr};
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+  void functions_setup_();
+  void functions_tick_(uint32_t now);
+  void function_frame_seen_(const DataFrame *frame);
+  void function_status_seen_(const DataFrame *frame);
+  void function_set_(uint8_t index, bool on);
+  void function_command_failed_(const DataFrame &frame);
+  switch_::Switch *function_switch_[3]{nullptr, nullptr, nullptr};
+  bool function_known_[3]{false, false, false};
+  bool function_on_[3]{false, false, false};
+  bool function_prev_known_[3]{false, false, false};  // before the last command, for a failed ACK
+  bool function_prev_on_[3]{false, false, false};
+  uint32_t night_resend_ms_{0};
+  uint32_t night_on_ms_{0};  // last night-operation "on" seen on the bus or sent
+  sensor::Sensor *energy_saving_percent_sensor_{nullptr};
+  ESPPreferenceObject energy_saving_percent_pref_;
+#endif
   // setting_mode_hint: a mirror of another board's setting_mode.
   binary_sensor::BinarySensor *setting_mode_hint_{nullptr};
   binary_sensor::BinarySensor *setting_mode_hint_status_{nullptr};
@@ -1885,6 +1913,18 @@ class ToshibaAbEstiaSilentModeSwitch : public switch_::Switch, public Component 
   void write_state(bool state) override;
   ToshibaAbClimate *climate_;
 };
+
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+class ToshibaAbFunctionSwitch : public switch_::Switch, public Component {
+ public:
+  ToshibaAbFunctionSwitch(ToshibaAbClimate *climate, uint8_t index) : climate_(climate), index_(index) {}
+
+ protected:
+  void write_state(bool state) override { this->climate_->write_function(this->index_, state); }
+  ToshibaAbClimate *climate_;
+  uint8_t index_;
+};
+#endif
 
 class ToshibaAbRestorePowerSwitch : public switch_::Switch, public Component {
  public:

@@ -288,10 +288,48 @@ The component never sends any of these frames. With `frame_format` `normal` or `
   `setting_mode_settle_time` (default 60 s). Re-entry during that time goes back into session.
 - **Failsafes:** 30 minutes in session without an exit marker, or 3 minutes after the exit marker
   without status, clear the guard with a WARN.
+- **Exit report:** a header remote's status after the session is the master's reply to its own `0x55`
+  temperature report, so at the exit marker the report resumes and one is sent at once; its reply is
+  the status that starts the settle timer. One more goes out after 20 s without a status. A board that
+  sends no regular report (an air-handler board that isn't a header remote) sends nothing.
 - **While active:** no monitor queries (pending ones wait); monitor replies are dropped and nothing
-  counts toward the A2 back-off; the regular `0x55` temperature report is held; Home Assistant commands
+  counts toward the A2 back-off; the regular `0x55` temperature report is held until the exit marker; Home Assistant commands
   are dropped with a WARN and the entity is set back to the unit's state.
 - **`A3` reply at any time:** nothing is published or counted, and monitor polling pauses for 60 s.
+
+### Function frames (`11/54`)
+
+Captured 2026-12-20 from the RBC-AWSU52 on the air-handler bus. Opcode1 `0x11`, opcode2 `0x54`, data
+`<function> <value> 00 00 00`; the master ACKs with `A1 … 54`. Wire frames with CRC-16 (all start
+`A0 00 11 0C 00 00 40 08 00 00 54`):
+
+| Function | Function byte | On | Off |
+|---|---|---|---|
+| Night operation | `04` | `04 20 00 00 00 70 9C` | `04 00 00 00 00 FF CF` |
+| Energy saving | `01` | `01 01 00 00 00 C5 20` | `01 00 00 00 00 D9 9B` |
+| Soft cooling | `10` | `10 80 00 00 00 4B F1` | `10 00 00 00 00 66 9F` |
+
+ACK: `A0 00 18 09 00 08 00 00 40 00 A1 00 54 66 C3`. None of them starts a session or stops the units.
+With a 24-hour night-operation schedule the AWSU52 re-sent `54 04 20` every minute, each ACKed.
+
+The board builds the frame like its power command (opcode2 `0x41`), with opcode2 `0x54` and that data.
+It sends classic framing on both `normal` and `hm`, so for night operation on from remote `0x41` to
+master `0x00` the wire bytes are `41 00 11 07 08 54 04 20 00 00 00 2F`. Compared with the AWSU52's
+`A0 00 11 0C 00 00 40 08 00 00 54 04 20 00 00 00 70 9C`: the source is the board's address, not
+`0x40`; the command-mode byte `08` sits before opcode2 instead of in the HM header; there is no
+`A0 00` wrapper, no pad byte and no CRC-16, only the XOR checksum. The data bytes are identical.
+The reader's canonical form of the AWSU52's frame is `54 00 04 20 00 00 00`: opcode2, the pad, then
+function and value; in classic framing the bytes are `08 54 04 20 …`.
+
+**Read-back, air-handler layout only.** The master's status carries `… 6A 00 55 55 <A> 00 00 <B> 76 6E …`
+(`0x1C`, from the target temperature on; `0x58` has two bytes more before `55 55`). `<A>` is `40`
+normal and `41` with energy saving on (bit 0), in both `0x1C` and `0x58`. `<B>` goes `00`→`40` with
+soft cooling on (`0x1C`, 15:10:47 → `00` at 15:11:04); its position in `0x58` is unverified, so only
+`0x1C` is read. The wall head's status (`81 35 44 00 00 67 00 50 00 …`) has no `55 55` block and
+nothing is read from it. Night operation has no read-back.
+
+**Energy-saving percentage** is `A0 00 11 09 00 00 40 08 00 00 07 C2 <percent>` (`50` = 80 %, `4B` = 75 %,
+`4C` = 76 %). Sending it starts a session and restarts the system, so the board only reads it.
 
 ### Auto-detection
 
