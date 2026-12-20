@@ -67,6 +67,8 @@ CONF_AUTONOMOUS = "autonomous"
 CONF_ALWAYS_REPORT_TEMPERATURE = "always_report_temperature"
 CONF_INTAKE_AIR_TEMPERATURE = "intake_air_temperature"
 CONF_MONITOR_TEMPERATURE_UNIT = "monitor_temperature_unit"
+CONF_SETTING_MODE = "setting_mode"
+CONF_SETTING_MODE_SETTLE_TIME = "setting_mode_settle_time"
 CONF_READ_ONLY = "read_only"
 CONF_PING = "ping"
 
@@ -616,6 +618,9 @@ CONFIG_SCHEMA = cv.All(
         cv.Optional(CONF_MONITOR_TEMPERATURE_UNIT, default="fahrenheit"): cv.one_of(
             "fahrenheit", "celsius", lower=True
         ),
+        # On while a wired remote's field-setting session runs or settles (Normal/HM).
+        cv.Optional(CONF_SETTING_MODE): binary_sensor.binary_sensor_schema(),
+        cv.Optional(CONF_SETTING_MODE_SETTLE_TIME, default="60s"): cv.positive_time_period_milliseconds,
         cv.Optional(CONF_READ_ONLY, default=False): cv.boolean,
         cv.Optional(CONF_PING, default=True): cv.boolean,
         cv.Optional(CONF_SENSORS, default=[]): cv.ensure_list(SENSOR_ITEM_SCHEMA),
@@ -931,6 +936,11 @@ async def to_code(config):
         cg.add(var.set_intake_air_temperature_sensor(intake))
     if config.get(CONF_MONITOR_TEMPERATURE_UNIT) == "celsius":
         cg.add(var.set_monitor_temperature_celsius(True))
+    if CONF_SETTING_MODE in config:
+        sens = await binary_sensor.new_binary_sensor(config[CONF_SETTING_MODE])
+        cg.add(var.set_setting_mode_binary_sensor(sens))
+    if CONF_SETTING_MODE_SETTLE_TIME in config and config[CONF_SETTING_MODE_SETTLE_TIME].total_milliseconds != 60000:
+        cg.add(var.set_setting_mode_settle_time(config[CONF_SETTING_MODE_SETTLE_TIME].total_milliseconds))
     if CONF_READ_ONLY in config:
         cg.add(var.set_read_only(config[CONF_READ_ONLY]))
     if CONF_PING in config:

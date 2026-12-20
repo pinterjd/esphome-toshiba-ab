@@ -344,6 +344,20 @@ answer "not available" three times in a row are asked again only every 30 minute
 units may use a different code list (see `complete_example.yaml`); on u-series VRF, `0x61` is not
 a monitor code and outdoor air is `0x19`.
 
+### Field-setting sessions (u-series VRF)
+
+Opening the field menu of an RBC-AWSU52 wired remote (to change DN settings) stops every indoor
+unit in the system, and they come back off. While a session runs, monitor replies are garbage. With
+`frame_format: normal` or `hm`, the component detects the session from the bus
+([frame details](docs/frame_formats.md#field-setting-sessions-rbc-awsu52-field-menu)) and holds its
+monitor queries, its regular temperature report and Home Assistant commands until the units have
+settled. It never sends setting frames itself.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `setting_mode` | none | Optional binary sensor: on while a session runs or settles. |
+| `setting_mode_settle_time` | `60s` | Wait after the first status following the session's exit. |
+
 ### Send custom raw frames from YAML
 
 The `toshiba_ab.send_raw_frame` action lets ESPHome automations send custom

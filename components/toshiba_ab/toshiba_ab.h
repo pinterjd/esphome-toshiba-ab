@@ -1250,6 +1250,9 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void send_regular_remote_temperature_();
   void set_always_report_temperature(bool enabled) { always_report_temperature_ = enabled; }
   void set_intake_air_temperature_sensor(sensor::Sensor *sensor) { intake_air_temperature_sensor_ = sensor; }
+  // On while a wired remote's field-setting session runs or settles.
+  void set_setting_mode_binary_sensor(binary_sensor::BinarySensor *sensor) { setting_mode_binary_sensor_ = sensor; }
+  void set_setting_mode_settle_time(uint32_t ms) { setting_mode_settle_ms_ = ms; }
   // HM monitor temperatures: whole °F (UL models, default) or whole °C.
   void set_monitor_temperature_celsius(bool celsius) { monitor_temperature_celsius_ = celsius; }
   bool is_tu2c_registration_ack_(const DataFrame *frame) const;
@@ -1415,6 +1418,30 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
 
   // sensors  ******************************************
   binary_sensor::BinarySensor *filter_alert_sensor_{nullptr};
+
+  // Field-setting session guard (setting_mode.cpp), Normal/HM only.
+  enum class SettingGuard : uint8_t { IDLE = 0, IN_SESSION = 1, EXITED = 2, SETTLING = 3 };
+  SettingGuard setting_guard_{SettingGuard::IDLE};
+  bool setting_guard_a3_only_{false};
+  bool setting_guard_ever_cleared_{false};
+  bool monitor_busy_{false};
+  uint32_t setting_guard_since_ms_{0};
+  uint32_t setting_guard_phase_ms_{0};
+  uint32_t setting_guard_cleared_ms_{0};
+  uint32_t setting_mode_settle_ms_{60000};
+  uint32_t monitor_busy_since_ms_{0};
+  binary_sensor::BinarySensor *setting_mode_binary_sensor_{nullptr};
+  bool setting_guard_applies_() const;
+  bool setting_guard_active_() const { return this->setting_guard_ != SettingGuard::IDLE; }
+  bool monitor_busy_active_(uint32_t now) const;
+  void publish_setting_mode_(bool active);
+  void observe_setting_session_(const DataFrame *frame);
+  void setting_guard_enter_(const char *trigger);
+  void setting_guard_exit_marker_(const char *source);
+  void setting_guard_status_seen_();
+  void setting_guard_tick_(uint32_t now);
+  void setting_guard_clear_(uint32_t now, bool settled);
+  void note_monitor_busy_(uint8_t id);
   // Last published states; empty until the first decoded value, so that
   // value is published even when it is false (otherwise HA shows Unknown).
   optional<bool> filter_alert_state_;

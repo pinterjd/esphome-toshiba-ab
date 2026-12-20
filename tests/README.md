@@ -50,6 +50,14 @@ back-off (three in a row, the 30-minute retry, reset on success), that replies
 to the AWSU52 at 0x40 (HM, A2 and classic-framed) leave the board's query
 outstanding, that a reply with no query outstanding is ignored, the 2-second
 query spacing, and that classic TCC-Link keeps its raw-times-factor decoding.
+Setting-mode checks replay the captured AWSU52 field-menu frames (CRC-checked
+by the HM reader) on the air handler bus: two back-to-back sessions, with no
+query sent, no monitor value published and HA commands dropped from the first
+enter frame until settle after the second exit, the garbage `FF E1` reply
+dropped uncounted, and the guard clearing once. They also cover `A3` (busy
+back-off and the guard it starts), both failsafes, the wall-head bus where only
+the master's exit echo is seen (the 0x55 report is held), and that TU2C, Estia
+and A0 ignore the frames.
 Initial binary-sensor checks verify that Filter Alert and Remote Error publish
 their first decoded value, including false, and that a 0x1C status (which does
 not carry the filter flag) publishes nothing.

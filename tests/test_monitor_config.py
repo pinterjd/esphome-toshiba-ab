@@ -48,4 +48,11 @@ with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
         (0x19, 1.0, 0), (0x10, 0.1, 3), (0x08, 10.0, 4), (0xB6, 100.0, 5),
         (0x03, 1.0, 2), (0x0E, 1.0, 1), (0x6A, 0.1, 0),
     ], calls
+    # setting_mode binary sensor and a non-default settle time.
+    source = generate(temp, 3, {"frame_format": "hm", "setting_mode": {"name": "Setting Mode"},
+                                "setting_mode_settle_time": "90s"})
+    assert "set_setting_mode_binary_sensor(" in source
+    assert "set_setting_mode_settle_time(90000)" in source
+    source = generate(temp, 4, {"frame_format": "hm"})
+    assert "set_setting_mode" not in source
 print("Monitor configuration checks passed")

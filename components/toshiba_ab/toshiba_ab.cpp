@@ -1006,6 +1006,10 @@ void ToshibaAbClimate::send_regular_remote_temperature_() {
   if (!tu2c && format != FrameFormat::NORMAL && format != FrameFormat::HM) return;
   if (!this->always_report_temperature_ &&
       this->remote_address_ != (tu2c ? TOSHIBA_TU2C_REMOTE_DEFAULT : TOSHIBA_REMOTE_DEFAULT)) return;
+  if (!tu2c && this->setting_guard_active_()) {
+    ESP_LOGV(TAG, "Regular temperature report held: setting mode active");
+    return;
+  }
 
   const bool sensor_reading = this->ext_temp_sensor_ && this->ext_temp_sensor_->has_state() &&
                               std::isfinite(this->ext_temp_sensor_->state);
@@ -1255,11 +1259,16 @@ void ToshibaAbClimate::drain_sensor_query_queue_() {
   if (this->sensor_query_outstanding_) return;
   if (this->pending_count_ == 0) return;
   if (this->write_queue_.size() >= WRITE_QUEUE_THROTTLE) return;
-  // One Normal/HM query at a time, and no more often than every 2 s.
+  // One Normal/HM query at a time, and no more often than every 2 s; none
+  // during a setting session or for 60 s after an A3 (busy) reply. Pending
+  // queries wait.
   const FrameFormat format = this->data_reader.frame_format();
-  if ((format == FrameFormat::NORMAL || format == FrameFormat::HM) &&
-      millis() - this->last_sensor_query_ms_ < MONITOR_QUERY_SPACING_MS)
-    return;
+  if (format == FrameFormat::NORMAL || format == FrameFormat::HM) {
+    const uint32_t now = millis();
+    if (now - this->last_sensor_query_ms_ < MONITOR_QUERY_SPACING_MS || this->setting_guard_active_() ||
+        this->monitor_busy_active_(now))
+      return;
+  }
 
   const uint8_t next = this->pending_sensor_queries_[this->pending_head_];
   this->pending_head_ = (this->pending_head_ + 1) & (MAX_PENDING_SENSOR_QUERIES - 1);
@@ -1390,6 +1399,25 @@ void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
       (frame->dest != this->remote_address_ || !this->sensor_query_outstanding_ || prev_id == 0xFF)) {
     ESP_LOGV(TAG, "0x1A for 0x%02X ignored (this remote is 0x%02X, query 0x%02X)", frame->dest,
              this->remote_address_, prev_id);
+    return;
+  }
+
+  // During a setting session replies are garbage (TA and TCJ both read
+  // FF E1): drop them, publish nothing and count nothing.
+  if (this->setting_guard_active_()) {
+    ESP_LOGV(TAG, "0x1A dropped during setting mode (query 0x%02X)", prev_id);
+    this->sensor_query_outstanding_ = false;
+    this->last_sensor_query_id_ = 0xFF;
+    return;
+  }
+
+  // A3: the unit is busy (HM: EF 00 00 80 00 A3 00 2C; classic: 80 EF 80 00 A3).
+  if (this->setting_guard_applies_() && frame->data_length >= 6 &&
+      ((frame->is_hm_wrapped() && frame->data[0] == 0xEF && frame->data[5] == 0xA3) ||
+       (!frame->is_hm_wrapped() && frame->data[1] == 0xEF && frame->data[4] == 0xA3))) {
+    this->note_monitor_busy_(prev_id);
+    this->sensor_query_outstanding_ = false;
+    this->last_sensor_query_id_ = 0xFF;
     return;
   }
 
@@ -2011,11 +2039,17 @@ void ToshibaAbClimate::setup() {
       this->sensor_query_outstanding_ = false;
       this->last_sensor_query_id_     = 0xFF;
       this->sensor_query_timeouts_++;  // optional stat
-      ESP_LOGW(TAG, "Sensor query timed out; clearing outstanding flag (timeouts=%u)",
-               this->sensor_query_timeouts_);
+      if (this->setting_guard_active_()) {
+        ESP_LOGV(TAG, "Sensor query timed out during setting mode");
+      } else {
+        ESP_LOGW(TAG, "Sensor query timed out; clearing outstanding flag (timeouts=%u)", this->sensor_query_timeouts_);
+      }
     }
   }
+  if (this->setting_guard_active_())
+    this->setting_guard_tick_(millis());
 });
+  this->publish_setting_mode_(false);
   // Ensure the read-only switch reports its initial state on startup (default OFF)
   if (this->read_only_switch_)
     this->read_only_switch_->publish_state(this->read_only_);
@@ -2234,6 +2268,7 @@ void ToshibaAbClimate::invalidate_estia_first_gen_fault_() {
 }
 
 void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
+  this->observe_setting_session_(frame);
   if (frame->source == this->master_address_) {
       if (!this->master_address_confirmed_) {
         this->master_address_confirmed_ = true;
@@ -3830,6 +3865,12 @@ void ToshibaAbClimate::control(const climate::ClimateCall &call) {
           break;
       }
     }
+    return;
+  }
+
+  if (this->setting_guard_active_() && this->setting_guard_applies_()) {
+    ESP_LOGW(TAG, "Setting mode active, command not sent");
+    this->publish_state();  // Show the unit's actual state, not the dropped change.
     return;
   }
 

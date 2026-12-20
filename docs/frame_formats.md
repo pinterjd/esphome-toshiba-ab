@@ -240,6 +240,47 @@ Single-split and non-VRF units use a different code list (see `complete_example.
 
 To send messages, the firmware just uses the normal TCC-Link format and the frames are accepted by the master.
 
+### Field-setting sessions (RBC-AWSU52 field menu)
+
+Captured 2026-12-20 on a u-series VRF (UL). Air handler bus: master `0x00`, AWSU52 `0x40` (header),
+board `0x41`. Wall-head bus: master `0x03`, board `0x40`. Frames are wire bytes with CRC; "canonical"
+is the form after the HM wrapper is removed. In the canonical tail the board reads opcode2 and then
+the bytes after the pad. **Observed** means the frame was captured. **Inferred** means its meaning
+is our reading of the capture.
+
+| Phase | Frame (wire) | Meaning |
+|---|---|---|
+| Enter | `A0 00 10 08 00 00 40 00 FE 00 61 00 10 FC` ×3 (`10/61`, to `0xFE`) | Observed. The AWSU52 opens the field menu. Every indoor unit in the system stops within a second, including units on other buses. |
+| Enter | `A0 00 12 0C 00 00 40 08 00 00 FE 00 EF 00 61 00 82 D3` ×3, then the same with `64` (`12/61`, `12/64`) | Observed, to the master. Inferred: session setup. |
+| Waiting | `A0 00 17 0F 00 00 40 08 00 01 37 00 EF 00 14 F5 00 00 00 03 7A` | Observed, about 20 s, no replies. The byte before opcode2 is `01` (normally `00`) and opcode2 counts down `37`→`31`. The reader drops that byte, so the component recognises the frame by its `EF 00 14 F5` tail with an opcode2 other than `80`. |
+| Confirm | `A0 00 13 0C 00 00 40 08 00 00 80 00 EF 00 64 01 6F AB` → `A0 00 1A 0D 00 08 00 00 40 00 EF 00 80 00 A1 00 64 4D 44` | Observed. |
+| DN read | `A0 00 17 0F 00 00 40 08 00 00 80 00 EF 00 14 F5 00 27 00 64 FE` → `A0 00 1A 11 … 14 00 27 00 02 00 02 85 8D` | Observed. Inferred: DN `0x27` reads `0x0002`. |
+| Other reply | `A0 00 1A 0C 00 08 00 00 40 00 EF 00 80 02 1B 21 7F 5B` | Observed, to the AWSU52; meaning unknown. A board at another address ignores it (VERBOSE). |
+| DN write | `A0 00 13 0E 00 00 40 08 00 00 80 00 EF 00 15 00 27 01 23 62` → `… A1 00 15 2F 4A` | Observed. Inferred: DN `0x27` written to `0x01`. |
+| Exit | `A0 00 12 0B 00 00 40 08 00 00 FE 00 EF 00 62 5B E5` ×3, then `A0 00 10 07 00 00 40 00 FE 00 62 FE 39` ×3 (`10/62`) | Observed. The master echoes `A0 00 10 07 00 08 00 00 FE 00 62 1E 43`; a wall head on another bus sends `A0 00 10 07 00 08 03 00 FE 00 62 03 8F`. |
+| Re-init | Master `A0 00 95 0B 00 08 00 00 F0 96 84 9C E7 00 10 59 BC`, `A0 00 98 …`; classic `00 FE 10 02 80 8A E6`; AWSU52 `40 F0 15 02 00 0D AA` and its re-sync queries | Observed, 15–35 s after the exit echo, then normal status. Units come back **off**; mode and setpoint survive. A wall head's louvre reset from 7 to 5. |
+| During | Monitor replies `… 2C FF E1` for TA and TCJ on both units; `… A3 00 2C` after exit | Observed. Inferred: `FF E1` is a "no data" value, not −31 °F; `A3` means busy. |
+
+A wall-head bus never sees the enter frames: there the session shows only as the head stopping and,
+at exit, the master's `10/62` echo and `95`/`98`. The `12`, `13` and `17` frames were only seen
+HM-wrapped; the component matches their tails at the same positions in classic framing too, but that
+form is inferred.
+
+The component never sends any of these frames. With `frame_format` `normal` or `hm` it watches for them:
+
+- **Starts the guard:** `10/61` from a remote, `12/61` or `12/64` from a remote, the `17` waiting frame,
+  `13/80 … 64 01`, or an `A3` reply to the board's own query. An `A3` starts it only if no session
+  cleared in the last 10 minutes; a guard started by `A3` alone times out after 5 minutes.
+- **Exit marker:** `10/62` from a remote or the master (on a wall-head bus this also starts the guard).
+- **Clears:** the first `0x1C`/`0x58` status from the master after the exit marker, plus
+  `setting_mode_settle_time` (default 60 s). Re-entry during that time goes back into session.
+- **Failsafes:** 30 minutes in session without an exit marker, or 3 minutes after the exit marker
+  without status, clear the guard with a WARN.
+- **While active:** no monitor queries (pending ones wait); monitor replies are dropped and nothing
+  counts toward the A2 back-off; the regular `0x55` temperature report is held; Home Assistant commands
+  are dropped with a WARN and the entity is set back to the unit's state.
+- **`A3` reply at any time:** nothing is published or counted, and monitor polling pauses for 60 s.
+
 ### Auto-detection
 
 Yes. In `auto` mode the component confirms `hm` when it sees a valid HM-shaped
