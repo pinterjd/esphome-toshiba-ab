@@ -58,6 +58,37 @@ back-off (three in a row, the 30-minute retry, reset on success), that replies
 to the AWSU52 at 0x40 (HM, A2 and classic-framed) leave the board's query
 outstanding, that a reply with no query outstanding is ignored, the 2-second
 query spacing, and that classic TCC-Link keeps its raw-times-factor decoding.
+Setting-mode checks replay the captured AWSU52 field-menu frames (CRC-checked
+by the HM reader) on the air handler bus: two back-to-back sessions, with no
+query sent, no monitor value published and HA commands dropped from the first
+enter frame until settle after the second exit, the garbage `FF E1` reply
+dropped uncounted, and the guard clearing once. They also cover `A3` (busy
+back-off and the guard it starts), both failsafes, the wall-head bus where only
+the master's exit echo is seen (the 0x55 report is held), and that TU2C, Estia
+and A0 ignore the frames.
+Plausibility checks replay the wall head's `FF E1` replies to TA and TCJ
+(nothing published, the 0x55 report keeps the last good TA and never sends
+0x08) and cover the TA range, the jump filter (an outlier is held then
+dropped; a confirmed step is accepted), the 10-minute last-good age, an
+out-of-range external sensor falling back to TA, `valid_range` on another
+code, and the sentinel applying only to temperature codes.
+Power-restore checks replay both buses. On the air handler: two back-to-back
+sessions keep the first snapshot and send exactly one restore, confirmed by
+ACK and status; a replayed AWSU52 power-on cancels it; the option off and the
+switch off send nothing; one retry when the unit stays off; no ACK or an A3
+brings the guard back and the restore waits for the next exit, and the
+failsafe cancels it. On the wall head: an uncommanded off is inferred and
+restored, but not an off by the board's own HA command, one followed by
+another remote's power-off, or one older than the window. With a hint: the
+guard and snapshot start at the hint, an IR-style off before it stays off, a
+restore needs the local exit (never hint-off alone), repeats keep the hint
+fresh, a stale or offline hint falls back to inference, and a working hint
+that showed no session blocks inference.
+Legacy-default checks replay HM-wrapped and classic-framed replies with no
+monitor options set and compare every published value, as float bits, with
+the output of 54e83ca's code for the same replies. They also check that the
+`FF E1` sentinel and the TA range still apply, and that a named scale works
+without a code table.
 Initial binary-sensor checks verify that Filter Alert and Remote Error publish
 their first decoded value, including false, and that a 0x1C status (which does
 not carry the filter flag) publishes nothing.

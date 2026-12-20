@@ -322,7 +322,8 @@ read on a u-series VRF and the codes known only from the service manual, is in
 climate:
   - platform: toshiba_ab
     frame_format: hm
-    # monitor_temperature_unit: fahrenheit   # default; celsius for non-UL models (untested)
+    monitor_temperature_unit: fahrenheit    # u-series UL; default legacy (raw / 2 - 15 °C)
+    monitor_code_table: vrf_u_series        # default scales by code; default none
     sensors:
       - address: 0x19          # outdoor air TO (u-series VRF)
         interval: 1min
@@ -331,7 +332,7 @@ climate:
           unit_of_measurement: "°C"
           device_class: temperature
           accuracy_decimals: 1
-      - address: 0x10          # high pressure Pd; HM default scale div10
+      - address: 0x10          # high pressure Pd; div10 from the vrf_u_series table
         interval: 2min
         sensor:
           name: "High Pressure"
@@ -339,10 +340,146 @@ climate:
           accuracy_decimals: 1
 ```
 
-`scale:` is optional: `raw`, `temperature`, `div10`, `mul10`, `mul100` or a number. Codes that
+`scale:` is optional: `raw`, `temperature`, `div10`, `mul10`, `mul100` or a number. With
+`monitor_code_table: none` (the default) an omitted scale means raw × 1, except TA and TCJ, which
+are temperatures; `vrf_u_series` takes it from the u-series table. Codes that
 answer "not available" three times in a row are asked again only every 30 minutes. Single-split
 units may use a different code list (see `complete_example.yaml`); on u-series VRF, `0x61` is not
 a monitor code and outdoor air is `0x19`.
+
+With `frame_format: normal` or `hm`, implausible readings are not published:
+
+- **TA (`0x02`, intake air):** a value outside `intake_air_valid_range` (default 0–45 °C) is
+  rejected. A step of more than 8 °C from the last accepted value is held, and accepted only if the
+  next reading is within 1 °C of it. A rejected TA keeps the last good value for the regular
+  temperature report.
+- **Temperature codes:** on HM, the raw value `FF E1` (−31 °F) means "not available" and is never
+  published.
+- **Any `sensors:` entry:** an optional `valid_range` (in published units) drops values outside it.
+
+The first rejection in a row is logged at INFO with the code and raw value, and repeats at VERBOSE.
+
+```yaml
+    intake_air_valid_range: {min: 0, max: 45}   # default
+    sensors:
+      - address: 0x05          # discharge TD
+        valid_range: {min: -20, max: 130}
+        sensor:
+          name: "Discharge Temperature"
+```
+
+The regular temperature report (`0x55`, sent by the header remote or with
+`always_report_temperature`) uses the external sensor if its value is in that range. Otherwise it
+uses the last accepted TA − 0.5 °C if that is under 10 minutes old, and otherwise the target
+temperature. A value outside the range is never sent: with none of the three available, the report
+is skipped.
+
+### Field-setting sessions (u-series VRF)
+
+Opening the field menu of an RBC-AWSU52 wired remote (to change DN settings) stops every indoor
+unit in the system, and they come back off. While a session runs, monitor replies are garbage. With
+`frame_format: normal` or `hm`, the component detects the session from the bus
+([frame details](docs/frame_formats.md#field-setting-sessions-rbc-awsu52-field-menu)) and holds its
+monitor queries, its regular temperature report and Home Assistant commands until the units have
+settled. It never sends setting frames itself.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `setting_mode` | none | Optional binary sensor: on while a session runs or settles. |
+| `setting_mode_settle_time` | `60s` | Wait after the first status following the session's exit. |
+| `intake_air_valid_range` | `{min: 0, max: 45}` | Valid TA and regular temperature report range, °C ([above](#read-unit-sensors-service-monitor-codes)). |
+| `sensors:` … `valid_range` | open | Per-entry valid range in published units. |
+| `restore_power_after_setting_mode` | `false` | Turn the unit back on after a session if it was on before. |
+| `restore_power_switch` | none | Optional switch to turn the restore off at runtime (restores to on by default). |
+| `uncommanded_off_window` | `20min` | Wall-head bus without a hint: how recent an off may be to count as "on before". |
+| `setting_mode_hint` | none | Id of a binary sensor mirroring another board's `setting_mode`. |
+| `setting_mode_hint_status` | none | Id of that provider's status binary sensor (online/offline). |
+
+#### Turning the unit back on
+
+The board remembers whether its unit was on when the session started, and turns the unit back on
+(power only, as Home Assistant would) once the guard clears: after the exit marker, the first status
+and the settle time. Back-to-back sessions keep the first session's snapshot. The restore is
+confirmed by an ACK and a status with power on within 30 s. Without power on it is retried once,
+then given up with a WARN. With no ACK, or an `A3` reply, the unit may be in a new session: the guard
+returns and the restore waits for that session's exit, once (up to 30 minutes). A power command from
+any other remote, a power or mode change from Home Assistant, or turning `restore_power_switch` off
+cancels a pending restore. The restore is not sent after a failsafe clear.
+
+A wall head on its own bus never sees the session start. There, without a hint, the board infers
+"on before" at the exit marker: the unit is off now, it turned off within `uncommanded_off_window`
+before the marker, and no power-off was commanded on the bus (by this board or any wired remote).
+**An IR remote's power-off is not visible on the bus, so one in that window is undone.** The log says
+so at INFO when it infers.
+
+To avoid that, give the wall-head board the air handler board's `setting_mode` as a hint. The hint
+turning on acts like a local enter frame: it starts the guard and takes the snapshot, so an earlier
+IR power-off stays off. The hint turning off counts as an exit marker only if the local bus hasn't
+shown one, and the unit is turned back on only after this bus shows its own exit (`10/62` or the
+master's `95`/`98` re-init, then status). A hint that sends nothing for 60 s, or whose provider
+status is off, is ignored, and the board falls back to inference. While the hint works but showed
+no session, an exit marker doesn't infer anything. Don't add filters to the mirrored sensor: the
+component adds its own to see every packet.
+
+```yaml
+# Air handler board (provider)
+udp:
+packet_transport:
+  platform: udp
+  encryption:                   # the provider encrypts; it answers pings itself
+    key: !secret transport_key
+  binary_sensors:
+    - air_handler_setting_mode
+climate:
+  - platform: toshiba_ab
+    setting_mode:
+      id: air_handler_setting_mode
+      name: Setting Mode
+
+# Wall-head board (consumer)
+udp:
+packet_transport:
+  platform: udp
+  ping_pong_enable: true        # needed for the status sensor
+  ping_pong_recycle_time: 30s   # offline after about a minute (default 600s)
+  providers:
+    # The provider's esphome name.
+    - name: toshiba-air-handler
+      encryption:
+        key: !secret transport_key
+binary_sensor:
+  - platform: packet_transport
+    provider: toshiba-air-handler
+    id: air_handler_setting_mode_hint
+    remote_id: air_handler_setting_mode
+  - platform: packet_transport
+    provider: toshiba-air-handler
+    type: status
+    id: air_handler_online
+climate:
+  - platform: toshiba_ab
+    setting_mode_hint: air_handler_setting_mode_hint
+    setting_mode_hint_status: air_handler_online
+```
+
+Tested with `esphome config` on ESPHome 2026.11.0. packet_transport resends every binary sensor at
+each `update_interval` (15 s by default) as well as on change, so the 60 s staleness limit allows
+three missed updates. The consumer needs no `encryption:` of its own, and the provider needs no
+`ping_pong_enable`.
+
+### Recommended settings for Toshiba Carrier u-series VRF (UL)
+
+The defaults keep the component's original behaviour for other systems. On a u-series VRF (UL
+models), set these explicitly:
+
+```yaml
+climate:
+  - platform: toshiba_ab
+    frame_format: hm
+    monitor_temperature_unit: fahrenheit     # default legacy: raw / 2 - 15 °C
+    monitor_code_table: vrf_u_series         # default none: TA/TCJ as temperatures, rest raw
+    restore_power_after_setting_mode: true   # default false
+```
 
 ### Send custom raw frames from YAML
 
@@ -464,7 +601,7 @@ separately as well.
 Illustrative output (HM; the logger prefix is shown on the first line only):
 
 ```text
-[V][tcc_link.raw:3477]: RX hm     n=13 crc=ok  gap=812ms A0 00 10 07 00 08 00 00 FE 00 8A 75 05
+[V][tcc_link.raw:3618]: RX hm     n=13 crc=ok  gap=812ms A0 00 10 07 00 08 00 00 FE 00 8A 75 05
 RX hm     n=39 crc=ok  gap=57ms A0 00 58 21 00 08 00 00 FE 00 81 35 44 00 00 6A 72 E9 00 55 55 40 00 00 00 76 6E 55 00 00 00 00 00 01 00 00 00 53 B1
 RX hm     discard(idle) n=1 gap=230ms 05
 TX hm     n=13 gap=640ms 40 03 17 08 08 80 EF 00 2C 08 00 02 1D

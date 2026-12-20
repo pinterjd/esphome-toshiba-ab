@@ -448,6 +448,8 @@ void ToshibaAbClimate::handle_pending_command_ack_(const DataFrame *frame) {
   }
 
   if (this->is_ack_for_pending_command_(frame)) {
+    if (this->restore_in_flight_)
+      this->restore_acked_ = true;
     ESP_LOGD(TAG, "Command ACK received for opcode 0x%02X after %u attempt(s)",
              command_opcode_for_ack_log(*this->last_unconfirmed_command_),
              static_cast<unsigned>(this->last_unconfirmed_command_attempts_));
@@ -1012,13 +1014,40 @@ void ToshibaAbClimate::send_regular_remote_temperature_() {
   if (!tu2c && format != FrameFormat::NORMAL && format != FrameFormat::HM) return;
   if (!this->always_report_temperature_ &&
       this->remote_address_ != (tu2c ? TOSHIBA_TU2C_REMOTE_DEFAULT : TOSHIBA_REMOTE_DEFAULT)) return;
+  if (!tu2c && this->setting_guard_active_()) {
+    ESP_LOGV(TAG, "Regular temperature report held: setting mode active");
+    return;
+  }
 
   const bool sensor_reading = this->ext_temp_sensor_ && this->ext_temp_sensor_->has_state() &&
                               std::isfinite(this->ext_temp_sensor_->state);
   float temperature = 20.0f;
-  if (sensor_reading) temperature = this->ext_temp_sensor_->state;
-  else if (std::isfinite(this->intake_air_temperature_)) temperature = this->intake_air_temperature_ - 0.5f;
-  else if (std::isfinite(this->target_temperature)) temperature = this->target_temperature;
+  if (tu2c) {
+    if (sensor_reading)
+      temperature = this->ext_temp_sensor_->state;
+    else if (std::isfinite(this->intake_air_temperature_))
+      temperature = this->intake_air_temperature_ - 0.5f;
+    else if (std::isfinite(this->target_temperature))
+      temperature = this->target_temperature;
+  } else {
+    // Normal/HM: the external sensor if plausible, else TA - 0.5 while the
+    // last accepted TA is under 10 minutes old, else the target. Never send
+    // a value outside the valid range.
+    const float lo = this->intake_air_valid_min_, hi = this->intake_air_valid_max_;
+    auto valid = [lo, hi](float t) { return std::isfinite(t) && t >= lo && t <= hi; };
+    if (sensor_reading && valid(this->ext_temp_sensor_->state)) {
+      temperature = this->ext_temp_sensor_->state;
+    } else if (std::isfinite(this->intake_air_temperature_) &&
+               millis() - this->intake_air_good_ms_ < TA_LAST_GOOD_MAX_AGE_MS &&
+               valid(this->intake_air_temperature_ - 0.5f)) {
+      temperature = this->intake_air_temperature_ - 0.5f;
+    } else if (valid(this->target_temperature)) {
+      temperature = this->target_temperature;
+    } else {
+      ESP_LOGV(TAG, "Regular temperature report skipped: no plausible temperature");
+      return;
+    }
+  }
   const uint8_t raw = temp_celcius_to_payload(temperature);
   DataFrame cmd{};
   if (tu2c) {
@@ -1261,11 +1290,16 @@ void ToshibaAbClimate::drain_sensor_query_queue_() {
   if (this->sensor_query_outstanding_) return;
   if (this->pending_count_ == 0) return;
   if (this->write_queue_.size() >= WRITE_QUEUE_THROTTLE) return;
-  // One Normal/HM query at a time, and no more often than every 2 s.
+  // One Normal/HM query at a time, and no more often than every 2 s; none
+  // during a setting session or for 60 s after an A3 (busy) reply. Pending
+  // queries wait.
   const FrameFormat format = this->data_reader.frame_format();
-  if ((format == FrameFormat::NORMAL || format == FrameFormat::HM) &&
-      millis() - this->last_sensor_query_ms_ < MONITOR_QUERY_SPACING_MS)
-    return;
+  if (format == FrameFormat::NORMAL || format == FrameFormat::HM) {
+    const uint32_t now = millis();
+    if (now - this->last_sensor_query_ms_ < MONITOR_QUERY_SPACING_MS || this->setting_guard_active_() ||
+        this->monitor_busy_active_(now) || this->restore_in_flight_)
+      return;
+  }
 
   const uint8_t next = this->pending_sensor_queries_[this->pending_head_];
   this->pending_head_ = (this->pending_head_ + 1) & (MAX_PENDING_SENSOR_QUERIES - 1);
@@ -1276,8 +1310,9 @@ void ToshibaAbClimate::drain_sensor_query_queue_() {
 
 void ToshibaAbClimate::publish_polled_sensor_value_(uint8_t id, uint16_t raw, bool signed_value) {
   // On an HM bus a classic-framed reply carries the same monitor value as an
-  // HM-wrapped one; other formats keep their own decoding.
-  if (this->data_reader.frame_format() == FrameFormat::HM) {
+  // HM-wrapped one; other formats, and the legacy unit, keep the classic
+  // decoding.
+  if (this->data_reader.frame_format() == FrameFormat::HM && this->monitor_unit_ != MonitorUnit::LEGACY) {
     this->publish_hm_monitor_value_(id, raw);
     return;
   }
@@ -1289,34 +1324,100 @@ void ToshibaAbClimate::publish_polled_sensor_value_(uint8_t id, uint16_t raw, bo
 
 void ToshibaAbClimate::publish_polled_sensor_state_(uint8_t id, float value) {
   if (id == 0x02) {
+    // TU2C keeps its unfiltered TA.
+    if (this->data_reader.frame_format() != FrameFormat::TU2C && !this->accept_intake_air_(value, 0))
+      return;
     this->intake_air_temperature_ = value;
     if (this->intake_air_temperature_sensor_ != nullptr)
       this->intake_air_temperature_sensor_->publish_state(value);
   }
   for (auto &ps : this->polled_sensors_) {
-    if (ps.id == id && ps.sensor != nullptr)
+    if (ps.id == id && ps.sensor != nullptr && this->accept_polled_value_(ps, value * ps.scale, 0, false))
       ps.sensor->publish_state(value * ps.scale);
   }
+}
+
+// TA plausibility (Normal/HM): valid range, then a jump filter. A step of
+// more than 8 °C from the last accepted value is held and accepted only if
+// the next reading is within 1 °C of it. Rejected or held readings are not
+// published and do not replace the last good value. The first rejection of
+// an episode logs at INFO, repeats at VERBOSE.
+bool ToshibaAbClimate::accept_intake_air_(float value, uint16_t raw) {
+  const char *why = nullptr;
+  if (!std::isfinite(value) || value < this->intake_air_valid_min_ || value > this->intake_air_valid_max_) {
+    why = "outside the valid range";
+  } else if (std::isfinite(this->intake_air_temperature_) &&
+             std::fabs(value - this->intake_air_temperature_) > TA_JUMP_HOLD_C) {
+    if (std::isfinite(this->intake_air_held_) && std::fabs(value - this->intake_air_held_) <= TA_JUMP_CONFIRM_C) {
+      why = nullptr;  // The step is confirmed.
+    } else {
+      this->intake_air_held_ = value;
+      why = "a jump, held for confirmation";
+    }
+  }
+  if (why != nullptr) {
+    if (!this->intake_air_rejecting_) {
+      ESP_LOGI(TAG, "TA (0x02) raw=0x%04X %.1f °C rejected: %s", raw, value, why);
+    } else {
+      ESP_LOGV(TAG, "TA (0x02) raw=0x%04X %.1f °C rejected: %s", raw, value, why);
+    }
+    this->intake_air_rejecting_ = true;
+    return false;
+  }
+  this->intake_air_held_ = NAN;
+  this->intake_air_rejecting_ = false;
+  this->intake_air_good_ms_ = millis();
+  return true;
+}
+
+// The FF E1 sentinel (HM temperature codes) and the entry's optional
+// valid_range. Logged like TA: INFO once per episode, then VERBOSE.
+bool ToshibaAbClimate::accept_polled_value_(PolledSensor &ps, float value, uint16_t raw, bool sentinel) {
+  const bool below = std::isfinite(ps.valid_min) && value < ps.valid_min;
+  const bool above = std::isfinite(ps.valid_max) && value > ps.valid_max;
+  if (!sentinel && !below && !above) {
+    ps.rejecting = false;
+    return true;
+  }
+  if (!ps.rejecting) {
+    ESP_LOGI(TAG, "Sensor 0x%02X raw=0x%04X %.1f rejected: %s", ps.id, raw, value,
+             sentinel ? "not available (FF E1)" : "outside valid_range");
+  } else {
+    ESP_LOGV(TAG, "Sensor 0x%02X raw=0x%04X rejected", ps.id, raw);
+  }
+  ps.rejecting = true;
+  return false;
 }
 
 // Publish an HM monitor reply to TA and every `sensors:` entry for `id`, each
 // with its own scale, and end any A2 back-off for the code.
 void ToshibaAbClimate::publish_hm_monitor_value_(uint8_t id, uint16_t raw) {
-  const bool celsius = this->monitor_temperature_celsius_;
+  const MonitorUnit unit = this->monitor_unit_;
+  // TA is a temperature, so FF E1 means "not available", and its value
+  // passes the TA plausibility checks before it is stored or published.
+  bool ta_ok = true;
   if (id == 0x02) {
     this->intake_air_backoff_.misses = 0;
-    this->intake_air_temperature_ = hm_monitor_temperature(raw, celsius);
-    if (this->intake_air_temperature_sensor_ != nullptr)
-      this->intake_air_temperature_sensor_->publish_state(this->intake_air_temperature_);
+    const float ta = hm_monitor_temperature(raw, unit);
+    ta_ok = this->accept_intake_air_(raw == MONITOR_TEMPERATURE_SENTINEL ? NAN : ta, raw);
+    if (ta_ok) {
+      this->intake_air_temperature_ = ta;
+      if (this->intake_air_temperature_sensor_ != nullptr)
+        this->intake_air_temperature_sensor_->publish_state(ta);
+    }
   }
   for (auto &ps : this->polled_sensors_) {
     if (ps.id != id)
       continue;
     ps.backoff.misses = 0;
-    const float value = ps.mode == MonitorScale::AUTO
-                            ? hm_monitor_value(hm_monitor_default_scale(id), raw, celsius) * ps.scale
-                            : hm_monitor_value(ps.mode, raw, celsius);
-    if (ps.sensor != nullptr)
+    const MonitorScale scale =
+        ps.mode != MonitorScale::AUTO
+            ? ps.mode
+            : (this->monitor_code_table_vrf_ ? hm_monitor_default_scale(id) : hm_monitor_generic_scale(id));
+    const float value = ps.mode == MonitorScale::AUTO ? hm_monitor_value(scale, raw, unit) * ps.scale
+                                                      : hm_monitor_value(scale, raw, unit);
+    const bool sentinel = scale == MonitorScale::TEMPERATURE && raw == MONITOR_TEMPERATURE_SENTINEL;
+    if (ta_ok && this->accept_polled_value_(ps, value, raw, sentinel) && ps.sensor != nullptr)
       ps.sensor->publish_state(value);
   }
   ESP_LOGD(TAG, "Monitor id=0x%02X raw=0x%04X (HM)", id, raw);
@@ -1388,6 +1489,15 @@ void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
     return;
   }
 
+  // An A3 while a power restore awaits its ACK answers the restore (monitor
+  // queries are held then): the unit is busy, possibly in a new session.
+  if (this->restore_in_flight_ && frame->dest == this->remote_address_ && frame->data_length >= 6 &&
+      ((frame->is_hm_wrapped() && frame->data[0] == 0xEF && frame->data[5] == 0xA3) ||
+       (!frame->is_hm_wrapped() && frame->data[1] == 0xEF && frame->data[4] == 0xA3))) {
+    this->restore_not_acknowledged_("A3 busy reply");
+    return;
+  }
+
   // HM: the reply carries no ID, so it can only answer this board's own
   // outstanding query, and only when addressed to it (another remote, e.g. a
   // wired RBC-AWSU52 at 0x40, polls the same unit). Anything else leaves the
@@ -1396,6 +1506,25 @@ void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
       (frame->dest != this->remote_address_ || !this->sensor_query_outstanding_ || prev_id == 0xFF)) {
     ESP_LOGV(TAG, "0x1A for 0x%02X ignored (this remote is 0x%02X, query 0x%02X)", frame->dest,
              this->remote_address_, prev_id);
+    return;
+  }
+
+  // During a setting session replies are garbage (TA and TCJ both read
+  // FF E1): drop them, publish nothing and count nothing.
+  if (this->setting_guard_active_()) {
+    ESP_LOGV(TAG, "0x1A dropped during setting mode (query 0x%02X)", prev_id);
+    this->sensor_query_outstanding_ = false;
+    this->last_sensor_query_id_ = 0xFF;
+    return;
+  }
+
+  // A3: the unit is busy (HM: EF 00 00 80 00 A3 00 2C; classic: 80 EF 80 00 A3).
+  if (this->setting_guard_applies_() && frame->data_length >= 6 &&
+      ((frame->is_hm_wrapped() && frame->data[0] == 0xEF && frame->data[5] == 0xA3) ||
+       (!frame->is_hm_wrapped() && frame->data[1] == 0xEF && frame->data[4] == 0xA3))) {
+    this->note_monitor_busy_(prev_id);
+    this->sensor_query_outstanding_ = false;
+    this->last_sensor_query_id_ = 0xFF;
     return;
   }
 
@@ -2020,11 +2149,22 @@ void ToshibaAbClimate::setup() {
       this->sensor_query_outstanding_ = false;
       this->last_sensor_query_id_     = 0xFF;
       this->sensor_query_timeouts_++;  // optional stat
-      ESP_LOGW(TAG, "Sensor query timed out; clearing outstanding flag (timeouts=%u)",
-               this->sensor_query_timeouts_);
+      if (this->setting_guard_active_()) {
+        ESP_LOGV(TAG, "Sensor query timed out during setting mode");
+      } else {
+        ESP_LOGW(TAG, "Sensor query timed out; clearing outstanding flag (timeouts=%u)", this->sensor_query_timeouts_);
+      }
     }
   }
+  if (this->setting_guard_applies_())
+    this->setting_mode_tick_(millis());
 });
+  this->publish_setting_mode_(false);
+  // Restore-power switch: restored state, default on.
+  if (this->restore_power_switch_ != nullptr) {
+    this->restore_power_switch_on_ = this->restore_power_switch_->get_initial_state_with_restore_mode().value_or(true);
+    this->restore_power_switch_->publish_state(this->restore_power_switch_on_);
+  }
   // Ensure the read-only switch reports its initial state on startup (default OFF)
   if (this->read_only_switch_)
     this->read_only_switch_->publish_state(this->read_only_);
@@ -2331,6 +2471,7 @@ void ToshibaAbClimate::invalidate_estia_first_gen_fault_() {
 }
 
 void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
+  this->observe_setting_session_(frame);
   if (frame->source == this->master_address_) {
       if (!this->master_address_confirmed_) {
         this->master_address_confirmed_ = true;
@@ -4016,6 +4157,21 @@ void ToshibaAbClimate::control(const climate::ClimateCall &call) {
           break;
       }
     }
+    return;
+  }
+
+  if (this->setting_guard_applies_() && call.get_mode().has_value()) {
+    // A power or mode request from HA overrides a pending restore, even
+    // when the guard drops it; turning off counts as a commanded off.
+    this->cancel_power_restore_("power/mode change from Home Assistant");
+    if (*call.get_mode() == climate::CLIMATE_MODE_OFF) {
+      this->commanded_off_seen_ = true;
+      this->commanded_off_ms_ = millis();
+    }
+  }
+  if (this->setting_guard_active_() && this->setting_guard_applies_()) {
+    ESP_LOGW(TAG, "Setting mode active, command not sent");
+    this->publish_state();  // Show the unit's actual state, not the dropped change.
     return;
   }
 

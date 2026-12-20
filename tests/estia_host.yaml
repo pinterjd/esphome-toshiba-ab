@@ -39,8 +39,18 @@ climate:
       name: DHW Boost
     antibacteria:
       name: Antibacteria
+    # Not used by the A0 frame format; builds the restore switch and the hint's
+    # freshness filter for the Normal/HM tests.
+    restore_power_switch: Restore Power After Setting Mode
+    setting_mode_hint: setting_mode_hint_mirror
+    setting_mode_hint_status: setting_mode_hint_provider
     test_mode_active:
       name: Test Mode Active
+binary_sensor:
+  - platform: template
+    id: setting_mode_hint_mirror
+  - platform: template
+    id: setting_mode_hint_provider
 number:
   - platform: template
     name: Estia Demand

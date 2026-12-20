@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 
 using namespace esphome;
@@ -778,6 +779,10 @@ static void intake_air_temperature_checks() {
   long_reply.data_length = 9;
   const uint8_t long_data[] = {0x80, 0xEF, 0x00, 0x2C, 0x08, 0x00, 0x02, 0xFF, 0xFE};
   std::copy(std::begin(long_data), std::end(long_data), long_reply.data);
+  // -2 °C is outside the default TA range and a jump from 27; widen the
+  // range and drop the last good value to test signed decoding alone.
+  unit.set_intake_air_valid_range(-40.0f, 60.0f);
+  unit.intake_air_temperature_ = NAN;
   unit.process_sensor_value_(&long_reply);
   near(intake.state, -2.0f);
   near(yaml_ta.state, -4.0f);
@@ -980,6 +985,7 @@ static void regular_temperature_checks() {
     normal.announce_ack_received_ = true;
     normal.current_temperature = 10.0f;
     normal.intake_air_temperature_ = 24.0f;
+    normal.intake_air_good_ms_ = millis();
     normal.send_regular_remote_temperature_();
     assert(normal.write_queue_.size() == 1);
     auto command = normal.write_queue_.front();
@@ -2497,6 +2503,8 @@ static void hm_sensor_reply_checks() {
   for (const auto &r : replies) {
     TestEstia unit;
     unit.set_frame_format(FrameFormat::HM);
+    unit.set_monitor_temperature_unit(uint8_t(MonitorUnit::FAHRENHEIT));
+    unit.set_monitor_code_table_vrf(true);
     unit.set_master_address(r.master);
     unit.set_remote_address(r.remote);
     unit.read_only_ = false;
@@ -2534,6 +2542,8 @@ static void hm_sensor_reply_checks() {
   {
     TestEstia unit;
     unit.set_frame_format(FrameFormat::HM);
+    unit.set_monitor_temperature_unit(uint8_t(MonitorUnit::FAHRENHEIT));
+    unit.set_monitor_code_table_vrf(true);
     unit.set_master_address(0x03);
     unit.set_remote_address(0x40);
     sensor::Sensor coil;
@@ -2545,14 +2555,14 @@ static void hm_sensor_reply_checks() {
     assert(unit.receive_data_frame(&f));
     near(coil.state, (18 - 32) / 1.8f);
     // Whole °F, signed (a negative reading is unverified): -10 °F -> -23.3 °C.
-    near(hm_sensor_value(0x02, 0xFFF6, false), -23.333f);
-    near(hm_sensor_value(0x03, 0x0020, false), 0.0f);
-    near(hm_sensor_value(0x02, 0x0048, false), 22.222f);
+    near(hm_sensor_value(0x02, 0xFFF6, MonitorUnit::FAHRENHEIT), -23.333f);
+    near(hm_sensor_value(0x03, 0x0020, MonitorUnit::FAHRENHEIT), 0.0f);
+    near(hm_sensor_value(0x02, 0x0048, MonitorUnit::FAHRENHEIT), 22.222f);
     // monitor_temperature_unit: celsius reads whole °C.
-    near(hm_sensor_value(0x02, 0x0016, true), 22.0f);
-    near(hm_sensor_value(0x02, 0xFFF6, true), -10.0f);
+    near(hm_sensor_value(0x02, 0x0016, MonitorUnit::CELSIUS), 22.0f);
+    near(hm_sensor_value(0x02, 0xFFF6, MonitorUnit::CELSIUS), -10.0f);
     // Other IDs stay unscaled.
-    near(hm_sensor_value(0x07, 0x01F9, false), 505.0f);
+    near(hm_sensor_value(0x07, 0x01F9, MonitorUnit::FAHRENHEIT), 505.0f);
   }
 
   // monitor_temperature_unit: celsius through the receive path, and a
@@ -2565,6 +2575,7 @@ static void hm_sensor_reply_checks() {
       unit.set_master_address(0x00);
       unit.set_remote_address(0x41);
       unit.set_monitor_temperature_celsius(celsius);
+      unit.set_intake_air_valid_range(-40.0f, 60.0f);  // 22 °F is -5.6 °C, below the default 0-45
       sensor::Sensor intake;
       unit.set_intake_air_temperature_sensor(&intake);
       unit.last_sensor_query_id_ = 0x02;
@@ -2589,6 +2600,8 @@ static void hm_sensor_reply_checks() {
   {
     TestEstia unit;
     unit.set_frame_format(FrameFormat::HM);
+    unit.set_monitor_temperature_unit(uint8_t(MonitorUnit::FAHRENHEIT));
+    unit.set_monitor_code_table_vrf(true);
     unit.set_master_address(0x00);
     unit.set_remote_address(0x41);
     sensor::Sensor ta;
@@ -2607,6 +2620,8 @@ static void hm_sensor_reply_checks() {
   {
     TestEstia unit;
     unit.set_frame_format(FrameFormat::HM);
+    unit.set_monitor_temperature_unit(uint8_t(MonitorUnit::FAHRENHEIT));
+    unit.set_monitor_code_table_vrf(true);
     unit.set_master_address(0x00);
     unit.set_remote_address(0x41);
     sensor::Sensor rpm;
@@ -2627,6 +2642,8 @@ static void hm_sensor_reply_checks() {
   {
     TestEstia unit;
     unit.set_frame_format(FrameFormat::HM);
+    unit.set_monitor_temperature_unit(uint8_t(MonitorUnit::FAHRENHEIT));
+    unit.set_monitor_code_table_vrf(true);
     unit.set_master_address(0x03);
     unit.set_remote_address(0x40);
     sensor::Sensor rpm;
@@ -3231,6 +3248,10 @@ static void hm_monitor_setup(TestEstia &unit) {
   unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
   unit.announce_ack_received_ = true;
   unit.read_only_ = false;
+  // The u-series settings these checks model (README's recommended block).
+  unit.set_monitor_temperature_unit(uint8_t(MonitorUnit::FAHRENHEIT));
+  unit.set_monitor_code_table_vrf(true);
+  unit.set_restore_power_after_setting_mode(true);
 }
 
 // Answer the board's outstanding query for `id` with `reply`.
@@ -3413,9 +3434,831 @@ static void hm_monitor_checks() {
     unit.last_sensor_query_id_ = 0x02;
     unit.sensor_query_outstanding_ = true;
     const auto ta_reply = hm_wire_frame(hex_bytes("00 41 1A 07 80 EF 80 00 2C FF FE 9E"));
+    unit.set_intake_air_valid_range(-40.0f, 60.0f);  // -2 °C is outside the default 0-45
     assert(unit.receive_data_frame(&ta_reply));
     near(ta.state, -2.0f);
   }
+}
+
+// Captured field-setting session frames (u-series VRF, 2026-12-20), wire bytes with CRC.
+namespace setting_frames {
+// Air handler bus: AWSU52 0x40, master 0x00.
+const char *const ENTER_10_61 = "A0 00 10 08 00 00 40 00 FE 00 61 00 10 FC";
+const char *const ENTER_12_61 = "A0 00 12 0C 00 00 40 08 00 00 FE 00 EF 00 61 00 82 D3";
+const char *const ENTER_12_64 = "A0 00 12 0C 00 00 40 08 00 00 FE 00 EF 00 64 00 FC 6B";
+const char *const WAITING = "A0 00 17 0F 00 00 40 08 00 01 37 00 EF 00 14 F5 00 00 00 03 7A";
+const char *const CONFIRM = "A0 00 13 0C 00 00 40 08 00 00 80 00 EF 00 64 01 6F AB";
+const char *const CONFIRM_REPLY = "A0 00 1A 0D 00 08 00 00 40 00 EF 00 80 00 A1 00 64 4D 44";
+const char *const DN_READ = "A0 00 17 0F 00 00 40 08 00 00 80 00 EF 00 14 F5 00 27 00 64 FE";
+const char *const DN_READ_REPLY = "A0 00 1A 11 00 08 00 00 40 00 EF 00 80 00 14 00 27 00 02 00 02 85 8D";
+const char *const OTHER_REPLY = "A0 00 1A 0C 00 08 00 00 40 00 EF 00 80 02 1B 21 7F 5B";
+const char *const DN_WRITE = "A0 00 13 0E 00 00 40 08 00 00 80 00 EF 00 15 00 27 01 23 62";
+const char *const DN_WRITE_REPLY = "A0 00 1A 0D 00 08 00 00 40 00 EF 00 80 00 A1 00 15 2F 4A";
+const char *const EXIT_12_62 = "A0 00 12 0B 00 00 40 08 00 00 FE 00 EF 00 62 5B E5";
+const char *const EXIT_10_62 = "A0 00 10 07 00 00 40 00 FE 00 62 FE 39";
+const char *const MASTER_EXIT_ECHO = "A0 00 10 07 00 08 00 00 FE 00 62 1E 43";
+const char *const REINIT_95 = "A0 00 95 0B 00 08 00 00 F0 96 84 9C E7 00 10 59 BC";
+const char *const AWSU52_ANNOUNCE = "40 F0 15 02 00 0D AA";
+const char *const AH_STATUS_OFF =
+    "A0 00 1C 19 00 08 00 00 FE 00 81 34 40 00 00 6A 00 55 55 40 00 00 00 76 6E 55 00 01 00 59 60";
+const char *const AH_TA_GARBAGE = "A0 00 1A 0D 00 08 00 00 41 00 EF 00 80 00 2C FF E1 DF 4F";
+const char *const AH_A3 = "A0 00 1A 0D 00 08 00 00 41 00 EF 00 80 00 A3 00 2C 7B 4D";
+// Bedroom head bus: head 0x03, board 0x40.
+const char *const HEAD_EXIT_ECHO = "A0 00 10 07 00 08 03 00 FE 00 62 03 8F";
+const char *const HEAD_STATUS_OFF =
+    "A0 00 1C 18 00 08 03 00 FE 00 81 34 40 00 00 67 00 50 00 00 00 00 00 76 6E 00 00 00 2D F5";
+const char *const HEAD_TA_GARBAGE = "A0 00 1A 0D 00 08 03 00 40 00 EF 00 80 00 2C FF E1 6C 01";
+}  // namespace setting_frames
+
+static bool feed_frame(TestEstia &unit, const DataFrame &f) { return unit.receive_data_frame(&f); }
+
+static bool feed(TestEstia &unit, const char *wire) {
+  const auto f = hm_wire_frame(hex_bytes(wire));
+  return unit.receive_data_frame(&f);
+}
+
+static void setting_mode_checks() {
+  using namespace setting_frames;
+  // Every captured frame passes the reader and its CRC.
+  for (const char *w : {ENTER_10_61,    ENTER_12_61,      ENTER_12_64,    WAITING,       CONFIRM,        CONFIRM_REPLY,
+                        DN_READ,        DN_READ_REPLY,    OTHER_REPLY,    DN_WRITE,      DN_WRITE_REPLY, EXIT_12_62,
+                        EXIT_10_62,     MASTER_EXIT_ECHO, REINIT_95,      AH_STATUS_OFF, AH_TA_GARBAGE,  AH_A3,
+                        HEAD_EXIT_ECHO, HEAD_STATUS_OFF,  HEAD_TA_GARBAGE}) {
+    const auto f = hm_wire_frame(hex_bytes(w));
+    assert(f.is_hm_wrapped() && f.validate_hm_crc16());
+  }
+  const auto announce = hm_wire_frame(hex_bytes(AWSU52_ANNOUNCE));
+  assert(!announce.is_hm_wrapped() && announce.validate_crc());
+
+  // Air handler bus: two back-to-back sessions.
+  {
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    binary_sensor::BinarySensor setting;
+    std::vector<bool> setting_states;
+    setting.add_on_state_callback([&](bool on) { setting_states.push_back(on); });
+    unit.set_setting_mode_binary_sensor(&setting);
+    sensor::Sensor intake;
+    unsigned intake_publishes = 0;
+    intake.add_on_state_callback([&](float) { ++intake_publishes; });
+    unit.set_intake_air_temperature_sensor(&intake);
+    auto poll = [&]() {
+      unit.write_queue_ = {};
+      unit.enqueue_sensor_query_(0x02);
+      unit.last_sensor_query_ms_ = millis() - MONITOR_QUERY_SPACING_MS;
+      unit.drain_sensor_query_queue_();
+      return unit.write_queue_.size();
+    };
+    // Normal traffic: the board polls and publishes TA.
+    assert(poll() == 1);
+    assert(unit.receive_data_frame(&static_cast<const DataFrame &>(hm_monitor_reply(0x00, 0x41, 0x0048))));
+    assert(intake_publishes == 1);
+
+    // A query is outstanding when the session starts.
+    assert(poll() == 1 && unit.sensor_query_outstanding_);
+    assert(feed(unit, ENTER_10_61));
+    assert(unit.setting_guard_ == TestEstia::SettingGuard::IN_SESSION);
+    assert(setting.state && setting_states.size() == 1);
+    for (const char *w : {ENTER_10_61, ENTER_10_61, ENTER_12_61, ENTER_12_64})
+      assert(feed(unit, w));
+    // The garbage reply to the outstanding query is dropped.
+    assert(feed(unit, AH_TA_GARBAGE));
+    assert(intake_publishes == 1 && !unit.sensor_query_outstanding_);
+    assert(unit.intake_air_backoff_.misses == 0);
+    // No queries, no commands while the session runs.
+    const auto session = [&]() {
+      assert(poll() == 0);
+      assert(unit.pending_count_ > 0);  // Kept for later.
+      auto call = unit.make_call();
+      call.set_target_temperature(25.0f);
+      call.perform();
+      assert(unit.write_queue_.empty());
+    };
+    session();
+    for (const char *w :
+         {WAITING, CONFIRM, CONFIRM_REPLY, DN_READ, DN_READ_REPLY, OTHER_REPLY, DN_WRITE, DN_WRITE_REPLY, EXIT_12_62}) {
+      assert(feed(unit, w));
+      assert(unit.setting_guard_ == TestEstia::SettingGuard::IN_SESSION);
+    }
+    session();
+    assert(intake_publishes == 1);
+    // Exit marker from the AWSU52, the master's echo, re-init, status.
+    assert(feed(unit, EXIT_10_62));
+    assert(unit.setting_guard_ == TestEstia::SettingGuard::EXITED);
+    assert(feed(unit, MASTER_EXIT_ECHO) && feed(unit, REINIT_95));
+    assert(unit.receive_data_frame(&announce));
+    session();
+    assert(feed(unit, AH_STATUS_OFF));
+    assert(unit.setting_guard_ == TestEstia::SettingGuard::SETTLING);
+    unit.setting_guard_tick_(unit.setting_guard_phase_ms_ + 59999);
+    assert(unit.setting_guard_active_());
+    session();
+    // Session 2, 49 s after the first exit: straight back into session.
+    assert(feed(unit, ENTER_10_61));
+    assert(unit.setting_guard_ == TestEstia::SettingGuard::IN_SESSION);
+    for (const char *w : {ENTER_12_61, DN_WRITE, DN_WRITE_REPLY, EXIT_12_62, EXIT_10_62, MASTER_EXIT_ECHO}) {
+      assert(feed(unit, w));
+    }
+    session();
+    assert(feed(unit, AH_STATUS_OFF));
+    assert(unit.setting_guard_ == TestEstia::SettingGuard::SETTLING);
+    unit.setting_guard_tick_(unit.setting_guard_phase_ms_ + 60000);
+    assert(!unit.setting_guard_active_() && !setting.state);
+    assert(setting_states.size() == 2);  // On once, cleared once.
+    assert(intake_publishes == 1);
+    // Polling resumes with the queries kept pending.
+    assert(poll() == 1);
+  }
+
+  // A3 busy: not published or counted; polling pauses 60 s. Once this bus
+  // has shown a session, an A3 with no recent session also starts the
+  // guard, which times out after 5 minutes.
+  {
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    sensor::Sensor intake;
+    unit.set_intake_air_temperature_sensor(&intake);
+    unit.last_sensor_query_id_ = 0x02;
+    unit.sensor_query_outstanding_ = true;
+    assert(feed(unit, AH_A3));
+    assert(!intake.has_state() && unit.intake_air_backoff_.misses == 0 && !unit.sensor_query_outstanding_);
+    assert(unit.monitor_busy_active_(millis()));
+    assert(!unit.monitor_busy_active_(unit.monitor_busy_since_ms_ + 60000));
+    // No session seen on this bus yet: polling pauses, commands still go.
+    assert(!unit.setting_guard_active_());
+    unit.setting_session_seen_ = true;
+    unit.last_sensor_query_id_ = 0x02;
+    unit.sensor_query_outstanding_ = true;
+    assert(feed(unit, AH_A3));
+    assert(unit.setting_guard_ == TestEstia::SettingGuard::IN_SESSION && unit.setting_guard_a3_only_);
+    unit.setting_guard_since_ms_ = millis() - (5 * 60 * 1000 - 1000);
+    unit.setting_guard_tick_(millis());
+    assert(unit.setting_guard_active_());
+    unit.setting_guard_since_ms_ = millis() - 5 * 60 * 1000;
+    unit.setting_guard_tick_(millis());
+    assert(!unit.setting_guard_active_());
+    // Within 10 minutes of a cleared session, A3 only pauses polling.
+    unit.last_sensor_query_id_ = 0x02;
+    unit.sensor_query_outstanding_ = true;
+    assert(feed(unit, AH_A3));
+    assert(!unit.setting_guard_active_() && unit.monitor_busy_active_(millis()));
+    unit.enqueue_sensor_query_(0x02);
+    unit.last_sensor_query_ms_ = millis() - MONITOR_QUERY_SPACING_MS;
+    unit.drain_sensor_query_queue_();
+    assert(unit.write_queue_.empty());
+  }
+
+  // Failsafes: 30 minutes in session, 3 minutes after the exit marker.
+  {
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    assert(feed(unit, ENTER_12_64));
+    unit.setting_guard_tick_(unit.setting_guard_since_ms_ + 30 * 60 * 1000 - 1);
+    assert(unit.setting_guard_active_());
+    unit.setting_guard_tick_(unit.setting_guard_since_ms_ + 30 * 60 * 1000);
+    assert(!unit.setting_guard_active_());
+    assert(feed(unit, EXIT_10_62));
+    assert(unit.setting_guard_ == TestEstia::SettingGuard::EXITED);
+    unit.setting_guard_tick_(unit.setting_guard_phase_ms_ + 3 * 60 * 1000);
+    assert(!unit.setting_guard_active_());
+  }
+
+  // Head bus: the session shows only as the master's exit echo. The regular
+  // 0x55 report is held until the guard clears.
+  {
+    TestEstia unit;
+    unit.set_frame_format(FrameFormat::HM);
+    unit.set_master_address(0x03);
+    unit.set_remote_address(0x40);
+    unit.set_autonomous(false);
+    unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
+    unit.announce_ack_received_ = true;
+    unit.read_only_ = false;
+    unit.target_temperature = 22.0f;
+    unit.send_regular_remote_temperature_();
+    assert(unit.write_queue_.size() == 1);
+    unit.write_queue_ = {};
+    assert(feed(unit, HEAD_EXIT_ECHO));
+    assert(unit.setting_guard_ == TestEstia::SettingGuard::EXITED);
+    unit.send_regular_remote_temperature_();
+    assert(unit.write_queue_.empty());
+    assert(feed(unit, HEAD_STATUS_OFF));
+    assert(unit.setting_guard_ == TestEstia::SettingGuard::SETTLING);
+    unit.setting_guard_tick_(unit.setting_guard_phase_ms_ + 60000);
+    unit.send_regular_remote_temperature_();
+    assert(unit.write_queue_.size() == 1);
+  }
+
+  // Other formats: none of this applies.
+  for (auto format : {FrameFormat::TU2C, FrameFormat::ESTIA, FrameFormat::A0}) {
+    TestEstia unit;
+    unit.set_frame_format(format);
+    DataFrame f{};
+    f.source = 0x40;
+    f.dest = 0xFE;
+    f.opcode1 = OPCODE_PING;
+    f.data_length = 2;
+    f.data[0] = 0x00;
+    f.data[1] = 0x61;
+    unit.observe_setting_session_(&f);
+    assert(!unit.setting_guard_active_());
+  }
+}
+
+// Plausibility: TA range and jump filter, FF E1, last-good age, 0x55
+// source order, per-sensor valid_range.
+// The README's recommended u-series VRF (UL) settings.
+static void u_series(TestEstia &unit) {
+  unit.set_monitor_temperature_unit(uint8_t(MonitorUnit::FAHRENHEIT));
+  unit.set_monitor_code_table_vrf(true);
+  unit.set_restore_power_after_setting_mode(true);
+}
+
+static uint8_t report_payload(float c) { return static_cast<uint8_t>(std::lround((c + 35.0f) * 2.0f)); }
+
+static void plausibility_checks() {
+  using namespace setting_frames;
+  // FF E1 to TA and TCJ on the head bus. The head bus sees no enter frames, so
+  // the guard is not active: the checks alone keep -35 °C out.
+  {
+    TestEstia unit;
+    unit.set_frame_format(FrameFormat::HM);
+    unit.set_master_address(0x03);
+    unit.set_remote_address(0x40);
+    unit.set_autonomous(false);
+    unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
+    unit.announce_ack_received_ = true;
+    unit.read_only_ = false;
+    u_series(unit);
+    sensor::Sensor intake, tcj;
+    std::vector<float> published;
+    intake.add_on_state_callback([&](float v) { published.push_back(v); });
+    tcj.add_on_state_callback([&](float v) { published.push_back(v); });
+    unit.set_intake_air_temperature_sensor(&intake);
+    unit.add_polled_sensor(0x03, 1.0f, 0, &tcj);
+    // A good TA first.
+    unit.last_sensor_query_id_ = 0x02;
+    unit.sensor_query_outstanding_ = true;
+    assert(unit.receive_data_frame(&static_cast<const DataFrame &>(hm_monitor_reply(0x03, 0x40, 0x0048))));
+    assert(published.size() == 1);
+    near(unit.intake_air_temperature_, (72 - 32) / 1.8f);
+    for (uint8_t id : {uint8_t(0x02), uint8_t(0x03), uint8_t(0x02)}) {
+      unit.last_sensor_query_id_ = id;
+      unit.sensor_query_outstanding_ = true;
+      assert(feed(unit, HEAD_TA_GARBAGE));
+      assert(!unit.sensor_query_outstanding_);
+    }
+    assert(published.size() == 1);
+    near(unit.intake_air_temperature_, (72 - 32) / 1.8f);
+    // The 0x55 report uses the last good TA - 0.5, never the garbage.
+    unit.send_regular_remote_temperature_();
+    assert(unit.write_queue_.size() == 1);
+    const uint8_t sent = unit.write_queue_.front().data[3];
+    assert(sent == report_payload(unit.intake_air_temperature_ - 0.5f) && sent != 0x08);
+    unit.write_queue_ = {};
+    // After 10 minutes the last good TA is too old: the target is used.
+    unit.intake_air_good_ms_ = millis() - TA_LAST_GOOD_MAX_AGE_MS;
+    unit.target_temperature = 21.0f;
+    unit.send_regular_remote_temperature_();
+    assert(unit.write_queue_.front().data[3] == report_payload(21.0f));
+    unit.write_queue_ = {};
+    // Nothing plausible: nothing is sent.
+    unit.target_temperature = NAN;
+    unit.send_regular_remote_temperature_();
+    assert(unit.write_queue_.empty());
+    // An external sensor out of range falls back to TA.
+    sensor::Sensor room;
+    unit.set_ext_temp_source(&room);
+    room.publish_state(-35.0f);
+    unit.intake_air_good_ms_ = millis();
+    unit.send_regular_remote_temperature_();
+    assert(unit.write_queue_.front().data[3] == report_payload(unit.intake_air_temperature_ - 0.5f));
+    unit.write_queue_ = {};
+    room.publish_state(23.0f);
+    unit.send_regular_remote_temperature_();
+    assert(unit.write_queue_.front().data[3] == report_payload(23.0f));
+  }
+
+  // Range and jump filter, celsius monitor values for readability.
+  {
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    unit.set_monitor_temperature_celsius(true);
+    sensor::Sensor intake;
+    std::vector<float> published;
+    intake.add_on_state_callback([&](float v) { published.push_back(v); });
+    unit.set_intake_air_temperature_sensor(&intake);
+    auto ta = [&](int16_t c) {
+      unit.last_sensor_query_id_ = 0x02;
+      unit.sensor_query_outstanding_ = true;
+      assert(unit.receive_data_frame(
+          &static_cast<const DataFrame &>(hm_monitor_reply(0x00, 0x41, static_cast<uint16_t>(c)))));
+    };
+    ta(46);  // Above 45: rejected before any good value.
+    assert(published.empty() && std::isnan(unit.intake_air_temperature_));
+    ta(-1);
+    assert(published.empty());
+    ta(22);
+    assert(published.size() == 1);
+    ta(35);  // +13: held.
+    assert(published.size() == 1);
+    near(unit.intake_air_temperature_, 22.0f);
+    ta(23);  // Not confirmed: the outlier is dropped, 23 accepted.
+    assert(published.size() == 2);
+    near(published.back(), 23.0f);
+    ta(33);  // +10: held,
+    ta(34);  // confirmed within 1 °C: the step is accepted.
+    assert(published.size() == 3);
+    near(published.back(), 34.0f);
+    ta(30);
+    near(published.back(), 30.0f);
+    // A configured range applies.
+    unit.set_intake_air_valid_range(10.0f, 31.0f);
+    ta(32);
+    near(published.back(), 30.0f);
+  }
+
+  // valid_range on another code, and the sentinel on non-TA temperature codes.
+  {
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    sensor::Sensor td, tcj, pd;
+    unit.add_polled_sensor(0x05, 1.0f, 0, &td);  // TD, a temperature code
+    unit.set_last_polled_sensor_valid_range(0.0f, 120.0f);
+    unit.add_polled_sensor(0x03, 1.0f, 0, &tcj);  // no range: open
+    unit.add_polled_sensor(0x10, 1.0f, 0, &pd);   // pressure, not a temperature code
+    auto reply = [&](uint8_t id, uint16_t raw) {
+      unit.last_sensor_query_id_ = id;
+      unit.sensor_query_outstanding_ = true;
+      assert(unit.receive_data_frame(&static_cast<const DataFrame &>(hm_monitor_reply(0x00, 0x41, raw))));
+    };
+    reply(0x05, 0x0100);  // 256 °F = 124.4 °C: above the range
+    assert(!td.has_state());
+    reply(0x05, 0x00D4);  // 212 °F = 100 °C
+    near(td.state, 100.0f);
+    reply(0x05, 0xFFE1);
+    near(td.state, 100.0f);
+    reply(0x03, 0xFFE1);
+    assert(!tcj.has_state());
+    reply(0x03, 0xFFE0);  // -32 °F is a value, the sentinel is exactly FF E1
+    near(tcj.state, (-32 - 32) / 1.8f);
+    reply(0x10, 0xFFE1);  // not a temperature code: published as its value
+    assert(pd.has_state());
+  }
+
+  // TU2C keeps its unfiltered TA.
+  {
+    TestEstia unit;
+    unit.set_frame_format(FrameFormat::TU2C);
+    unit.publish_polled_sensor_state_(0x02, 60.0f);
+    near(unit.intake_air_temperature_, 60.0f);
+  }
+}
+
+// Status with the power bit set or cleared, from a captured HM status (wire
+// byte 11 is the mode/power byte; its bit 0 is power).
+static DataFrame status_with_power(const char *captured, bool on) {
+  auto wire = hex_bytes(captured);
+  wire.resize(wire.size() - 2);
+  wire[11] = on ? (wire[11] | 0x01) : (wire[11] & ~0x01);
+  return hm_wire_frame(hm_wrap(wire));
+}
+
+// The board's power commands in the write queue (classic 11 .. 41 0x).
+static unsigned power_commands(const TestEstia &unit, bool on) {
+  auto q = unit.write_queue_;
+  unsigned n = 0;
+  for (; !q.empty(); q.pop()) {
+    const auto &f = q.front();
+    if (f.opcode1 == OPCODE_PARAMETER && f.data_length >= 3 && f.data[1] == 0x41 && (f.data[2] & 1) == on)
+      ++n;
+  }
+  return n;
+}
+
+// The master's classic 4-byte ACK of the board's power command, with the
+// command tracked as it is once transmitted.
+static void ack_power(TestEstia &unit) {
+  auto q = unit.write_queue_;
+  for (; !q.empty(); q.pop()) {
+    if (q.front().opcode1 == OPCODE_PARAMETER)
+      unit.last_unconfirmed_command_ = q.front();
+  }
+  assert(unit.last_unconfirmed_command_.has_value());
+  const uint8_t m = unit.master_address_, r = unit.remote_address_;
+  const auto ack = hm_wire_frame(
+      {m, r, 0x18, 0x04, 0x80, 0xA1, 0x00, 0x41, uint8_t(m ^ r ^ 0x18 ^ 0x04 ^ 0x80 ^ 0xA1 ^ 0x00 ^ 0x41)});
+  assert(unit.receive_data_frame(&ack));
+  assert(unit.restore_acked_);
+}
+
+static void settle(TestEstia &unit) {
+  assert(unit.setting_guard_ == TestEstia::SettingGuard::SETTLING);
+  unit.setting_mode_tick_(unit.setting_guard_phase_ms_ + unit.setting_mode_settle_ms_);
+  assert(!unit.setting_guard_active_());
+}
+
+static void power_restore_checks() {
+  using namespace setting_frames;
+  const auto awsu52_on = hm_wire_frame(hex_bytes("A0 00 11 08 00 00 40 08 00 00 41 03 AE 3A"));
+  assert(awsu52_on.validate_hm_crc16());
+
+  // Air handler: two back-to-back sessions; the first session's snapshot is
+  // kept and exactly one restore is sent after the last settle.
+  auto air_handler = [&](TestEstia &unit, bool cancel_with_awsu52, bool restore = true) {
+    hm_monitor_setup(unit);
+    unit.set_restore_power_after_setting_mode(restore);
+    assert(feed_frame(unit, status_with_power(AH_STATUS_OFF, true)));
+    assert(unit.unit_power_known_ && unit.unit_power_on_);
+    for (const char *w : {ENTER_10_61, ENTER_12_61, ENTER_12_64, WAITING, CONFIRM, CONFIRM_REPLY, DN_WRITE,
+                          DN_WRITE_REPLY, EXIT_12_62, EXIT_10_62, MASTER_EXIT_ECHO, REINIT_95})
+      assert(feed(unit, w));
+    assert(unit.snapshot_valid_ && unit.snapshot_on_);
+    assert(feed(unit, AH_STATUS_OFF));
+    assert(!unit.unit_power_on_);
+    // Session 2 during settle: the snapshot (on) is kept, not retaken (off).
+    for (const char *w : {ENTER_10_61, DN_WRITE, DN_WRITE_REPLY, EXIT_10_62, MASTER_EXIT_ECHO, REINIT_95})
+      assert(feed(unit, w));
+    assert(unit.snapshot_on_ && unit.snapshot_reason_ == TestEstia::RestoreReason::SNAPSHOT);
+    assert(feed(unit, AH_STATUS_OFF));
+    if (cancel_with_awsu52)
+      assert(unit.receive_data_frame(&awsu52_on));
+    assert(power_commands(unit, true) == 0);
+    settle(unit);
+  };
+  {
+    TestEstia unit;
+    air_handler(unit, false);
+    assert(power_commands(unit, true) == 1 && unit.restore_in_flight_);
+    assert(power_commands(unit, false) == 0);
+    // No monitor query while the restore is in flight.
+    unit.enqueue_sensor_query_(0x02);
+    unit.last_sensor_query_ms_ = millis() - MONITOR_QUERY_SPACING_MS;
+    const size_t queued = unit.write_queue_.size();
+    unit.drain_sensor_query_queue_();
+    assert(unit.write_queue_.size() == queued);
+    ack_power(unit);
+    assert(feed_frame(unit, status_with_power(AH_STATUS_OFF, true)));
+    assert(!unit.restore_in_flight_ && !unit.restore_pending_ && !unit.snapshot_valid_);
+    unit.setting_mode_tick_(unit.restore_sent_ms_ + 60000);
+    assert(power_commands(unit, true) == 1);
+  }
+  {
+    // A replayed AWSU52 power-on before the restore cancels it.
+    TestEstia unit;
+    air_handler(unit, true);
+    assert(power_commands(unit, true) == 0 && !unit.restore_pending_ && !unit.snapshot_valid_);
+  }
+  {
+    TestEstia unit;
+    air_handler(unit, false, false);
+    assert(power_commands(unit, true) == 0);
+  }
+  {
+    // The switch off cancels; on again only affects later sessions.
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    assert(feed_frame(unit, status_with_power(AH_STATUS_OFF, true)));
+    assert(feed(unit, ENTER_10_61));
+    unit.set_restore_power_switch_state(false);
+    assert(!unit.snapshot_on_);
+    unit.set_restore_power_switch_state(true);
+    assert(feed(unit, EXIT_10_62) && feed(unit, AH_STATUS_OFF));
+    settle(unit);
+    assert(power_commands(unit, true) == 0);
+  }
+  {
+    // ACKed but the unit stays off: one retry, then give up.
+    TestEstia unit;
+    air_handler(unit, false);
+    ack_power(unit);
+    unit.write_queue_ = {};  // transmitted
+    unit.setting_mode_tick_(unit.restore_sent_ms_ + 30000);
+    assert(power_commands(unit, true) == 1 && unit.restore_attempts_ == 2);
+    ack_power(unit);
+    unit.write_queue_ = {};
+    unit.setting_mode_tick_(unit.restore_sent_ms_ + 30000);
+    assert(!unit.restore_in_flight_ && !unit.restore_pending_ && power_commands(unit, true) == 0);
+    assert(!unit.setting_guard_active_());
+  }
+  {
+    // No ACK: maybe a new session. The guard comes back and the restore
+    // waits for the next exit; a second failure gives up.
+    TestEstia unit;
+    air_handler(unit, false);
+    unit.setting_mode_tick_(unit.restore_sent_ms_ + 30000);
+    assert(unit.setting_guard_ == TestEstia::SettingGuard::IN_SESSION && unit.restore_pending_);
+    assert(!unit.restore_in_flight_ && power_commands(unit, true) == 1);
+    unit.write_queue_ = {};  // transmitted
+    assert(feed(unit, EXIT_10_62) && feed(unit, AH_STATUS_OFF));
+    settle(unit);
+    assert(power_commands(unit, true) == 1 && unit.restore_in_flight_);
+    unit.setting_mode_tick_(unit.restore_sent_ms_ + 30000);
+    assert(!unit.restore_pending_ && !unit.restore_in_flight_ && !unit.setting_guard_active_());
+  }
+  {
+    // An A3 to the restore: the same as no ACK.
+    TestEstia unit;
+    air_handler(unit, false);
+    assert(feed(unit, AH_A3));
+    assert(unit.setting_guard_ == TestEstia::SettingGuard::IN_SESSION && unit.restore_pending_);
+    // The 30-minute failsafe cancels it.
+    unit.setting_guard_since_ms_ = millis() - 30 * 60 * 1000;
+    unit.setting_mode_tick_(millis());
+    assert(!unit.setting_guard_active_() && !unit.restore_pending_ && power_commands(unit, true) == 1);
+  }
+
+  // Wall-head bus: the session shows only at its exit, so power is inferred.
+  auto head = [&](TestEstia &unit) {
+    unit.set_frame_format(FrameFormat::HM);
+    u_series(unit);
+    unit.set_master_address(0x03);
+    unit.set_remote_address(0x40);
+    unit.set_autonomous(false);
+    unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
+    unit.announce_ack_received_ = true;
+    unit.read_only_ = false;
+    unit.target_temperature = 22.0f;
+    assert(feed_frame(unit, status_with_power(HEAD_STATUS_OFF, true)));
+  };
+  const auto head_reinit = hm_wire_frame(hm_wrap(hex_bytes("A0 00 95 0B 00 08 03 00 F0 96 84 9C E7 00 10")));
+  auto head_session = [&](TestEstia &unit) {
+    // TA/TCJ answer FF E1 while the unit is stopped.
+    unit.last_sensor_query_id_ = 0x02;
+    unit.sensor_query_outstanding_ = true;
+    assert(feed(unit, HEAD_TA_GARBAGE));
+    assert(feed(unit, HEAD_EXIT_ECHO));
+    assert(unit.setting_guard_ == TestEstia::SettingGuard::EXITED);
+    // Polling stops from the exit marker to settle.
+    unit.enqueue_sensor_query_(0x02);
+    unit.last_sensor_query_ms_ = millis() - MONITOR_QUERY_SPACING_MS;
+    unit.drain_sensor_query_queue_();
+    assert(unit.write_queue_.empty());
+    assert(unit.receive_data_frame(&head_reinit));
+    assert(feed(unit, HEAD_STATUS_OFF));
+    settle(unit);
+  };
+  {
+    TestEstia unit;
+    head(unit);
+    assert(feed(unit, HEAD_STATUS_OFF));  // stopped, nothing commanded
+    head_session(unit);
+    assert(power_commands(unit, true) == 1);
+    assert(unit.snapshot_reason_ == TestEstia::RestoreReason::INFERRED);
+  }
+  {
+    // Off by the board's own HA command: not restored.
+    TestEstia unit;
+    head(unit);
+    unit.tcc_state.power = 1;
+    auto call = unit.make_call();
+    call.set_mode(climate::CLIMATE_MODE_OFF);
+    call.perform();
+    assert(power_commands(unit, false) == 1);
+    unit.write_queue_ = {};
+    assert(feed(unit, HEAD_STATUS_OFF));
+    head_session(unit);
+    assert(power_commands(unit, true) == 0);
+  }
+  {
+    // An off followed by another remote's 0x41 power-off: not restored.
+    TestEstia unit;
+    head(unit);
+    assert(feed(unit, HEAD_STATUS_OFF));
+    const auto remote_off = hm_wire_frame(hm_wrap(hex_bytes("A0 00 11 08 00 00 42 08 03 00 41 02")));
+    assert(unit.receive_data_frame(&remote_off));
+    head_session(unit);
+    assert(power_commands(unit, true) == 0);
+  }
+  {
+    // An off longer ago than uncommanded_off_window: not restored.
+    TestEstia unit;
+    head(unit);
+    assert(feed(unit, HEAD_STATUS_OFF));
+    unit.unit_off_ms_ = millis() - 20 * 60 * 1000 - 1000;
+    head_session(unit);
+    assert(power_commands(unit, true) == 0);
+  }
+  {
+    TestEstia unit;
+    head(unit);
+    unit.set_restore_power_after_setting_mode(false);
+    assert(feed(unit, HEAD_STATUS_OFF));
+    head_session(unit);
+    assert(power_commands(unit, true) == 0);
+  }
+
+  // Wall head with the air handler's setting_mode as a hint.
+  struct Hinted {
+    TestEstia unit;
+    binary_sensor::BinarySensor hint, provider;
+  };
+  auto hinted = [&](Hinted &h) {
+    head(h.unit);
+    h.unit.set_setting_mode_hint(&h.hint);
+    h.unit.set_setting_mode_hint_status(&h.provider);
+    h.provider.publish_state(true);
+    h.hint.publish_state(false);
+    h.unit.setting_mode_tick_(millis());
+    assert(h.unit.hint_usable_);
+  };
+  auto local_exit = [&](TestEstia &unit) {
+    assert(feed(unit, HEAD_EXIT_ECHO));
+    assert(unit.receive_data_frame(&head_reinit));
+    assert(feed(unit, HEAD_STATUS_OFF));
+    settle(unit);
+  };
+  {
+    // The guard starts at the hint, the snapshot comes from it, and the
+    // restore follows the local exit.
+    Hinted h;
+    hinted(h);
+    h.hint.publish_state(true);
+    assert(h.unit.setting_guard_ == TestEstia::SettingGuard::IN_SESSION);
+    assert(h.unit.snapshot_on_ && h.unit.snapshot_reason_ == TestEstia::RestoreReason::HINT);
+    h.unit.enqueue_sensor_query_(0x02);
+    h.unit.enqueue_sensor_query_(0x03);
+    h.unit.last_sensor_query_ms_ = millis() - MONITOR_QUERY_SPACING_MS;
+    h.unit.drain_sensor_query_queue_();
+    assert(h.unit.write_queue_.empty());
+    assert(feed(h.unit, HEAD_STATUS_OFF));
+    h.hint.publish_state(false);
+    assert(h.unit.setting_guard_ == TestEstia::SettingGuard::EXITED);
+    local_exit(h.unit);
+    assert(power_commands(h.unit, true) == 1);
+  }
+  {
+    // Hint off and status alone never turn the unit on.
+    Hinted h;
+    hinted(h);
+    h.hint.publish_state(true);
+    assert(feed(h.unit, HEAD_STATUS_OFF));
+    h.hint.publish_state(false);
+    assert(feed(h.unit, HEAD_STATUS_OFF));
+    settle(h.unit);
+    assert(power_commands(h.unit, true) == 0);
+  }
+  {
+    // An IR-style off before the hint is not restored: the hint replaces
+    // inference.
+    Hinted h;
+    hinted(h);
+    assert(feed(h.unit, HEAD_STATUS_OFF));
+    h.unit.unit_off_ms_ = millis() - 20000;
+    h.hint.publish_state(true);
+    assert(!h.unit.snapshot_on_);
+    h.hint.publish_state(false);
+    local_exit(h.unit);
+    assert(power_commands(h.unit, true) == 0);
+  }
+  {
+    // The unit stopped just before the hint arrived: still "on before".
+    Hinted h;
+    hinted(h);
+    assert(feed(h.unit, HEAD_STATUS_OFF));
+    h.hint.publish_state(true);
+    assert(h.unit.snapshot_on_);
+  }
+  {
+    // A repeat of the same value keeps the hint fresh; silence for 60 s
+    // makes it stale.
+    Hinted h;
+    hinted(h);
+    h.unit.hint_update_ms_ = millis() - 59000;
+    h.hint.publish_state(false);
+    h.unit.setting_mode_tick_(millis());
+    assert(h.unit.hint_usable_ && millis() - h.unit.hint_update_ms_ < 1000);
+    h.unit.hint_update_ms_ = millis() - 60000;
+    h.unit.setting_mode_tick_(millis());
+    assert(!h.unit.hint_usable_);
+    // Stale (the provider fell silent, so no "on" arrived): the local exit
+    // marker falls back to inference, as without a hint.
+    assert(feed(h.unit, HEAD_STATUS_OFF));
+    head_session(h.unit);
+    assert(power_commands(h.unit, true) == 1);
+    assert(h.unit.snapshot_reason_ == TestEstia::RestoreReason::INFERRED);
+  }
+  {
+    // A usable hint that never showed a session: no inference.
+    Hinted h;
+    hinted(h);
+    assert(feed(h.unit, HEAD_STATUS_OFF));
+    head_session(h.unit);
+    assert(power_commands(h.unit, true) == 0);
+  }
+  {
+    // Provider offline: unusable.
+    Hinted h;
+    hinted(h);
+    h.provider.publish_state(false);
+    h.unit.setting_mode_tick_(millis());
+    assert(!h.unit.hint_usable_);
+    h.hint.publish_state(true);
+    assert(!h.unit.setting_guard_active_());
+  }
+}
+
+// Default settings (monitor_temperature_unit: legacy, monitor_code_table:
+// none) publish exactly what 54e83ca did for the same replies. Expected values
+// are float bits recorded by running these replies through 54e83ca's code
+// (intake, then sensors: 02, 03, 03 x0.5, 10 x0.1, 19, 12, 07).
+static void legacy_default_checks() {
+  constexpr uint32_t NONE = 0xFFFFFFFF;
+  struct Row {
+    uint8_t id;
+    uint16_t raw;
+    bool classic;
+    uint32_t bits[8];
+  };
+  // clang-format off
+  const Row rows[] = {
+      {0x02, 0x0048, false, {0x41A80000, 0x41A80000, NONE, NONE, NONE, NONE, NONE, NONE}},
+      {0x02, 0x004C, false, {0x41B80000, 0x41B80000, NONE, NONE, NONE, NONE, NONE, NONE}},
+      {0x02, 0x0050, false, {0x41C80000, 0x41C80000, NONE, NONE, NONE, NONE, NONE, NONE}},
+      {0x02, 0x0046, false, {0x41A00000, 0x41A00000, NONE, NONE, NONE, NONE, NONE, NONE}},
+      {0x02, 0x0016, true, {0x41B00000, 0x41B00000, NONE, NONE, NONE, NONE, NONE, NONE}},
+      {0x02, 0x0017, true, {0x41B80000, 0x41B80000, NONE, NONE, NONE, NONE, NONE, NONE}},
+      {0x03, 0x0040, false, {0x41B80000, 0x41B80000, 0x41880000, 0x41080000, NONE, NONE, NONE, NONE}},
+      {0x03, 0x0020, false, {0x41B80000, 0x41B80000, 0x3F800000, 0x3F000000, NONE, NONE, NONE, NONE}},
+      {0x03, 0xFFF6, false, {0x41B80000, 0x41B80000, 0xC1A00000, 0xC1200000, NONE, NONE, NONE, NONE}},
+      {0x03, 0x00C8, false, {0x41B80000, 0x41B80000, 0x42AA0000, 0x422A0000, NONE, NONE, NONE, NONE}},
+      {0x03, 0x0014, true, {0x41B80000, 0x41B80000, 0x41A00000, 0x41200000, NONE, NONE, NONE, NONE}},
+      {0x10, 0x048E, false, {0x41B80000, 0x41B80000, 0x41A00000, 0x41200000, 0x42E93333, NONE, NONE, NONE}},
+      {0x10, 0x0400, true, {0x41B80000, 0x41B80000, 0x41A00000, 0x41200000, 0x42CCCCCD, NONE, NONE, NONE}},
+      {0x19, 0x0022, false, {0x41B80000, 0x41B80000, 0x41A00000, 0x41200000, 0x42CCCCCD, 0x42080000, NONE, NONE}},
+      {0x19, 0xFFF0, false, {0x41B80000, 0x41B80000, 0x41A00000, 0x41200000, 0x42CCCCCD, 0x477FF000, NONE, NONE}},
+      {0x19, 0x0005, true, {0x41B80000, 0x41B80000, 0x41A00000, 0x41200000, 0x42CCCCCD, 0x40A00000, NONE, NONE}},
+      {0x12, 0x00B4, false, {0x41B80000, 0x41B80000, 0x41A00000, 0x41200000, 0x42CCCCCD, 0x40A00000, 0x43340000, NONE}},
+      {0x07, 0x01F9, false, {0x41B80000, 0x41B80000, 0x41A00000, 0x41200000, 0x42CCCCCD, 0x40A00000, 0x43340000, 0x43FC8000}},
+      {0x07, 0x0300, true, {0x41B80000, 0x41B80000, 0x41A00000, 0x41200000, 0x42CCCCCD, 0x40A00000, 0x43340000, 0x44400000}},
+  };
+  // clang-format on
+  TestEstia unit;
+  unit.set_frame_format(FrameFormat::HM);
+  unit.set_master_address(0x00);
+  unit.set_remote_address(0x41);
+  assert(unit.monitor_unit_ == MonitorUnit::LEGACY && !unit.monitor_code_table_vrf_);
+  assert(!unit.restore_power_enabled_);
+  sensor::Sensor intake, ta, tcj, tcj_half, pd, to, td, fan;
+  unit.set_intake_air_temperature_sensor(&intake);
+  unit.add_polled_sensor(0x02, 1.0f, 0, &ta);
+  unit.add_polled_sensor(0x03, 1.0f, 0, &tcj);
+  unit.add_polled_sensor(0x03, 0.5f, 0, &tcj_half);
+  unit.add_polled_sensor(0x10, 0.1f, 0, &pd);
+  unit.add_polled_sensor(0x19, 1.0f, 0, &to);
+  unit.add_polled_sensor(0x12, 1.0f, 0, &td);
+  unit.add_polled_sensor(0x07, 1.0f, 0, &fan);
+  sensor::Sensor *all[] = {&intake, &ta, &tcj, &tcj_half, &pd, &to, &td, &fan};
+  for (const auto &r : rows) {
+    unit.last_sensor_query_id_ = r.id;
+    unit.sensor_query_outstanding_ = true;
+    std::vector<uint8_t> w;
+    if (r.classic) {
+      w = {0x00, 0x41, 0x1A, 0x07, 0x80, 0xEF, 0x80, 0x00, 0x2C, uint8_t(r.raw >> 8), uint8_t(r.raw)};
+      uint8_t x = 0;
+      for (auto b : w)
+        x ^= b;
+      w.push_back(x);
+    } else {
+      w = hm_wrap({0xA0, 0x00, 0x1A, 0x0D, 0x00, 0x08, 0x00, 0x00, 0x41, 0x00, 0xEF, 0x00, 0x80, 0x00, 0x2C,
+                   uint8_t(r.raw >> 8), uint8_t(r.raw)});
+    }
+    const auto f = hm_wire_frame(w);
+    assert(unit.receive_data_frame(&f));
+    for (size_t i = 0; i < 8; ++i) {
+      if (r.bits[i] == NONE) {
+        assert(!all[i]->has_state());
+      } else {
+        uint32_t bits;
+        std::memcpy(&bits, &all[i]->state, 4);
+        if (bits != r.bits[i]) {
+          std::cerr << "legacy 0x" << std::hex << int(r.id) << " raw 0x" << r.raw << " sensor " << i << ": 0x" << bits
+                    << " != 0x" << r.bits[i] << std::endl;
+          std::abort();
+        }
+      }
+    }
+  }
+  // The protective checks still apply: FF E1 (-30.5 °C in the legacy decode)
+  // on TCJ is not published, nor a TA outside 0-45 °C.
+  const float tcj_before = tcj.state, intake_before = intake.state;
+  unit.last_sensor_query_id_ = 0x03;
+  unit.sensor_query_outstanding_ = true;
+  assert(unit.receive_data_frame(&static_cast<const DataFrame &>(hm_monitor_reply(0x00, 0x41, 0xFFE1))));
+  assert(tcj.state == tcj_before);
+  unit.last_sensor_query_id_ = 0x02;
+  unit.sensor_query_outstanding_ = true;
+  assert(unit.receive_data_frame(&static_cast<const DataFrame &>(hm_monitor_reply(0x00, 0x41, 0x0000))));  // -15 °C
+  assert(intake.state == intake_before);
+  // Without a code table a named scale still applies.
+  sensor::Sensor named;
+  unit.add_polled_sensor(0x10, 1.0f, 0, &named, uint8_t(MonitorScale::DIV10));
+  unit.last_sensor_query_id_ = 0x10;
+  unit.sensor_query_outstanding_ = true;
+  assert(unit.receive_data_frame(&static_cast<const DataFrame &>(hm_monitor_reply(0x00, 0x41, 0x048E))));
+  near(named.state, 116.6f);
+  near(pd.state, 116.6f);  // raw x 0.1, as before
+  near(td.state, 180.0f);  // TD raw without the table
 }
 
 int main() {
@@ -3455,6 +4298,10 @@ int main() {
   four_byte_command_ack_checks();
   target_range_checks();
   hm_monitor_checks();
+  setting_mode_checks();
+  plausibility_checks();
+  power_restore_checks();
+  legacy_default_checks();
   TestEstia unit;
   unit.set_frame_format(FrameFormat::A0);
   ToshibaAbEstiaZoneClimate z1(&unit), z2(&unit, 2);

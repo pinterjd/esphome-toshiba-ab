@@ -12,7 +12,7 @@ work = root / "work"
 work.mkdir(exist_ok=True)
 
 
-def generate(temp, index, climate):
+def generate(temp, index, climate, extra=None):
     build = temp / f"build-{index}"
     config = {
         "esphome": {"name": "monitor-config-test", "build_path": str(build)},
@@ -20,6 +20,7 @@ def generate(temp, index, climate):
         "external_components": [{"source": {"type": "local", "path": str(root / "components")}}],
         "uart": {"port": "/dev/null", "baud_rate": 2400, "parity": "EVEN"},
         "climate": [{"platform": "toshiba_ab", "name": "AC", **climate}],
+        **(extra or {}),
     }
     path = temp / f"case-{index}.yaml"
     path.write_text(yaml.safe_dump(config))
@@ -29,11 +30,19 @@ def generate(temp, index, climate):
 
 with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
     temp = Path(temp)
-    # monitor_temperature_unit defaults to fahrenheit (no setter call).
+    # Upstream-compatible defaults: legacy unit, no code table, no restore
+    # (no setter calls). Each non-default value is passed through.
     source = generate(temp, 0, {"frame_format": "hm"})
-    assert "set_monitor_temperature_celsius" not in source
+    for setter in ("set_monitor_temperature_unit", "set_monitor_code_table_vrf",
+                   "set_restore_power_after_setting_mode"):
+        assert setter not in source, setter
     source = generate(temp, 1, {"frame_format": "hm", "monitor_temperature_unit": "celsius"})
-    assert "set_monitor_temperature_celsius(true)" in source
+    assert "set_monitor_temperature_unit(2)" in source
+    source = generate(temp, 9, {"frame_format": "hm", "monitor_temperature_unit": "fahrenheit",
+                                "monitor_code_table": "vrf_u_series", "restore_power_after_setting_mode": True})
+    assert "set_monitor_temperature_unit(1)" in source
+    assert "set_monitor_code_table_vrf(true)" in source
+    assert "set_restore_power_after_setting_mode(true)" in source
     # scale: a name gives its MonitorScale and the factor other formats use; a
     # number stays a plain factor; omitted is AUTO with factor 1.0.
     def item(address, **extra):
@@ -48,4 +57,39 @@ with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
         (0x19, 1.0, 0), (0x10, 0.1, 3), (0x08, 10.0, 4), (0xB6, 100.0, 5),
         (0x03, 1.0, 2), (0x0E, 1.0, 1), (0x6A, 0.1, 0),
     ], calls
+    # setting_mode binary sensor and a non-default settle time.
+    source = generate(temp, 3, {"frame_format": "hm", "setting_mode": {"name": "Setting Mode"},
+                                "setting_mode_settle_time": "90s"})
+    assert "set_setting_mode_binary_sensor(" in source
+    assert "set_setting_mode_settle_time(90000)" in source
+    source = generate(temp, 4, {"frame_format": "hm"})
+    assert "set_setting_mode" not in source
+    # intake_air_valid_range: default 0-45 emits nothing; a custom range is
+    # passed through. valid_range on a sensors: entry, open ends as NAN.
+    source = generate(temp, 5, {"frame_format": "hm", "intake_air_valid_range": {"min": 5, "max": 40},
+                                "sensors": [item(0x05, valid_range={"min": 0, "max": 120}),
+                                            item(0x03, valid_range={"max": 90}), item(0x12)]})
+    assert "set_intake_air_valid_range(5.0f, 40.0f)" in source, source
+    assert "set_last_polled_sensor_valid_range(0.0f, 120.0f)" in source
+    assert "set_last_polled_sensor_valid_range(NAN, 90.0f)" in source
+    assert source.count("set_last_polled_sensor_valid_range") == 2
+    assert "set_intake_air_valid_range" not in generate(temp, 6, {"frame_format": "hm"})
+    # Power restore: defaults emit nothing; options and the hint are passed
+    # through, and the hint turns on the binary sensor filter support.
+    source = generate(temp, 7, {"frame_format": "hm"})
+    for setter in ("set_restore_power_after_setting_mode", "set_uncommanded_off_window", "set_restore_power_switch",
+                   "set_setting_mode_hint"):
+        assert setter not in source, setter
+    source = generate(temp, 8, {"frame_format": "hm", "restore_power_after_setting_mode": True,
+                                "uncommanded_off_window": "5min", "restore_power_switch": "Restore Power",
+                                "setting_mode_hint": "hint", "setting_mode_hint_status": "provider"},
+                      {"binary_sensor": [{"platform": "template", "id": "hint"},
+                                         {"platform": "template", "id": "provider"}]})
+    assert "set_restore_power_after_setting_mode(true)" in source
+    assert "set_uncommanded_off_window(300000)" in source
+    assert "set_restore_power_switch(" in source
+    assert "RESTORE_DEFAULT_ON" in source
+    assert "set_setting_mode_hint(hint)" in source and "set_setting_mode_hint_status(provider)" in source
+    defines = (temp / "build-8/src/esphome/core/defines.h").read_text()
+    assert "#define USE_BINARY_SENSOR_FILTER" in defines
 print("Monitor configuration checks passed")
