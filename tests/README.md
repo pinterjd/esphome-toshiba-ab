@@ -24,6 +24,13 @@ frames (issue #323) and checks the two-byte CRC-16/MCRF4XX trailer on
 following a remote frame with and without idle gaps, a flipped bit, a truncated
 frame, the canonical layout, and unwrapped frames keeping the one-byte trailer.
 
+`tests/test_raw_log.cpp` builds the same way but with `-DESPHOME_LOG_LEVEL=6`
+(VERBOSE), because the raw-log hooks are compiled only into VERBOSE builds. It covers the `tcc_link.raw`
+line formatter (frames, discards, TX, echo, empty and truncated input, small
+buffers) and checks the lines the real reader reports for HM, Normal, A0, TU2C
+and first-generation Estia frames and discards, using the wire bytes before
+canonicalisation.
+
 The host integration suite also verifies the pre-keep-alive transmit hold-off
 for Normal, HM, TU2C, first-generation ESTIA and A0. Checks cover the 4.5-second
 boundary, late/missing keep-alives, clock rollover and timestamp zero, source and
