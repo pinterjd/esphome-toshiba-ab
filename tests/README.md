@@ -62,6 +62,9 @@ captured `80 A1 00 4C` reply, and the HM-wrapped `A1 00 00 4C` form addressed to
 0x41: each completes the command after one attempt with no retries. The
 AWSU52's ACKs to 0x40, a different echoed opcode2 or a misplaced marker do not,
 and the two-byte ACK still matches.
+Target-range checks replay a classic 0x58 with target byte 0x5A and verify the
+climate entity publishes 10.0 °C. Normal/HM accept 5–35 °C targets; TU2C keeps
+16–29 °C.
 
 ## Estia R32 telemetry
 
