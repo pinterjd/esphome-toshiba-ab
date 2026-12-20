@@ -385,19 +385,23 @@ struct DataFrame {
 // TCC-Link framing (src dst opcode len <mode> 81 ...).
 inline uint8_t status_marker_offset(const DataFrame *frame) { return frame->is_hm_wrapped() ? 4 : 5; }
 
-// Value of an HM-wrapped 0x1A sensor reply. HM reports the indoor
-// temperatures in half degrees offset by 15 °C, where classic TCC-Link
-// replies carry signed whole degrees:
-//   - TA (0x02, intake air): 0x48-0x4A (21-22 °C) while the same head's own
-//     0x58 room temperature read 21.5-23 °C; an air handler read 0x3F-0x46
-//     (16.5-20 °C) return air.
-//   - TCJ (0x03, coil liquid): 0x4A-0x4C (22-23 °C) with the head idle at
-//     its setpoint, 0x61-0x7A (33.5-46 °C) after the heat setpoint was
-//     raised to 27 °C, and about -6 °C during a defrost.
-// Other IDs have no HM evidence yet and are returned unscaled.
-inline float hm_sensor_value(uint8_t id, uint16_t raw) {
+// HM 0x1A sensor replies carry the service-monitor value: a 16-bit integer in
+// the units of the unit's service manual. On UL u-series VRF models every
+// temperature is whole °F: outdoor air (0x19) returned 0x22 = 34 while the
+// RBC-AWSU52's Monitor screen showed "outdoor 34 °F", and TA (0x02) 0x48 is
+// 72 °F (22.2 °C). Non-UL manuals give whole °C instead (`celsius`, untested).
+// The value is treated as signed; no negative reading has been observed yet.
+// Status-frame temperatures (0x58, 0x55: raw / 2 - 35 °C) are unaffected.
+inline float hm_monitor_temperature(uint16_t raw, bool celsius) {
+  const float value = static_cast<float>(static_cast<int16_t>(raw));
+  return celsius ? value : (value - 32.0f) / 1.8f;
+}
+
+// Value of an HM 0x1A sensor reply for `id`: TA (0x02) and TCJ (0x03) are
+// temperatures; other IDs are returned unscaled.
+inline float hm_sensor_value(uint8_t id, uint16_t raw, bool celsius) {
   if (id == 0x02 || id == 0x03)
-    return static_cast<float>(static_cast<int16_t>(raw)) / 2.0f - 15.0f;
+    return hm_monitor_temperature(raw, celsius);
   return static_cast<float>(raw);
 }
 
@@ -1173,6 +1177,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void send_regular_remote_temperature_();
   void set_always_report_temperature(bool enabled) { always_report_temperature_ = enabled; }
   void set_intake_air_temperature_sensor(sensor::Sensor *sensor) { intake_air_temperature_sensor_ = sensor; }
+  // HM monitor temperatures: whole °F (UL models, default) or whole °C.
+  void set_monitor_temperature_celsius(bool celsius) { monitor_temperature_celsius_ = celsius; }
   bool is_tu2c_registration_ack_(const DataFrame *frame) const;
   bool is_tu2c_registration_query_(const DataFrame &frame) const;
   bool is_announce_ack_frame_(const DataFrame *frame) const;
@@ -1440,6 +1446,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   std::bitset<256> sensor_not_available_logged_;
   bool always_report_temperature_{false};
   float intake_air_temperature_{NAN};
+  bool monitor_temperature_celsius_{false};
   sensor::Sensor *intake_air_temperature_sensor_{nullptr};
   uint8_t tu2c_monitor_query_id_{0xFF};
   uint8_t tu2c_monitor_requester_{0xFF};

@@ -1243,9 +1243,12 @@ void ToshibaAbClimate::drain_sensor_query_queue_() {
 
 
 void ToshibaAbClimate::publish_polled_sensor_value_(uint8_t id, uint16_t raw, bool signed_value) {
-  const float value = signed_value || id == 0x02
-                          ? static_cast<float>(static_cast<int16_t>(raw))
-                          : static_cast<float>(raw);
+  // On an HM bus a classic-framed reply carries the same monitor value as an
+  // HM-wrapped one; other formats keep their own decoding.
+  const float value = this->data_reader.frame_format() == FrameFormat::HM
+                          ? hm_sensor_value(id, raw, this->monitor_temperature_celsius_)
+                      : signed_value || id == 0x02 ? static_cast<float>(static_cast<int16_t>(raw))
+                                                   : static_cast<float>(raw);
   this->publish_polled_sensor_state_(id, value);
   ESP_LOGD(TAG, "Sensor id=0x%02X raw=0x%04X -> %.3f", id, raw, value);
 }
@@ -1294,7 +1297,7 @@ __attribute__((noinline)) bool ToshibaAbClimate::process_hm_sensor_value_(const 
     this->note_sensor_not_available_(prev_id);
   } else if (frame->data[5] == 0x2C && prev_id != 0xFF) {
     const uint16_t raw = (static_cast<uint16_t>(frame->data[6]) << 8) | frame->data[7];
-    const float value = hm_sensor_value(prev_id, raw);
+    const float value = hm_sensor_value(prev_id, raw, this->monitor_temperature_celsius_);
     this->publish_polled_sensor_state_(prev_id, value);
     ESP_LOGD(TAG, "Sensor id=0x%02X raw=0x%04X -> %.3f (HM)", prev_id, raw, value);
   } else {

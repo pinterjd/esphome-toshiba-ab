@@ -2489,10 +2489,10 @@ static void hm_sensor_reply_checks() {
   };
   const Reply replies[] = {
       // Captured wire frames, CRC-16 trailer included.
-      {0x03, 0x40, 0x02, "A0 00 1A 0D 00 08 03 00 40 00 EF 00 80 00 2C 00 4A 88 18", 22.0f},
-      {0x03, 0x40, 0x03, "A0 00 1A 0D 00 08 03 00 40 00 EF 00 80 00 2C 00 71 07 48", 41.5f},
+      {0x03, 0x40, 0x02, "A0 00 1A 0D 00 08 03 00 40 00 EF 00 80 00 2C 00 4A 88 18", (74 - 32) / 1.8f},
+      {0x03, 0x40, 0x03, "A0 00 1A 0D 00 08 03 00 40 00 EF 00 80 00 2C 00 71 07 48", (113 - 32) / 1.8f},
       {0x03, 0x40, 0x61, "A0 00 1A 0D 00 08 03 00 40 00 EF 00 80 00 A2 00 2C 92 DF", NAN},
-      {0x00, 0x41, 0x02, "A0 00 1A 0D 00 08 00 00 41 00 EF 00 80 00 2C 00 3F 1F 7C", 16.5f},
+      {0x00, 0x41, 0x02, "A0 00 1A 0D 00 08 00 00 41 00 EF 00 80 00 2C 00 3F 1F 7C", (63 - 32) / 1.8f},
   };
   for (const auto &r : replies) {
     TestEstia unit;
@@ -2530,8 +2530,7 @@ static void hm_sensor_reply_checks() {
     }
   }
 
-  // Below zero (TCJ during a defrost): 0x12 -> -6 °C; and the board's YAML
-  // scale still applies on top.
+  // TCJ during a defrost: 0x12 = 18 °F -> -7.8 °C.
   {
     TestEstia unit;
     unit.set_frame_format(FrameFormat::HM);
@@ -2544,9 +2543,45 @@ static void hm_sensor_reply_checks() {
     const auto f = hm_wire_frame(hm_wrap(
         {0xA0, 0x00, 0x1A, 0x0D, 0x00, 0x08, 0x03, 0x00, 0x40, 0x00, 0xEF, 0x00, 0x80, 0x00, 0x2C, 0x00, 0x12}));
     assert(unit.receive_data_frame(&f));
-    near(coil.state, -6.0f);
-    near(hm_sensor_value(0x03, 0x0000), -15.0f);
-    near(hm_sensor_value(0x02, 0x0001), -14.5f);
+    near(coil.state, (18 - 32) / 1.8f);
+    // Whole °F, signed (a negative reading is unverified): -10 °F -> -23.3 °C.
+    near(hm_sensor_value(0x02, 0xFFF6, false), -23.333f);
+    near(hm_sensor_value(0x03, 0x0020, false), 0.0f);
+    near(hm_sensor_value(0x02, 0x0048, false), 22.222f);
+    // monitor_temperature_unit: celsius reads whole °C.
+    near(hm_sensor_value(0x02, 0x0016, true), 22.0f);
+    near(hm_sensor_value(0x02, 0xFFF6, true), -10.0f);
+    // Other IDs stay unscaled.
+    near(hm_sensor_value(0x07, 0x01F9, false), 505.0f);
+  }
+
+  // monitor_temperature_unit: celsius through the receive path, and a
+  // classic-framed TA reply on an HM bus decoded as the same monitor value;
+  // classic TCC-Link keeps signed whole degrees.
+  for (auto format : {FrameFormat::HM, FrameFormat::NORMAL}) {
+    for (bool celsius : {false, true}) {
+      TestEstia unit;
+      unit.set_frame_format(format);
+      unit.set_master_address(0x00);
+      unit.set_remote_address(0x41);
+      unit.set_monitor_temperature_celsius(celsius);
+      sensor::Sensor intake;
+      unit.set_intake_air_temperature_sensor(&intake);
+      unit.last_sensor_query_id_ = 0x02;
+      unit.sensor_query_outstanding_ = true;
+      const auto classic = hm_wire_frame(hex_bytes("00 41 1A 07 80 EF 80 00 2C 00 16 89"));
+      assert(!classic.is_hm_wrapped() && unit.receive_data_frame(&classic));
+      const bool fahrenheit = format == FrameFormat::HM && !celsius;
+      near(intake.state, fahrenheit ? (22 - 32) / 1.8f : 22.0f);
+      if (format == FrameFormat::HM) {
+        unit.last_sensor_query_id_ = 0x02;
+        unit.sensor_query_outstanding_ = true;
+        const auto wrapped = hm_wire_frame(hm_wrap(
+            {0xA0, 0x00, 0x1A, 0x0D, 0x00, 0x08, 0x00, 0x00, 0x41, 0x00, 0xEF, 0x00, 0x80, 0x00, 0x2C, 0x00, 0x16}));
+        assert(unit.receive_data_frame(&wrapped));
+        near(intake.state, celsius ? 22.0f : (22 - 32) / 1.8f);
+      }
+    }
   }
 
   // A reply addressed to another remote (e.g. the wired AWSU52 at 0x40 on the

@@ -37,6 +37,11 @@ HM sensor-reply checks send the board's real 0x17 query and replay captured
 wrapped 0x1A replies (TA, TCJ, an air handler's TA and a "not available" TO),
 a below-zero TCJ, a reply addressed to another remote, the air handler's 7-byte
 "not available" form and the classic 16-bit fan-speed reply.
+HM monitor temperatures are whole °F (UL models) converted to °C, including a
+negative value; `monitor_temperature_unit: celsius` reads whole °C, a
+classic-framed reply on an HM bus decodes the same way, and classic TCC-Link
+keeps its signed whole degrees. `tests/test_monitor_config.py` checks the
+generated code for the monitor options.
 Initial binary-sensor checks verify that Filter Alert and Remote Error publish
 their first decoded value, including false, and that a 0x1C status (which does
 not carry the filter flag) publishes nothing.

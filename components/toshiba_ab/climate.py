@@ -66,6 +66,7 @@ CONF_FRAME = "frame"
 CONF_AUTONOMOUS = "autonomous"
 CONF_ALWAYS_REPORT_TEMPERATURE = "always_report_temperature"
 CONF_INTAKE_AIR_TEMPERATURE = "intake_air_temperature"
+CONF_MONITOR_TEMPERATURE_UNIT = "monitor_temperature_unit"
 CONF_READ_ONLY = "read_only"
 CONF_PING = "ping"
 
@@ -593,6 +594,10 @@ CONFIG_SCHEMA = cv.All(
             device_class=DEVICE_CLASS_TEMPERATURE,
             state_class=STATE_CLASS_MEASUREMENT,
         ),
+        # HM 0x1A monitor temperatures: whole °F on UL models, whole °C on others.
+        cv.Optional(CONF_MONITOR_TEMPERATURE_UNIT, default="fahrenheit"): cv.one_of(
+            "fahrenheit", "celsius", lower=True
+        ),
         cv.Optional(CONF_READ_ONLY, default=False): cv.boolean,
         cv.Optional(CONF_PING, default=True): cv.boolean,
         cv.Optional(CONF_SENSORS, default=[]): cv.ensure_list(SENSOR_ITEM_SCHEMA),
@@ -906,6 +911,8 @@ async def to_code(config):
     if config.get(CONF_FRAME_FORMAT, "auto") in ("auto", "normal", "hm", "tu2c"):
         intake = await sensor.new_sensor(config[CONF_INTAKE_AIR_TEMPERATURE])
         cg.add(var.set_intake_air_temperature_sensor(intake))
+    if config.get(CONF_MONITOR_TEMPERATURE_UNIT) == "celsius":
+        cg.add(var.set_monitor_temperature_celsius(True))
     if CONF_READ_ONLY in config:
         cg.add(var.set_read_only(config[CONF_READ_ONLY]))
     if CONF_PING in config:

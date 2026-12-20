@@ -120,6 +120,10 @@ climate:
     intake_air_temperature:
       name: "AC Intake Air Temperature"
 
+    ## HM only: units of 0x1A monitor temperatures. UL u-series VRF models report whole °F (default);
+    ## use celsius for models whose service manual lists whole °C (untested).
+    monitor_temperature_unit: fahrenheit
+
     # --- Optional queries for additional internal AC sensors ---
     # Shared polling supports TCC-Link/HM and TU2C; scale and interval apply to each entry.
     # TU2C uses monitor-function queries; TA at 0x02 is already polled automatically.

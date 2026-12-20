@@ -168,9 +168,14 @@ A0:00:1A:0D:00:08:03:00:40:00:EF:00:80:00:A2:00:2C:92:DF   TO (0x61): not availa
 
 Status `2C` carries a 16-bit value (high byte first); `A2` means the unit has no reading for that ID.
 The reply is matched to the outstanding query, and only replies addressed to this board are used.
-TA (`0x02`, intake air) and TCJ (`0x03`, coil liquid) are reported in half degrees offset by 15 °C
-(value / 2 − 15), unlike classic TCC-Link's whole degrees; other IDs are published unscaled until
-there is evidence for them. An `A2` reply publishes nothing and is logged once per sensor at DEBUG.
+The value is the service-monitor value, in the units of the unit's service manual. On UL u-series
+VRF models every temperature is whole °F: TA (`0x02`, intake air) `0x48` is 72 °F (22.2 °C), and
+outdoor air read `0x22` while the RBC-AWSU52's Monitor screen showed "outdoor 34 °F". The component
+converts TA and TCJ (`0x03`, coil liquid) to °C as (value − 32) / 1.8. Set
+`monitor_temperature_unit: celsius` for units whose manual lists whole °C (untested). Values are
+treated as signed; no negative reading has been observed yet. Other IDs are published unscaled.
+This applies to every 0x1A reply on an HM bus, HM-wrapped or classic-framed. Status-frame
+temperatures (`0x58` room temperature, `0x55` remote reports: value / 2 − 35 °C) are unaffected. An `A2` reply publishes nothing and is logged once per sensor at DEBUG.
 Outdoor sensors such as TO (`0x61`) are not supplied by the indoor unit and need a different request.
 
 To send messages, the firmware just uses the normal TCC-Link format and the frames are accepted by the master.
