@@ -1008,7 +1008,9 @@ void ToshibaAbClimate::send_regular_remote_temperature_() {
   if (!tu2c && format != FrameFormat::NORMAL && format != FrameFormat::HM) return;
   if (!this->always_report_temperature_ &&
       this->remote_address_ != (tu2c ? TOSHIBA_TU2C_REMOTE_DEFAULT : TOSHIBA_REMOTE_DEFAULT)) return;
-  if (!tu2c && this->setting_guard_active_()) {
+  // Held while the session runs. From the exit marker on it resumes: the
+  // master answers it with the status that starts the settle timer.
+  if (!tu2c && this->setting_guard_ == SettingGuard::IN_SESSION) {
     ESP_LOGV(TAG, "Regular temperature report held: setting mode active");
     return;
   }

@@ -14,6 +14,7 @@ static constexpr uint32_t SETTING_SESSION_TIMEOUT_MS = 30UL * 60UL * 1000UL;    
 static constexpr uint32_t SETTING_A3_SESSION_TIMEOUT_MS = 5UL * 60UL * 1000UL;   // entered on A3 alone
 static constexpr uint32_t SETTING_EXIT_STATUS_TIMEOUT_MS = 3UL * 60UL * 1000UL;  // exit marker, no status
 static constexpr uint32_t SETTING_A3_ENTRY_COOLDOWN_MS = 10UL * 60UL * 1000UL;   // after a session cleared
+static constexpr uint32_t SETTING_EXIT_REPORT_RETRY_MS = 20000;                  // no status after the exit report
 static constexpr uint32_t MONITOR_BUSY_BACKOFF_MS = 60000;                       // after an A3 reply
 static constexpr uint32_t RESTORE_CONFIRM_MS = 30000;                            // ACK and status power 1
 static constexpr uint32_t HINT_STALE_MS = 60000;                                 // no hint update
@@ -153,10 +154,17 @@ void ToshibaAbClimate::setting_guard_exit_marker_(const char *source) {
   } else {
     ESP_LOGV(TAG, "Setting mode exit marker repeated (%s)", source);
   }
-  if (this->setting_guard_ != SettingGuard::EXITED)
+  const bool first_exit = this->setting_guard_ != SettingGuard::EXITED;
+  if (first_exit)
     this->setting_guard_phase_ms_ = now;
   this->setting_guard_ = SettingGuard::EXITED;
   this->setting_guard_a3_only_ = false;
+  if (first_exit) {
+    // A header remote's status is the master's reply to its own 0x55 report,
+    // which the session held: send one now (no-op on boards that send none).
+    this->exit_report_retry_ = true;
+    this->send_regular_remote_temperature_();
+  }
 }
 
 void ToshibaAbClimate::setting_guard_status_seen_() {
@@ -164,6 +172,7 @@ void ToshibaAbClimate::setting_guard_status_seen_() {
     return;
   this->setting_guard_ = SettingGuard::SETTLING;
   this->setting_guard_phase_ms_ = millis();
+  this->exit_report_retry_ = false;
   ESP_LOGI(TAG, "Setting mode: status after exit; settling for %us", this->setting_mode_settle_ms_ / 1000);
 }
 
@@ -179,6 +188,12 @@ void ToshibaAbClimate::setting_guard_tick_(uint32_t now) {
       break;
     }
     case SettingGuard::EXITED:
+      if (this->exit_report_retry_ && phase >= SETTING_EXIT_REPORT_RETRY_MS) {
+        this->exit_report_retry_ = false;
+        ESP_LOGD(TAG, "Setting mode: no status %us after the exit marker; sending another temperature report",
+                 static_cast<unsigned>(SETTING_EXIT_REPORT_RETRY_MS / 1000));
+        this->send_regular_remote_temperature_();
+      }
       if (phase >= SETTING_EXIT_STATUS_TIMEOUT_MS) {
         ESP_LOGW(TAG, "Setting mode: no status %u min after the exit marker; resuming",
                  static_cast<unsigned>(SETTING_EXIT_STATUS_TIMEOUT_MS / 60000));
@@ -199,6 +214,7 @@ void ToshibaAbClimate::setting_guard_clear_(uint32_t now, bool settled) {
     ESP_LOGI(TAG, "Setting mode cleared after %us",
              static_cast<unsigned>((now - this->setting_guard_since_ms_) / 1000));
   this->setting_guard_ = SettingGuard::IDLE;
+  this->exit_report_retry_ = false;
   this->setting_guard_a3_only_ = false;
   this->setting_guard_cleared_ms_ = now;
   this->setting_guard_ever_cleared_ = true;

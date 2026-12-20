@@ -3404,8 +3404,12 @@ static void setting_mode_checks() {
     unit.write_queue_ = {};
     assert(feed(unit, HEAD_EXIT_ECHO));
     assert(unit.setting_guard_ == TestEstia::SettingGuard::EXITED);
+    // The exit marker resumes the report and sends one at once.
+    assert(unit.write_queue_.size() == 1 && unit.write_queue_.front().opcode1 == OPCODE_TEMPERATURE);
+    unit.write_queue_ = {};
     unit.send_regular_remote_temperature_();
-    assert(unit.write_queue_.empty());
+    assert(unit.write_queue_.size() == 1);
+    unit.write_queue_ = {};
     assert(feed(unit, HEAD_STATUS_OFF));
     assert(unit.setting_guard_ == TestEstia::SettingGuard::SETTLING);
     unit.setting_guard_tick_(unit.setting_guard_phase_ms_ + 60000);
@@ -3757,7 +3761,10 @@ static void power_restore_checks() {
     unit.enqueue_sensor_query_(0x02);
     unit.last_sensor_query_ms_ = millis() - MONITOR_QUERY_SPACING_MS;
     unit.drain_sensor_query_queue_();
-    assert(unit.write_queue_.empty());
+    while (!unit.write_queue_.empty()) {  // the exit marker's temperature report, no monitor query
+      assert(unit.write_queue_.front().opcode1 == OPCODE_TEMPERATURE);
+      unit.write_queue_.pop();
+    }
     assert(unit.receive_data_frame(&head_reinit));
     assert(feed(unit, HEAD_STATUS_OFF));
     settle(unit);
@@ -3832,6 +3839,83 @@ static void power_restore_checks() {
     assert(feed(unit, HEAD_STATUS_OFF));
     settle(unit);
   };
+  // Post-session status on a header remote's bus: the hint starts and ends the
+  // session, the master answers the board's own 0x55 report with a 0x58.
+  {
+    auto head_ext_status = [&]() {
+      auto wire = hex_bytes(HEAD_STATUS_OFF);
+      wire.resize(wire.size() - 2);
+      wire[2] = 0x58;  // extended status
+      wire[8] = 0x40;  // to the board
+      const auto f = hm_wire_frame(hm_wrap(wire));
+      assert(f.is_hm_wrapped() && f.validate_hm_crc16() && f.opcode1 == OPCODE_EXTENDED_STATUS);
+      return f;
+    };
+    Hinted h;
+    hinted(h);
+    h.unit.target_temperature = 22.0f;
+    h.unit.enqueue_sensor_query_(0x02);
+    h.hint.publish_state(true);
+    assert(h.unit.setting_guard_ == TestEstia::SettingGuard::IN_SESSION);
+    h.unit.send_regular_remote_temperature_();
+    assert(h.unit.write_queue_.empty());  // held in the session
+    h.hint.publish_state(false);
+    assert(h.unit.setting_guard_ == TestEstia::SettingGuard::EXITED);
+    assert(h.unit.write_queue_.size() == 1 && h.unit.write_queue_.front().opcode1 == OPCODE_TEMPERATURE);
+    h.unit.write_queue_ = {};
+    // The master's reply starts the settle timer at once.
+    const uint32_t reply_at = millis();
+    assert(feed_frame(h.unit, head_ext_status()));
+    assert(h.unit.setting_guard_ == TestEstia::SettingGuard::SETTLING);
+    assert(h.unit.setting_guard_phase_ms_ - reply_at < 1000);
+    assert(!h.unit.exit_report_retry_);
+    // Not cleared before the settle time, cleared after, polling resumes.
+    h.unit.last_sensor_query_ms_ = millis() - MONITOR_QUERY_SPACING_MS;
+    h.unit.drain_sensor_query_queue_();
+    assert(h.unit.write_queue_.empty());
+    h.unit.setting_guard_tick_(h.unit.setting_guard_phase_ms_ + 59999);
+    assert(h.unit.setting_guard_active_());
+    h.unit.setting_guard_tick_(h.unit.setting_guard_phase_ms_ + 60000);
+    assert(!h.unit.setting_guard_active_());
+    h.unit.drain_sensor_query_queue_();
+    assert(h.unit.write_queue_.size() == 1 && h.unit.write_queue_.front().opcode1 == OPCODE_SENSOR_QUERY);
+  }
+  {
+    // No status after the first report: one more at 20 s, then the failsafe still applies.
+    Hinted h;
+    hinted(h);
+    h.unit.target_temperature = 22.0f;
+    h.hint.publish_state(true);
+    h.hint.publish_state(false);
+    assert(h.unit.write_queue_.size() == 1);
+    h.unit.write_queue_ = {};
+    h.unit.setting_guard_tick_(h.unit.setting_guard_phase_ms_ + 19999);
+    assert(h.unit.write_queue_.empty());
+    h.unit.setting_guard_tick_(h.unit.setting_guard_phase_ms_ + 20000);
+    assert(h.unit.write_queue_.size() == 1 && h.unit.write_queue_.front().opcode1 == OPCODE_TEMPERATURE);
+    h.unit.write_queue_ = {};
+    h.unit.setting_guard_tick_(h.unit.setting_guard_phase_ms_ + 40000);
+    assert(h.unit.write_queue_.empty());  // only one retry
+    h.unit.setting_guard_tick_(h.unit.setting_guard_phase_ms_ + 180000);
+    assert(!h.unit.setting_guard_active_());  // failsafe
+  }
+  {
+    // A board that sends no regular report (the air handler's 0x41) sends nothing at the exit marker.
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    assert(feed(unit, ENTER_10_61));
+    assert(feed(unit, EXIT_10_62));
+    assert(unit.write_queue_.empty());
+    // always_report_temperature makes it a reporting board.
+    TestEstia always;
+    hm_monitor_setup(always);
+    always.set_always_report_temperature(true);
+    always.target_temperature = 22.0f;
+    assert(feed(always, ENTER_10_61));
+    assert(feed(always, EXIT_10_62));
+    assert(always.write_queue_.size() == 1 && always.write_queue_.front().opcode1 == OPCODE_TEMPERATURE);
+  }
+
   {
     // The guard starts at the hint, the snapshot comes from it, and the
     // restore follows the local exit.

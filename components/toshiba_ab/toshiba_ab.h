@@ -1490,6 +1490,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   uint32_t setting_guard_since_ms_{0};
   uint32_t setting_guard_phase_ms_{0};
   uint32_t setting_guard_cleared_ms_{0};
+  bool exit_report_retry_{false};  // one more report if no status follows the exit marker
   uint32_t setting_mode_settle_ms_{60000};
   uint32_t monitor_busy_since_ms_{0};
   binary_sensor::BinarySensor *setting_mode_binary_sensor_{nullptr};
