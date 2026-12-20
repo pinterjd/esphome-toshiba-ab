@@ -379,11 +379,20 @@ bool ToshibaAbClimate::is_ack_for_pending_command_(const DataFrame *frame) const
     return false;
   }
 
-  if (frame->opcode1 != OPCODE_ACK || frame->data_length != 2) {
+  if (frame->opcode1 != OPCODE_ACK) {
     return false;
   }
-
-  return frame->data[0] == this->command_mode_write_ && frame->data[1] == OPCODE2_PARAM_ACK;
+  if (frame->data_length == 2) {
+    return frame->data[0] == this->command_mode_write_ && frame->data[1] == OPCODE2_PARAM_ACK;
+  }
+  // u-series units ACK with four bytes, echoing the command's opcode2 last:
+  // classic 80 A1 00 4C, HM-converted A1 00 00 4C (A1 is the HM opcode2).
+  if (frame->data_length == 4) {
+    const uint8_t marker = frame->is_hm_wrapped() ? frame->data[0] : frame->data[1];
+    const uint8_t opcode2 = pending.is_hm_wrapped() ? pending.data[0] : pending.data[1];
+    return marker == OPCODE2_PARAM_ACK && pending.data_length >= 2 && frame->data[3] == opcode2;
+  }
+  return false;
 }
 
 bool ToshibaAbClimate::is_tu2c_command_ack_frame_(const DataFrame *frame) const {
@@ -825,6 +834,79 @@ bool ToshibaAbClimate::is_announce_ack_frame_(const DataFrame *frame) const {
   return frame->size() > 5 && frame->raw[5] == 0x0D;
 }
 
+void ToshibaAbClimate::registration_tick_() {
+  const FrameFormat format = this->data_reader.frame_format();
+  if (format != FrameFormat::NORMAL && format != FrameFormat::HM &&
+      !(format == FrameFormat::TU2C && !this->autonomous_ && this->remote_reannounce_pending_)) {
+    return;
+  }
+  const uint32_t now = millis();
+  if (this->remote_reannounce_pending_ &&
+      (now - this->remote_reannounce_started_ms_) >= REMOTE_REANNOUNCE_TIMEOUT_MILLIS) {
+    this->remote_reannounce_pending_ = false;
+    ESP_LOGW(TAG, "Remote address 0x%02X was not registered within %us; stopping re-registration announces",
+             this->remote_address_, REMOTE_REANNOUNCE_TIMEOUT_MILLIS / 1000);
+  }
+  const uint32_t boot_elapsed = now - this->boot_millis_;
+  if (this->announce_ack_received_ || boot_elapsed < INITIAL_FRAME_SEND_BLOCK_MILLIS ||
+      (boot_elapsed >= INITIAL_FRAME_SEND_BLOCK_MILLIS * 2 && !this->remote_reannounce_pending_)) {
+    return;
+  }
+  if (format == FrameFormat::TU2C) {
+    this->tu2c_remote_announce();
+    return;
+  }
+  ESP_LOGV(TAG, "Remote announce: sending broadcast announce");
+  this->remote_announce();
+  // Masters that never answer the announce still ACK the remote's ordinary
+  // 0x15/0x0C query, addressed to it: send one now so registration does not
+  // wait for the 30 s keep-alive interval. Like the keep-alive, it needs a
+  // confirmed master unless autonomous; until then the next tick retries.
+  if (this->registration_query_pending_ && (this->autonomous_ || this->master_address_confirmed_)) {
+    this->registration_query_pending_ = false;
+    ESP_LOGV(TAG, "Remote announce: sending registration query");
+    this->send_ping();
+  }
+}
+
+// The remote's 0x15/0x0C status query (send_ping()).
+bool ToshibaAbClimate::is_registration_query_(const DataFrame &frame) const {
+  return frame.source == this->remote_address_ && frame.dest == this->master_address_ &&
+         frame.opcode1 == OPCODE_ERROR_HISTORY && frame.data_length >= 2 && frame.data[1] == OPCODE2_PING_PONG;
+}
+
+// u-series masters never answer the broadcast announce, but they ACK every
+// 0x15/0x0C query from a registered remote, addressed to it:
+//   classic       03 40 18 08 80 0C 04 03 00 00 48 00   (0x0C at raw[5])
+//   HM-canonical  00 41 18 08 0C 00 84 03 00 00 48 00   (0x0C at raw[4])
+// Called for ACKs from the configured master only.
+void __attribute__((noinline)) ToshibaAbClimate::handle_registration_query_ack_(const DataFrame *frame) {
+  const FrameFormat format = this->data_reader.frame_format();
+  if (this->announce_ack_received_ || (format != FrameFormat::NORMAL && format != FrameFormat::HM) ||
+      !this->remote_address_available_ || frame->dest != this->remote_address_ || frame->data_length < 2 ||
+      frame->raw[frame->is_hm_wrapped() ? 4 : 5] != OPCODE2_PING_PONG ||
+      this->is_initial_frame_send_block_active_(millis())) {
+    return;
+  }
+  this->announce_ack_received_ = true;
+  this->remote_reannounce_pending_ = false;
+  this->update_frame_validation_();
+  ESP_LOGI(TAG, "Registered with master 0x%02X via query ACK", frame->source);
+}
+
+// 0x15 from the master. When a registered remote goes silent the u-series
+// head probes it (HM 03 40 15 02 08 00, three times ~1.2 s apart, then once
+// 30 s later) until its queries resume. What a remote answers is unknown,
+// so this only logs it.
+void __attribute__((noinline)) ToshibaAbClimate::log_master_query_(const DataFrame *frame) {
+  if (frame->data_length == 2 && frame->data[0] == 0x08 && frame->data[1] == 0x00 && frame->dest >= 0x40 &&
+      frame->dest <= 0x4F) {
+    ESP_LOGD(TAG, "Master presence probe for remote 0x%02X", frame->dest);
+    return;
+  }
+  log_data_frame("MASTER", frame);
+}
+
 bool ToshibaAbClimate::is_remote_announce_frame_(const DataFrame *frame) const {
   return frame->opcode1 == OPCODE_ERROR_HISTORY && frame->dest == TOSHIBA_BROADCAST && frame->data_length == 2 &&
          frame->data[1] == 0x0D;
@@ -889,6 +971,7 @@ void ToshibaAbClimate::handle_remote_address_collision_(uint8_t address, const c
   }
   this->announce_ack_received_ = false;
   this->remote_reannounce_pending_ = true;
+  this->registration_query_pending_ = true;
   this->remote_reannounce_started_ms_ = millis();
   this->update_frame_validation_();
   ESP_LOGI(TAG, "%s at 0x%02X; switching to remote address 0x%02X and re-registering", reason, old,
@@ -1792,31 +1875,9 @@ void ToshibaAbClimate::setup() {
   });
 
   this->announce_ack_received_ = false;
-  this->set_interval(2000, [this]() {
-    const FrameFormat format = this->data_reader.frame_format();
-    if (format != FrameFormat::NORMAL && format != FrameFormat::HM &&
-        !(format == FrameFormat::TU2C && !this->autonomous_ && this->remote_reannounce_pending_)) {
-      return;
-    }
-    const uint32_t now = millis();
-    if (this->remote_reannounce_pending_ &&
-        (now - this->remote_reannounce_started_ms_) >= REMOTE_REANNOUNCE_TIMEOUT_MILLIS) {
-      this->remote_reannounce_pending_ = false;
-      ESP_LOGW(TAG, "Remote address 0x%02X was not registered within %us; stopping re-registration announces",
-               this->remote_address_, REMOTE_REANNOUNCE_TIMEOUT_MILLIS / 1000);
-    }
-    const uint32_t boot_elapsed = now - this->boot_millis_;
-    if (this->announce_ack_received_ || boot_elapsed < INITIAL_FRAME_SEND_BLOCK_MILLIS ||
-        (boot_elapsed >= INITIAL_FRAME_SEND_BLOCK_MILLIS * 2 && !this->remote_reannounce_pending_)) {
-      return;
-    }
-    if (format == FrameFormat::TU2C) {
-      this->tu2c_remote_announce();
-    } else {
-      ESP_LOGV(TAG, "Remote announce: sending broadcast announce");
-      this->remote_announce();
-    }
-  });
+  this->set_interval(2000, [this]() { this->registration_tick_(); });
+  // Register as soon as the listen window ends rather than on the next tick.
+  this->set_timeout(INITIAL_FRAME_SEND_BLOCK_MILLIS, [this]() { this->registration_tick_(); });
 
 #ifdef USE_TOSHIBA_AB_INTERRUPTIBLE_TX
   if (this->interruptible_tx_pin_ != nullptr) {
@@ -2246,9 +2307,14 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
             this->update_frame_validation_();
             ESP_LOGI(TAG, "Received announce ACK (0x0D) from 0x%02X, stopping announce", frame->source);
           }
+        } else {
+          this->handle_registration_query_ack_(frame);
         }
         break;
       }
+        case OPCODE_ERROR_HISTORY:
+          this->log_master_query_(frame);
+          break;
         case OPCODE_PARAMETER:
           // master reporting it's state
           // e.g. 01:52:11:04:80:86:A1:05:E4
@@ -4236,7 +4302,7 @@ void ToshibaAbClimate::send_command(const struct DataFrame command) {
     const bool is_announce = command.source == this->remote_address_ && command.dest == TOSHIBA_BROADCAST &&
                              command.opcode1 == OPCODE_ERROR_HISTORY && command.data_length == 2 &&
                              command.data[1] == 0x0D;
-    if (!is_announce) {
+    if (!is_announce && !this->is_registration_query_(command)) {
       ESP_LOGW(TAG, "Dropping Normal/HM command while awaiting announce ACK or boot grace period");
       return;
     }

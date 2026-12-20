@@ -1493,6 +1493,12 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   bool is_tu2c_registration_ack_(const DataFrame *frame) const;
   bool is_tu2c_registration_query_(const DataFrame &frame) const;
   bool is_announce_ack_frame_(const DataFrame *frame) const;
+  // Normal/HM registration: the 2 s announce tick, the query whose ACK
+  // registers us, and the master's ACK of that query.
+  void registration_tick_();
+  bool is_registration_query_(const DataFrame &frame) const;
+  void handle_registration_query_ack_(const DataFrame *frame);
+  void log_master_query_(const DataFrame *frame);
   bool is_remote_announce_frame_(const DataFrame *frame) const;
   void handle_remote_address_collision_(uint8_t address, const char *reason);
   void set_read_only(bool en);
@@ -1823,6 +1829,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   // have elapsed by the time an existing wall remote is first observed.
   bool remote_reannounce_pending_{false};
   uint32_t remote_reannounce_started_ms_{0};
+  // Send one 0x15/0x0C query with the first announce of each registration.
+  bool registration_query_pending_{true};
   uint8_t fan_levels_{5};
   bool fan_modes_registered_{false};
   // If true, component will not send any commands to the central unit
