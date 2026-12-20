@@ -2015,11 +2015,15 @@ void ToshibaAbClimate::sync_from_received_state() {
     }
   }
 
-  if (target_temperature != tcc_state.target_temp && tcc_state.target_temp >= 16 &&
-      tcc_state.target_temp <= 29) {
-    // only update target temperature if it's within the supported range
-    // (16-29°C)
-    //this filters out misreadings from the remote
+  // Only publish a plausible target; this filters out misreadings. TU2C keeps
+  // its 16-29 °C setpoint range. Normal/HM units accept setpoints outside it:
+  // u-series heads and air handlers hold 10.0 °C (status byte 0x5A), so those
+  // use a 5-35 °C sanity range like the room temperature below.
+  const bool tu2c = this->data_reader.frame_format() == FrameFormat::TU2C;
+  const float target_min = tu2c ? 16.0f : 5.0f;
+  const float target_max = tu2c ? 29.0f : 35.0f;
+  if (target_temperature != tcc_state.target_temp && tcc_state.target_temp >= target_min &&
+      tcc_state.target_temp <= target_max) {
     target_temperature = tcc_state.target_temp;
     changes++;
   }

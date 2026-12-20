@@ -2887,6 +2887,58 @@ static void four_byte_command_ack_checks() {
   }
 }
 
+// Normal/HM setpoints outside 16-29 °C: u-series units hold 10.0 °C (0x5A).
+static void target_range_checks() {
+  TestEstia unit;
+  registration_setup(unit, 0x03, 0x40, false);
+  const auto at_17 = hm_wire_frame(hex_bytes(
+      "03:FE:58:1C:80:81:4D:44:04:00:68:71:E9:00:30:00:00:00:00:00:76:6E:00:00:00:00:00:00:00:00:00:00:6D"));
+  const auto at_10 = hm_wire_frame(hex_bytes(
+      "03:FE:58:1C:80:81:4D:44:04:00:5A:71:E9:00:30:00:00:00:00:00:76:6E:00:00:00:00:00:00:00:00:00:00:5F"));
+  unsigned publishes = 0;
+  float published = NAN;
+  unit.add_on_state_callback([&](climate::Climate &c) {
+    ++publishes;
+    published = c.target_temperature;
+  });
+  assert(unit.receive_data_frame(&at_17));
+  near(unit.target_temperature, 17.0f);
+  const unsigned before = publishes;
+  assert(unit.receive_data_frame(&at_10));
+  near(unit.tcc_state.target_temp, 10.0f);
+  near(unit.target_temperature, 10.0f);
+  assert(publishes == before + 1);
+  near(published, 10.0f);
+  // Normal/HM sanity range is 5-35 °C.
+  for (auto format : {FrameFormat::NORMAL, FrameFormat::HM}) {
+    TestEstia u;
+    u.set_frame_format(format);
+    u.target_temperature = 20.0f;
+    for (float t : {4.5f, 35.5f}) {
+      u.tcc_state.target_temp = t;
+      u.sync_from_received_state();
+      near(u.target_temperature, 20.0f);
+    }
+    for (float t : {5.0f, 35.0f}) {
+      u.tcc_state.target_temp = t;
+      u.sync_from_received_state();
+      near(u.target_temperature, t);
+    }
+  }
+  // TU2C keeps 16-29 °C.
+  TestEstia tu2c;
+  tu2c.set_frame_format(FrameFormat::TU2C);
+  tu2c.target_temperature = 20.0f;
+  for (float t : {10.0f, 15.5f, 29.5f}) {
+    tu2c.tcc_state.target_temp = t;
+    tu2c.sync_from_received_state();
+    near(tu2c.target_temperature, 20.0f);
+  }
+  tu2c.tcc_state.target_temp = 16.0f;
+  tu2c.sync_from_received_state();
+  near(tu2c.target_temperature, 16.0f);
+}
+
 int main() {
   zone_mode_capability_checks();
   new (&App) Application();
@@ -2921,6 +2973,7 @@ int main() {
   command_retry_checks();
   hm_registration_checks();
   four_byte_command_ack_checks();
+  target_range_checks();
   TestEstia unit;
   unit.set_frame_format(FrameFormat::A0);
   ToshibaAbEstiaZoneClimate z1(&unit), z2(&unit, 2);
