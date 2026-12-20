@@ -165,6 +165,7 @@ wall head; their meaning on other units is not confirmed.
 | Entity | Source | Notes |
 |---|---|---|
 | `mode_conflict` | flags byte (`data[4]`) bit `0x04` | On when the requested mode differs from the outdoor unit's current operating mode. Cool and dry wait in standby; fan-only keeps running. Observed on a u-series VRF with heating priority: set about 20 s after selecting cool or dry (the head does not cool and its fan mostly stops) and about 30 s after selecting fan-only (it stayed set for 4+ minutes while the fan ran at about 945 rpm); cleared about 20 s after returning to heat. A wired remote shows "operation ready" for the standby case; an IR head shows nothing. |
+| `preheating` | flags byte bit `0x02` | Pre-heat / defrost. Observed during defrost and for about a minute of hot start after a large setpoint increase; the fan reads 0 rpm and the louvres stay parked. |
 
 ### Sensor replies
 

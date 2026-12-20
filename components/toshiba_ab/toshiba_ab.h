@@ -112,7 +112,9 @@ const uint8_t STATUS_DATA_POWER_MASK = 0b00000001;
 const uint8_t STATUS_DATA_MODE_MASK = 0b11100000;
 const uint8_t STATUS_DATA_MODE_SHIFT_BITS = 5;
 const uint8_t STATUS_DATA_FLAGS_BYTE = 4;
-// STATUS_DATA_FLAGS_BYTE bits (0x80 filter and 0x02 pre-heat are decoded inline).
+// STATUS_DATA_FLAGS_BYTE bits (0x80 filter is decoded inline).
+// 0x02: pre-heat / defrost (hot start); the fan stops and louvres park.
+const uint8_t STATUS_FLAG_PREHEATING = 0x02;
 // 0x04: mode conflict: the requested mode differs from the outdoor unit's
 // current operating mode. Cool and dry wait in standby; fan-only keeps running.
 // Observed on a u-series VRF with heating priority: set about 20 s after
@@ -1010,6 +1012,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void set_command_mode_write(uint8_t value) { command_mode_write_ = value; }
   void set_filter_alert_sensor(binary_sensor::BinarySensor *sensor) { filter_alert_sensor_ = sensor; }
   void set_mode_conflict_binary_sensor(binary_sensor::BinarySensor *sensor) { mode_conflict_binary_sensor_ = sensor; }
+  void set_preheating_binary_sensor(binary_sensor::BinarySensor *sensor) { preheating_binary_sensor_ = sensor; }
   void set_outdoor_temp_sensor(sensor::Sensor *sensor) { outdoor_temp_sensor_ = sensor; }
   void set_dhw_setpoint_sensor(sensor::Sensor *sensor) { dhw_setpoint_sensor_ = sensor; }
   void set_zone1_setpoint_sensor(sensor::Sensor *sensor) { zone1_setpoint_sensor_ = sensor; }
@@ -1344,6 +1347,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void decode_status_extras_(const DataFrame *frame, bool extended);
   binary_sensor::BinarySensor *mode_conflict_binary_sensor_{nullptr};
   optional<bool> mode_conflict_state_;
+  binary_sensor::BinarySensor *preheating_binary_sensor_{nullptr};
+  optional<bool> preheating_state_;
   binary_sensor::BinarySensor *connected_binary_sensor_{nullptr};
   ToshibaAbWallMountedLouvreSelect *wall_mounted_louvre_select_{nullptr};
   optional<uint8_t> wall_mounted_louvre_mode_;

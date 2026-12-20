@@ -218,6 +218,7 @@ FRAME_FORMATS = {
 CONF_REPORT_SENSOR_TEMP = "report_sensor_temp" # Report external temperature (from any ESPHome sensor) to the AC
 CONF_FILTER_ALERT = "filter_alert" #report filter alert status as binary sensor
 CONF_MODE_CONFLICT = "mode_conflict"
+CONF_PREHEATING = "preheating"
 
 def _normalize_report_sensor_temp(config):
     # Accept the legacy alias; the explicit new name takes precedence.
@@ -601,6 +602,7 @@ CONFIG_SCHEMA = cv.All(
         cv.Optional(CONF_FILTER_ALERT): binary_sensor.binary_sensor_schema(),
         # Read-only status extras (0x1C/0x58 flags byte).
         cv.Optional(CONF_MODE_CONFLICT): binary_sensor.binary_sensor_schema(),
+        cv.Optional(CONF_PREHEATING): binary_sensor.binary_sensor_schema(),
         # Estia sensors
         cv.Optional(CONF_OUTDOOR_TEMPERATURE): sensor.sensor_schema(
             unit_of_measurement=UNIT_CELSIUS,
@@ -920,6 +922,9 @@ async def to_code(config):
     if CONF_MODE_CONFLICT in config:
         sens = await binary_sensor.new_binary_sensor(config[CONF_MODE_CONFLICT])
         cg.add(var.set_mode_conflict_binary_sensor(sens))
+    if CONF_PREHEATING in config:
+        sens = await binary_sensor.new_binary_sensor(config[CONF_PREHEATING])
+        cg.add(var.set_preheating_binary_sensor(sens))
 
     # Estia sensors
     if CONF_ZONE1_WATER_TEMPERATURE in config:

@@ -2068,6 +2068,8 @@ __attribute__((noinline)) void ToshibaAbClimate::decode_status_extras_(const Dat
   const uint8_t flags = frame->data[STATUS_DATA_FLAGS_BYTE];
   publish_binary_on_change(this->mode_conflict_binary_sensor_, this->mode_conflict_state_,
                            (flags & STATUS_FLAG_MODE_CONFLICT) != 0);
+  publish_binary_on_change(this->preheating_binary_sensor_, this->preheating_state_,
+                           (flags & STATUS_FLAG_PREHEATING) != 0);
 }
 
 void ToshibaAbClimate::update_remote_error_(bool active) {
@@ -2224,9 +2226,12 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
               static_cast<float>(frame->data[STATUS_DATA_TARGET_TEMP_BYTE]) /
                   TEMPERATURE_CONVERSION_RATIO -
               TEMPERATURE_CONVERSION_OFFSET;
+          // Same flags byte as 0x58 (the 0x58 handler decodes filter too).
+          tcc_state.preheating = (frame->data[STATUS_DATA_FLAGS_BYTE] & STATUS_FLAG_PREHEATING) ? 1 : 0;
 
-          ESP_LOGD(TAG, "Power: %d, Mode: %02X, Fan: %02X, Vent: %02X, Target Temp: %.1f",
-                   tcc_state.power, tcc_state.mode, tcc_state.fan, tcc_state.vent, tcc_state.target_temp);
+          ESP_LOGD(TAG, "Power: %d, Mode: %02X, Fan: %02X, Vent: %02X, Target Temp: %.1f, Preheating: %d",
+                   tcc_state.power, tcc_state.mode, tcc_state.fan, tcc_state.vent, tcc_state.target_temp,
+                   tcc_state.preheating);
 
           sync_from_received_state();
 

@@ -93,6 +93,8 @@ climate:
     # --- Optional read-only status entities (decoded from 0x1C/0x58 status) ---
     mode_conflict:              # On when the requested mode differs from the outdoor unit's current operating
       name: "AC Mode Conflict"  # mode: cool and dry wait in standby, fan-only keeps running (observed on u-series VRF)
+    preheating:                 # On during pre-heat / defrost (hot start); the fan stops meanwhile
+      name: "AC Pre-heating"
 
     wall_mounted_louvre:        # Optional addon to select the louvre position, used for wall mounted units with this capability
       name: "AC Louvre"

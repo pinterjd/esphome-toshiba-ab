@@ -2742,6 +2742,28 @@ static void hm_status_extras_checks() {
         "03:FE:58:1C:80:81:6D:84:04:00:6A:73:E9:00:30:00:00:00:00:00:76:6E:00:00:00:00:00:00:00:00:00:00:8D");
     assert(conflict3.state && fan_only.tcc_state.mode == MODE_FAN_ONLY);
   }
+  // Item 2: pre-heat / defrost (flags & 0x02), from 0x1C and 0x58.
+  {
+    HeadUnit unit;
+    binary_sensor::BinarySensor preheat;
+    unit.set_preheating_binary_sensor(&preheat);
+    unsigned publishes = 0;
+    preheat.add_on_state_callback([&](bool) { ++publishes; });
+    unit.hm("03:FE:1C:13:81:00:3D:44:00:00:68:00:70:00:00:00:00:00:76:6E:00:00:00");
+    assert(preheat.has_state() && !preheat.state && publishes == 1);
+    assert(unit.tcc_state.preheating == 0);
+    unit.hm("03:FE:1C:13:81:00:25:64:02:00:7C:00:10:00:00:00:00:00:76:6E:00:00:00");
+    assert(preheat.state && publishes == 2 && unit.tcc_state.preheating == 1);
+    unit.classic("03:FE:58:1C:80:81:25:64:02:00:7C:6F:E9:00:10:00:00:00:00:00:76:6E:00:00:00:00:00:00:00:00:00:00:09");
+    assert(preheat.state && publishes == 2);
+    // Pre-heat alone does not set mode conflict.
+    binary_sensor::BinarySensor conflict;
+    HeadUnit both;
+    both.set_mode_conflict_binary_sensor(&conflict);
+    both.set_preheating_binary_sensor(&preheat);
+    both.hm("03:FE:1C:13:81:00:25:64:02:00:7C:00:10:00:00:00:00:00:76:6E:00:00:00");
+    assert(conflict.has_state() && !conflict.state);
+  }
 }
 
 int main() {
