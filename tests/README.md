@@ -110,7 +110,9 @@ the 5 s timeout and the 10 s A3 wait, that a late reply is never credited to the
 lines and counts, that regular polling is held and resumes, that no sensor, A2 back-off or A3 pause is
 touched, the abort on a `10/61` session frame (and no resume afterwards), on the stop button and on
 `read_only`, the refusals (guard active, `read_only`, already running, wrong bus, not registered) and the
-progress text. The host tree is compiled with `-DTOSHIBA_AB_SCAN_TEST_CLOCK`, which swaps the
+progress text. The runner then parses the captured log, dressed with ESPHome, ANSI and logger prefixes,
+with `tools/parse_monitor_scan.py` (`tests/test_monitor_scan_parser.py` also checks the script on a
+synthetic log by itself). The host tree is compiled with `-DTOSHIBA_AB_SCAN_TEST_CLOCK`, which swaps the
 scan's clock and log sink for test ones.
 
 ## Estia R32 telemetry

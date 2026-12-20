@@ -18,6 +18,7 @@ jobs:
       - run: python tests/test_estia_config.py
       - run: python tests/test_software_tx_config.py
       - run: python tests/test_monitor_config.py
+      - run: python tests/test_monitor_scan_parser.py
       - run: esphome compile --only-generate tests/estia_host.yaml
       - run: python tests/run_estia_telemetry.py work/estia-host/src
   esp8266:

@@ -422,7 +422,14 @@ after its code timed out is dropped, but one that arrives after the *next* query
 told apart (replies carry no code), which is why the spacing is kept. A full
 scan of 256 codes takes about 9 minutes if every code answers promptly (about 2.1 s each), about 30
 minutes if none answers (7 s each), and at worst about 73 minutes (every code busy once, then
-silent). Keep the logger at INFO for `tcc_link.scan` and save the log.
+silent). Keep the logger at INFO for `tcc_link.scan`, save the log, then:
+
+```sh
+python3 tools/parse_monitor_scan.py esphome.log -o scan.csv
+```
+
+writes a CSV with the code, result, raw value (hex and decimal), the raw read as whole °F in °C and
+as ÷10, and the code's name from `docs/frame_formats.md`, and prints a summary.
 
 ### Field-setting sessions (u-series VRF)
 
