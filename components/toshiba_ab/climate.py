@@ -135,9 +135,27 @@ CONF_SCALE = "scale"
 CONF_INTERVAL = "interval"
 
 
+# Named monitor scales (HM 0x1A): MonitorScale value and the factor other
+# formats apply. A number is a plain factor, as before.
+MONITOR_SCALES = {
+    "raw": (1, 1.0),
+    "temperature": (2, 1.0),
+    "div10": (3, 0.1),
+    "mul10": (4, 10.0),
+    "mul100": (5, 100.0),
+}
+
+
+def monitor_scale(value):
+    if isinstance(value, str) and value.strip().lower() in MONITOR_SCALES:
+        return value.strip().lower()
+    return cv.float_(value)
+
+
 SENSOR_ITEM_SCHEMA = cv.Schema({
     cv.Required(CONF_ADDRESS): cv.uint8_t,                           # sensor ID to query via 0x17
-    cv.Optional(CONF_SCALE,   default=1.0): cv.float_,               # scale factor
+    # raw | temperature | div10 | mul10 | mul100, or a factor. Omitted: by code on HM, 1.0 elsewhere.
+    cv.Optional(CONF_SCALE): monitor_scale,
     cv.Optional(CONF_INTERVAL, default="5min"): cv.positive_time_period_milliseconds,
     cv.Required("sensor"): sensor.sensor_schema(),                   # standard sensor schema (name, unit_of_measurement, etc.)
 })
@@ -1043,7 +1061,9 @@ async def to_code(config):
     
     for item in config.get(CONF_SENSORS, []):
         sens = await sensor.new_sensor(item["sensor"])  # creates the Sensor with name/units/etc.
-        cg.add(var.add_polled_sensor(item[CONF_ADDRESS], item[CONF_SCALE], cg.uint32(item[CONF_INTERVAL]), sens))
+        scale = item.get(CONF_SCALE, 1.0)
+        mode, factor = MONITOR_SCALES[scale] if isinstance(scale, str) else (0, scale)
+        cg.add(var.add_polled_sensor(item[CONF_ADDRESS], factor, cg.uint32(item[CONF_INTERVAL]), sens, mode))
 
     # Periodically report a local ESPHome temperature sensor to the AC as "remote temp"
     if (rst := config.get(CONF_REPORT_SENSOR_TEMP)) is not None:

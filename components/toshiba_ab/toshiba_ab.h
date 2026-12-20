@@ -200,8 +200,27 @@ const uint8_t SENSOR_ADDRESS_OUT_TEMP = 0x02;   // Outdoor temperature sensor
 const uint8_t SENSOR_ADDRESS_IN_TEMP = 0x03;    // Indoor temperature sensor
 
 // adds all the sensors configured in yaml to the component
+// How an HM 0x1A monitor value is scaled (YAML `scale:` on a `sensors:` entry).
+// The service manual's "x10" means value = raw / 10, "x1/10" value = raw * 10.
+enum class MonitorScale : uint8_t {
+  AUTO = 0,     // by code (hm_monitor_default_scale), times the numeric `scale`
+  RAW = 1,      // raw value
+  TEMPERATURE,  // whole °F (or °C), published in °C
+  DIV10,        // raw / 10
+  MUL10,        // raw * 10
+  MUL100,       // raw * 100
+};
+
+// Back-off for a monitor code that keeps answering A2 ("not available").
+struct MonitorBackoff {
+  uint8_t misses{0};       // consecutive A2 replies (saturating)
+  uint32_t last_poll_ms{0};  // last query allowed while backed off
+};
+
 struct PolledSensor {
   uint8_t id;                     // sensor ID (address) for 0x17 query
+  MonitorScale mode;              // HM monitor scale
+  MonitorBackoff backoff;
   float scale;                    // scale factor to apply to value
   uint32_t interval_ms;           // polling interval
   sensor::Sensor *sensor;         // target sensor to publish into
@@ -397,13 +416,67 @@ inline float hm_monitor_temperature(uint16_t raw, bool celsius) {
   return celsius ? value : (value - 32.0f) / 1.8f;
 }
 
-// Value of an HM 0x1A sensor reply for `id`: TA (0x02) and TCJ (0x03) are
-// temperatures; other IDs are returned unscaled.
-inline float hm_sensor_value(uint8_t id, uint16_t raw, bool celsius) {
-  if (id == 0x02 || id == 0x03)
-    return hm_monitor_temperature(raw, celsius);
-  return static_cast<float>(raw);
+// Default scale of an HM monitor code, from the u-series (UL) service manual.
+// Codes 0x02-0x1A were read on a u-series VRF; 0x62-0x6D, 0xB5 and 0xB6 are
+// from the manual only. Unknown codes are raw.
+inline MonitorScale hm_monitor_default_scale(uint8_t id) {
+  switch (id) {
+    case 0x02:  // TA, indoor suction air
+    case 0x03:  // TCJ, indoor coil
+    case 0x04:  // TC2, indoor coil
+    case 0x05:  // TC1, indoor coil
+    case 0x06:  // TF, indoor discharge
+    case 0x12:  // TD, compressor discharge
+    case 0x14:  // TS1, suction
+    case 0x16:  // TE, outdoor heat exchanger
+    case 0x19:  // TO, outdoor air
+    case 0x1A:  // TL1, liquid side
+    case 0x6B:  // TH, inverter heat sink
+    case 0x6D:  // fan inverter heat sink
+      return MonitorScale::TEMPERATURE;
+    case 0x0B:  // total indoor capacity, tons x10
+    case 0x0D:  // total outdoor capacity, tons x10
+    case 0x10:  // Pd, high pressure, psi x10
+    case 0x11:  // Ps, low pressure, psi x10
+    case 0x66:  // compressor current, A x10
+    case 0x68:  // compressor speed, rps x10
+      return MonitorScale::DIV10;
+    case 0x08:  // indoor PMV opening, pulses x1/10
+    case 0xB5:  // instantaneous power, W x1/10
+      return MonitorScale::MUL10;
+    case 0xB6:  // integrated energy, Wh x1/100
+      return MonitorScale::MUL100;
+    default:
+      return MonitorScale::RAW;
+  }
 }
+
+inline float hm_monitor_value(MonitorScale scale, uint16_t raw, bool celsius) {
+  switch (scale) {
+    case MonitorScale::TEMPERATURE:
+      return hm_monitor_temperature(raw, celsius);
+    case MonitorScale::DIV10:
+      return static_cast<float>(raw) / 10.0f;
+    case MonitorScale::MUL10:
+      return static_cast<float>(raw) * 10.0f;
+    case MonitorScale::MUL100:
+      return static_cast<float>(raw) * 100.0f;
+    default:
+      return static_cast<float>(raw);
+  }
+}
+
+// Value of an HM 0x1A sensor reply for `id` with its default scale.
+inline float hm_sensor_value(uint8_t id, uint16_t raw, bool celsius) {
+  return hm_monitor_value(hm_monitor_default_scale(id), raw, celsius);
+}
+
+// A code answering A2 this many times in a row is then polled at most every
+// MONITOR_BACKOFF_INTERVAL_MS. Normal/HM sensor queries are spaced at least
+// MONITOR_QUERY_SPACING_MS apart.
+static constexpr uint8_t MONITOR_BACKOFF_MISSES = 3;
+static constexpr uint32_t MONITOR_BACKOFF_INTERVAL_MS = 30UL * 60UL * 1000UL;
+static constexpr uint32_t MONITOR_QUERY_SPACING_MS = 2000;
 
 enum class FrameFormat : uint8_t {
   NORMAL = 0,
@@ -1253,7 +1326,9 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
 
   void set_current_sensor(sensor::Sensor *s) { current_sensor_ = s; } // Sensor for current, x10 A
   void send_sensor_query(uint8_t sensor_id); // Send sensor query for a specific sensor ID
-  void add_polled_sensor(uint8_t id, float scale, uint32_t interval_ms, sensor::Sensor *sensor);
+  // `mode` is a MonitorScale (HM only); `scale` is the numeric factor other
+  // formats apply, and HM applies on top of the AUTO scale.
+  void add_polled_sensor(uint8_t id, float scale, uint32_t interval_ms, sensor::Sensor *sensor, uint8_t mode = 0);
 
 //*************************************
   bool control_vent(bool state);
@@ -1440,10 +1515,12 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   std::vector<PolledSensor> polled_sensors_;
   void publish_polled_sensor_value_(uint8_t id, uint16_t raw, bool signed_value = false);
   void publish_polled_sensor_state_(uint8_t id, float value);
+  void publish_hm_monitor_value_(uint8_t id, uint16_t raw);
+  MonitorBackoff *monitor_backoff_(uint8_t id);
+  MonitorBackoff intake_air_backoff_;
   bool process_hm_sensor_value_(const DataFrame *frame, uint8_t prev_id);
   void note_sensor_not_available_(uint8_t id);
   // Sensor IDs whose "not available" (A2) reply has been logged once.
-  std::bitset<256> sensor_not_available_logged_;
   bool always_report_temperature_{false};
   float intake_air_temperature_{NAN};
   bool monitor_temperature_celsius_{false};
