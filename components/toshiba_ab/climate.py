@@ -221,6 +221,7 @@ CONF_MODE_CONFLICT = "mode_conflict"
 CONF_PREHEATING = "preheating"
 CONF_LOUVER_SWING = "louver_swing"
 CONF_LOUVER_POSITION = "louver_position"
+CONF_FAN_STEP = "fan_step"
 
 def _normalize_report_sensor_temp(config):
     # Accept the legacy alias; the explicit new name takes precedence.
@@ -607,6 +608,7 @@ CONFIG_SCHEMA = cv.All(
         cv.Optional(CONF_PREHEATING): binary_sensor.binary_sensor_schema(),
         cv.Optional(CONF_LOUVER_SWING): binary_sensor.binary_sensor_schema(),
         cv.Optional(CONF_LOUVER_POSITION): sensor.sensor_schema(accuracy_decimals=0),
+        cv.Optional(CONF_FAN_STEP): sensor.sensor_schema(accuracy_decimals=0),
         # Estia sensors
         cv.Optional(CONF_OUTDOOR_TEMPERATURE): sensor.sensor_schema(
             unit_of_measurement=UNIT_CELSIUS,
@@ -935,6 +937,9 @@ async def to_code(config):
     if CONF_LOUVER_POSITION in config:
         sens = await sensor.new_sensor(config[CONF_LOUVER_POSITION])
         cg.add(var.set_louver_position_sensor(sens))
+    if CONF_FAN_STEP in config:
+        sens = await sensor.new_sensor(config[CONF_FAN_STEP])
+        cg.add(var.set_fan_step_sensor(sens))
 
     # Estia sensors
     if CONF_ZONE1_WATER_TEMPERATURE in config:

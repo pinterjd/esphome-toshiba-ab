@@ -99,6 +99,8 @@ climate:
       name: "AC Louver Swing"
     louver_position:            # Read-only raw 3-bit louvre position code (unit-specific; 1 = swing)
       name: "AC Louver Position"
+    fan_step:                   # Read-only fan step 1 (low) to 5 (high), 0 = auto, including the
+      name: "AC Fan Step"       # in-between steps an IR remote can select
 
     wall_mounted_louvre:        # Optional addon to select the louvre position, used for wall mounted units with this capability
       name: "AC Louvre"

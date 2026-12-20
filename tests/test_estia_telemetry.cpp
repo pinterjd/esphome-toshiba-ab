@@ -2832,6 +2832,46 @@ static void hm_status_extras_checks() {
     assert(!unit.louver_swing_state_.has_value() && !unit.louver_position_state_.has_value());
     assert(!swing.has_state() && !position.has_state());
   }
+  // Item 4: five-step fan from the fan code and the half-step flag.
+  {
+    HeadUnit unit;
+    sensor::Sensor step;
+    unit.set_fan_step_sensor(&step);
+    unsigned publishes = 0;
+    step.add_on_state_callback([&](float) { ++publishes; });
+    const struct {
+      const char *canonical;
+      float expected;
+    } bars[] = {
+        {"03:FE:1C:13:81:00:35:A4:00:00:68:00:50:00:00:00:00:00:76:6E:00:00:00", 1},
+        {"03:FE:1C:13:81:00:35:A4:00:00:68:00:50:00:00:00:04:00:76:6E:00:00:00", 2},
+        {"03:FE:1C:13:81:00:35:84:00:00:68:00:50:00:00:00:00:00:76:6E:00:00:00", 3},
+        {"03:FE:1C:13:81:00:35:84:00:00:68:00:50:00:00:00:04:00:76:6E:00:00:00", 4},
+        {"03:FE:1C:13:81:00:35:64:00:00:68:00:50:00:00:00:00:00:76:6E:00:00:00", 5},
+        {"03:FE:1C:13:81:00:3D:44:00:00:68:00:70:00:00:00:00:00:76:6E:00:00:00", 0},  // auto
+    };
+    unsigned expected_publishes = 0;
+    for (const auto &bar : bars) {
+      unit.hm(bar.canonical);
+      near(step.state, bar.expected);
+      assert(publishes == ++expected_publishes);
+      unit.hm(bar.canonical);  // repeat: no publish
+      assert(publishes == expected_publishes);
+    }
+    // The climate entity's fan mode is unchanged by the half step.
+    assert(unit.tcc_state.fan == FAN_PEED_AUTO);
+    // 0x58 (classic), 2 bars: half-step flag at data[14].
+    unit.classic("03:FE:58:1C:80:81:35:A4:00:00:68:72:E9:00:50:00:00:00:04:00:76:6E:00:00:00:00:00:00:00:00:00:00:96");
+    near(step.state, 2);
+    // First value after boot is published even when it is auto (0).
+    HeadUnit fresh;
+    sensor::Sensor first;
+    fresh.set_fan_step_sensor(&first);
+    fresh.hm("03:FE:1C:13:81:00:3D:44:00:00:68:00:70:00:00:00:00:00:76:6E:00:00:00");
+    assert(first.has_state());
+    near(first.state, 0);
+    assert(status_fan_step(FAN_PEED_HIGH, true) == -1 && status_fan_step(0x06, false) == -1);
+  }
 }
 
 int main() {

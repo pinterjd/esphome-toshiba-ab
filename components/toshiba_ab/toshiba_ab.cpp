@@ -2110,6 +2110,20 @@ __attribute__((noinline)) void ToshibaAbClimate::decode_status_extras_(const Dat
     }
     this->publish_louver_(position);
   }
+
+  if (this->fan_step_sensor_ != nullptr) {
+    const uint8_t fan_code =
+        (frame->data[STATUS_DATA_FANVENT_BYTE] & STATUS_DATA_FAN_MASK) >> STATUS_DATA_FAN_SHIFT_BITS;
+    const uint8_t half_byte = (extended ? EXTENDED_STATUS_LOUVER_MIRROR_BYTE : STATUS_LOUVER_MIRROR_BYTE) +
+                              STATUS_FAN_HALF_OFFSET_FROM_MIRROR;
+    const bool half = frame->data_length > half_byte && (frame->data[half_byte] & STATUS_FAN_HALF_MASK) != 0;
+    const int step = status_fan_step(fan_code, half);
+    if (step >= 0) {
+      publish_code_on_change(this->fan_step_sensor_, this->fan_step_state_, static_cast<uint8_t>(step));
+    } else {
+      ESP_LOGV(TAG, "Fan code %u%s has no known step", fan_code, half ? " +half" : "");
+    }
+  }
 }
 
 void ToshibaAbClimate::update_remote_error_(bool active) {
