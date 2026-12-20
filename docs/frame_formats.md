@@ -156,6 +156,16 @@ These frames are passed through unchanged and must pass the XOR check like any c
 status decoders look for the `0x81` marker by how each frame arrived: `raw[4]` for a frame converted
 from the HM wrapper, `raw[5]` for a classic frame. After the marker the field offsets are the same.
 
+### Read-only status fields
+
+These optional entities are decoded from `0x1C` STATUS and `0x58` EXTENDED STATUS (any framing) and
+publish their first value after boot, then only changes. They were observed on a u-series VRF
+wall head; their meaning on other units is not confirmed.
+
+| Entity | Source | Notes |
+|---|---|---|
+| `mode_conflict` | flags byte (`data[4]`) bit `0x04` | On when the requested mode differs from the outdoor unit's current operating mode. Cool and dry wait in standby; fan-only keeps running. Observed on a u-series VRF with heating priority: set about 20 s after selecting cool or dry (the head does not cool and its fan mostly stops) and about 30 s after selecting fan-only (it stayed set for 4+ minutes while the fan ran at about 945 rpm); cleared about 20 s after returning to heat. A wired remote shows "operation ready" for the standby case; an IR head shows nothing. |
+
 ### Sensor replies
 
 The board asks for a sensor with the classic query `SRC:MASTER:17:08:08:80:EF:00:2C:08:00:<ID>:<XOR>`.

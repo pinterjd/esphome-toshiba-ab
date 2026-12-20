@@ -112,6 +112,12 @@ const uint8_t STATUS_DATA_POWER_MASK = 0b00000001;
 const uint8_t STATUS_DATA_MODE_MASK = 0b11100000;
 const uint8_t STATUS_DATA_MODE_SHIFT_BITS = 5;
 const uint8_t STATUS_DATA_FLAGS_BYTE = 4;
+// STATUS_DATA_FLAGS_BYTE bits (0x80 filter and 0x02 pre-heat are decoded inline).
+// 0x04: mode conflict: the requested mode differs from the outdoor unit's
+// current operating mode. Cool and dry wait in standby; fan-only keeps running.
+// Observed on a u-series VRF with heating priority: set about 20 s after
+// selecting cool or dry and about 30 s after selecting fan-only.
+const uint8_t STATUS_FLAG_MODE_CONFLICT = 0x04;
 // const uint8_t STATUS_DATA_COOLING_MASK = 0b00001000; // e.g. 48 in
 // 01:52:11:04:80:86:48:01:09 const uint8_t STATUS_DATA_COOLING_SHIFT_BITS = 3;
 // const uint8_t STATUS_DATA_HEATING_MASK = 0b00000001; // e.g. 81 in
@@ -1003,6 +1009,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void set_command_mode_read(uint8_t value) { command_mode_read_ = value; }
   void set_command_mode_write(uint8_t value) { command_mode_write_ = value; }
   void set_filter_alert_sensor(binary_sensor::BinarySensor *sensor) { filter_alert_sensor_ = sensor; }
+  void set_mode_conflict_binary_sensor(binary_sensor::BinarySensor *sensor) { mode_conflict_binary_sensor_ = sensor; }
   void set_outdoor_temp_sensor(sensor::Sensor *sensor) { outdoor_temp_sensor_ = sensor; }
   void set_dhw_setpoint_sensor(sensor::Sensor *sensor) { dhw_setpoint_sensor_ = sensor; }
   void set_zone1_setpoint_sensor(sensor::Sensor *sensor) { zone1_setpoint_sensor_ = sensor; }
@@ -1332,6 +1339,11 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   // value is published even when it is false (otherwise HA shows Unknown).
   optional<bool> filter_alert_state_;
   void publish_filter_alert_(bool alert);
+  // Read-only extras decoded from 0x1C STATUS and 0x58 EXTENDED STATUS. Each
+  // is published on its first value and then only on change.
+  void decode_status_extras_(const DataFrame *frame, bool extended);
+  binary_sensor::BinarySensor *mode_conflict_binary_sensor_{nullptr};
+  optional<bool> mode_conflict_state_;
   binary_sensor::BinarySensor *connected_binary_sensor_{nullptr};
   ToshibaAbWallMountedLouvreSelect *wall_mounted_louvre_select_{nullptr};
   optional<uint8_t> wall_mounted_louvre_mode_;

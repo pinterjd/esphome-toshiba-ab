@@ -2047,6 +2047,29 @@ void ToshibaAbClimate::publish_filter_alert_(bool alert) {
     this->filter_alert_sensor_->publish_state(alert);
 }
 
+namespace {
+// Publish on the first value and then only on change, so Home Assistant gets
+// an initial state (even off/0) without a publish for every status frame.
+void publish_binary_on_change(binary_sensor::BinarySensor *sensor, optional<bool> &last, bool value) {
+  if (sensor == nullptr || (last.has_value() && *last == value))
+    return;
+  last = value;
+  sensor->publish_state(value);
+}
+}  // namespace
+
+// Read-only fields from 0x1C STATUS and 0x58 EXTENDED STATUS. The caller has
+// checked the 0x81 marker; data[] indices are the same for HM-wrapped and
+// classic frames. Kept out of line so the status handlers' frames stay small.
+__attribute__((noinline)) void ToshibaAbClimate::decode_status_extras_(const DataFrame *frame, bool extended) {
+  (void) extended;
+  if (frame->data_length <= STATUS_DATA_FLAGS_BYTE)
+    return;
+  const uint8_t flags = frame->data[STATUS_DATA_FLAGS_BYTE];
+  publish_binary_on_change(this->mode_conflict_binary_sensor_, this->mode_conflict_state_,
+                           (flags & STATUS_FLAG_MODE_CONFLICT) != 0);
+}
+
 void ToshibaAbClimate::update_remote_error_(bool active) {
   if (this->remote_error_active_.has_value() && *this->remote_error_active_ == active) return;
   this->remote_error_active_ = active;
@@ -2190,6 +2213,7 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
 
           log_data_frame("STATUS", frame);
           this->decode_wall_mounted_louvre_(frame);
+          this->decode_status_extras_(frame, false);
 
           tcc_state.power = (frame->data[STATUS_DATA_MODEPOWER_BYTE] & STATUS_DATA_POWER_MASK);
           tcc_state.mode = decode_status_mode(frame->data[STATUS_DATA_MODEPOWER_BYTE]);
@@ -2221,6 +2245,7 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
 
           log_data_frame("EXTENDED STATUS", frame);
           this->decode_wall_mounted_louvre_(frame);
+          this->decode_status_extras_(frame, true);
 
           constexpr uint8_t rt_off = STATUS_DATA_TARGET_TEMP_BYTE + 1;
 

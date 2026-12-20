@@ -2668,6 +2668,82 @@ static void initial_binary_sensor_checks() {
   }
 }
 
+// Rebuild the HM wire frame for a canonical frame (src dst op len opcode2 00
+// tail...; no trailer): A0 00 op len+5 00 SMODE src DMODE dst 00 opcode2 tail CRC16.
+static std::vector<uint8_t> hm_wire_from_canonical(const char *canonical, uint8_t src_mode = 0x08,
+                                                   uint8_t dst_mode = 0x00) {
+  const auto c = hex_bytes(canonical);
+  assert(c.size() == 4u + c[3] && c[5] == 0x00);
+  std::vector<uint8_t> wire{0xA0, 0x00, c[2], static_cast<uint8_t>(c[3] + 5), 0x00, src_mode, c[0], dst_mode,
+                            c[1], 0x00, c[4]};
+  wire.insert(wire.end(), c.begin() + 6, c.end());
+  return hm_wrap(wire);
+}
+
+struct HeadUnit : TestEstia {
+  HeadUnit(uint8_t master = 0x03, uint8_t remote = 0x40) {
+    set_frame_format(FrameFormat::HM);
+    set_master_address(master);
+    set_remote_address(remote);
+  }
+  // Replay a canonical HM frame (rebuilt on the wire) or a classic frame as-is.
+  void hm(const char *canonical, uint8_t src_mode = 0x08, uint8_t dst_mode = 0x00) {
+    const auto f = hm_wire_frame(hm_wire_from_canonical(canonical, src_mode, dst_mode));
+    assert(f.is_hm_wrapped() && f.validate_hm_crc16());
+    assert(receive_data_frame(&f));
+  }
+  void classic(const char *wire) {
+    const auto f = hm_wire_frame(hex_bytes(wire));
+    assert(!f.is_hm_wrapped() && f.validate_crc());
+    assert(receive_data_frame(&f));
+  }
+};
+
+// Read-only status extras on the u-series wall head (0x03).
+static void hm_status_extras_checks() {
+  // Item 1: mode conflict (flags & 0x04).
+  {
+    HeadUnit unit;
+    binary_sensor::BinarySensor conflict;
+    unit.set_mode_conflict_binary_sensor(&conflict);
+    unsigned publishes = 0;
+    conflict.add_on_state_callback([&](bool) { ++publishes; });
+    // First value after boot is published even when off.
+    unit.hm("03:FE:1C:13:81:00:3D:44:00:00:68:00:70:00:00:00:00:00:76:6E:00:00:00");
+    assert(conflict.has_state() && !conflict.state && publishes == 1);
+    unit.hm("03:FE:1C:13:81:00:3D:44:00:00:68:00:70:00:00:00:00:00:76:6E:00:00:00");
+    assert(publishes == 1);
+    unit.hm("03:FE:1C:13:81:00:4D:44:04:00:68:00:30:00:00:00:00:00:76:6E:00:00:00");  // cool, set
+    assert(conflict.state && publishes == 2);
+    unit.hm("03:FE:1C:13:81:00:3D:44:04:00:68:00:70:00:00:00:00:00:76:6E:00:00:00");  // heat, still set
+    assert(conflict.state && publishes == 2);
+    unit.hm("03:FE:1C:13:81:00:3D:44:00:00:68:00:70:00:00:00:00:00:76:6E:00:00:00");  // cleared
+    assert(!conflict.state && publishes == 3);
+    // Classic 0x58 carries the same flag.
+    unit.classic("03:FE:58:1C:80:81:4D:44:04:00:68:71:E9:00:30:00:00:00:00:00:76:6E:00:00:00:00:00:00:00:00:00:00:6D");
+    assert(conflict.state && publishes == 4);
+    // First value from a 0x58 on a fresh unit, set.
+    HeadUnit fresh;
+    binary_sensor::BinarySensor conflict2;
+    fresh.set_mode_conflict_binary_sensor(&conflict2);
+    fresh.classic("03:FE:58:1C:80:81:4D:44:04:00:68:71:E9:00:30:00:00:00:00:00:76:6E:00:00:00:00:00:00:00:00:00:00:6D");
+    assert(conflict2.has_state() && conflict2.state);
+    // Fan-only (fan medium) also sets it, about 30 s after switching from heat,
+    // and the fan keeps running meanwhile.
+    HeadUnit fan_only;
+    binary_sensor::BinarySensor conflict3;
+    fan_only.set_mode_conflict_binary_sensor(&conflict3);
+    fan_only.hm("03:FE:1C:13:81:00:6D:84:00:00:6A:00:30:00:00:00:00:00:76:6E:00:00:00");  // ~30 s earlier
+    assert(conflict3.has_state() && !conflict3.state);
+    assert(fan_only.tcc_state.mode == MODE_FAN_ONLY && fan_only.tcc_state.fan == FAN_PEED_MED);
+    fan_only.hm("03:FE:1C:13:81:00:6D:84:04:00:6A:00:30:00:00:00:00:00:76:6E:00:00:00");
+    assert(conflict3.state);
+    fan_only.classic(
+        "03:FE:58:1C:80:81:6D:84:04:00:6A:73:E9:00:30:00:00:00:00:00:76:6E:00:00:00:00:00:00:00:00:00:00:8D");
+    assert(conflict3.state && fan_only.tcc_state.mode == MODE_FAN_ONLY);
+  }
+}
+
 int main() {
   zone_mode_capability_checks();
   new (&App) Application();
@@ -2695,6 +2771,7 @@ int main() {
   hm_mixed_framing_status_checks();
   hm_sensor_reply_checks();
   initial_binary_sensor_checks();
+  hm_status_extras_checks();
   regular_temperature_checks();
   first_gen_keepalive_checks();
   tu2c_fan_level_checks();
