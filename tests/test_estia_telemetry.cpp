@@ -2610,6 +2610,64 @@ static void hm_sensor_reply_checks() {
   }
 }
 
+// Binary sensors publish their first decoded value, even false, so Home
+// Assistant does not show Unknown until the state first changes.
+static void initial_binary_sensor_checks() {
+  // Filter alert: published by the 0x58 that carries it, not by 0x1C.
+  {
+    TestEstia unit;
+    unit.set_frame_format(FrameFormat::HM);
+    unit.set_master_address(0x03);
+    unit.set_remote_address(0x40);
+    binary_sensor::BinarySensor filter;
+    unit.set_filter_alert_sensor(&filter);
+    unsigned publishes = 0;
+    filter.add_on_state_callback([&](bool) { ++publishes; });
+    // A classic 0x1C status (no filter flag) publishes nothing.
+    auto status = hex_bytes("03 FE 1C 08 80 81 35 84 00 00 68 71 00");
+    uint8_t x = 0;
+    for (size_t i = 0; i + 1 < status.size(); ++i)
+      x ^= status[i];
+    status.back() = x;
+    const auto s1c = hm_wire_frame(status);
+    assert(unit.receive_data_frame(&s1c));
+    assert(!filter.has_state());
+    // The first 0x58 publishes false; a repeat does not publish again.
+    auto wire = hex_bytes(
+        "03:FE:58:1C:80:81:35:84:00:00:68:71:E9:00:50:00:00:00:00:00:76:6E:00:00:00:00:00:00:00:00:00:00:B1");
+    const auto ext = hm_wire_frame(wire);
+    assert(unit.receive_data_frame(&ext));
+    assert(filter.has_state() && !filter.state && publishes == 1);
+    assert(unit.receive_data_frame(&ext));
+    assert(publishes == 1);
+    // The filter bit (data[4] & 0x80) sets it.
+    wire[8] |= 0x80;
+    wire.back() ^= 0x80;
+    const auto alert = hm_wire_frame(wire);
+    assert(unit.receive_data_frame(&alert));
+    assert(filter.state && publishes == 2);
+  }
+  // Remote error: the first healthy wall-remote temperature report publishes false.
+  {
+    TestEstia unit;
+    unit.set_frame_format(FrameFormat::NORMAL);
+    unit.set_master_address(0x00);
+    unit.set_remote_address(0x41);
+    binary_sensor::BinarySensor remote_error;
+    unit.set_remote_error_binary_sensor(&remote_error);
+    auto push = hex_bytes("40 00 55 05 08 81 01 6E 00 00");
+    uint8_t x = 0;
+    for (size_t i = 0; i + 1 < push.size(); ++i)
+      x ^= push[i];
+    push.back() = x;
+    DataFrameReader reader;
+    for (size_t i = 0; i < push.size(); ++i)
+      assert(reader.put(push[i]) == (i + 1 == push.size()));
+    assert(unit.receive_data_frame(&reader.frame));
+    assert(remote_error.has_state() && !remote_error.state);
+  }
+}
+
 int main() {
   zone_mode_capability_checks();
   new (&App) Application();
@@ -2636,6 +2694,7 @@ int main() {
   intake_air_temperature_checks();
   hm_mixed_framing_status_checks();
   hm_sensor_reply_checks();
+  initial_binary_sensor_checks();
   regular_temperature_checks();
   first_gen_keepalive_checks();
   tu2c_fan_level_checks();

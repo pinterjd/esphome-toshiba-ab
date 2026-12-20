@@ -1979,14 +1979,6 @@ void ToshibaAbClimate::sync_from_received_state() {
     current_temperature = tcc_state.room_temp;
     changes++;
   }
-  if (this->filter_alert_state_ != tcc_state.filter_alert) {
-    this->filter_alert_state_ = tcc_state.filter_alert;
-    if (this->filter_alert_sensor_) {
-      this->filter_alert_sensor_->publish_state(this->filter_alert_state_);
-    }
-    changes++;
-  }
-
   if (changes > 0) {
     this->publish_state();
   }
@@ -2053,8 +2045,19 @@ void ToshibaAbClimate::autoreset_remote_error_() {
   this->send_command(command);
 }
 
+// Published where the flag is decoded (0x58 and TU2C status), not from
+// sync_from_received_state(): 0x11/0x1C frames do not carry it, so publishing
+// from there could report a default before the unit has said anything.
+void ToshibaAbClimate::publish_filter_alert_(bool alert) {
+  if (this->filter_alert_state_.has_value() && *this->filter_alert_state_ == alert)
+    return;
+  this->filter_alert_state_ = alert;
+  if (this->filter_alert_sensor_)
+    this->filter_alert_sensor_->publish_state(alert);
+}
+
 void ToshibaAbClimate::update_remote_error_(bool active) {
-  if (this->remote_error_active_ == active) return;
+  if (this->remote_error_active_.has_value() && *this->remote_error_active_ == active) return;
   this->remote_error_active_ = active;
   if (this->remote_error_binary_sensor_) this->remote_error_binary_sensor_->publish_state(active);
   if (!active) {
@@ -2249,6 +2252,7 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
 
           tcc_state.preheating  = (frame->data[STATUS_DATA_FLAGS_BYTE] & 0b00000010) >> 1;
           tcc_state.filter_alert = (frame->data[STATUS_DATA_FLAGS_BYTE] & 0b10000000) >> 7;
+          this->publish_filter_alert_(tcc_state.filter_alert);
           ESP_LOGD(TAG, "Power: %d, Mode: %02X, Fan: %02X, Vent: %02X, Target Temp: %.1f, Room Temp: %.1f, Preheating: %d, Filter Alert: %d",
                    tcc_state.power, tcc_state.mode, tcc_state.fan, tcc_state.vent, tcc_state.target_temp,
                    tcc_state.room_temp, tcc_state.preheating, tcc_state.filter_alert);
@@ -2541,6 +2545,7 @@ void ToshibaAbClimate::process_received_data_tu2c_(const struct DataFrame *frame
     }
     tcc_state.preheating = (payload[STATUS_DATA_FLAGS_BYTE] & 0b00000010) >> 1;
     tcc_state.filter_alert = (payload[STATUS_DATA_FLAGS_BYTE] & 0b10000000) >> 7;
+    this->publish_filter_alert_(tcc_state.filter_alert);
     const uint8_t preset_byte =
         is_extended_status_frame ? TU2C_EXTENDED_STATUS_DATA_PRESET_BYTE : TU2C_STATUS_DATA_PRESET_BYTE;
     if (payload_available > preset_byte) {
