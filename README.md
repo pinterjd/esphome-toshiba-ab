@@ -386,6 +386,83 @@ settled. It never sends setting frames itself.
 | `setting_mode_settle_time` | `60s` | Wait after the first status following the session's exit. |
 | `intake_air_valid_range` | `{min: 0, max: 45}` | Valid TA and regular temperature report range, °C ([above](#read-unit-sensors-service-monitor-codes)). |
 | `sensors:` … `valid_range` | open | Per-entry valid range in published units. |
+| `restore_power_after_setting_mode` | `true` | Turn the unit back on after a session if it was on before. |
+| `restore_power_switch` | none | Optional switch to turn the restore off at runtime (restores to on by default). |
+| `uncommanded_off_window` | `20min` | Wall-head bus without a hint: how recent an off may be to count as "on before". |
+| `setting_mode_hint` | none | Id of a binary sensor mirroring another board's `setting_mode`. |
+| `setting_mode_hint_status` | none | Id of that provider's status binary sensor (online/offline). |
+
+#### Turning the unit back on
+
+The board remembers whether its unit was on when the session started, and turns the unit back on
+(power only, as Home Assistant would) once the guard clears: after the exit marker, the first status
+and the settle time. Back-to-back sessions keep the first session's snapshot. The restore is
+confirmed by an ACK and a status with power on within 30 s. Without power on it is retried once,
+then given up with a WARN. With no ACK, or an `A3` reply, the unit may be in a new session: the guard
+returns and the restore waits for that session's exit, once (up to 30 minutes). A power command from
+any other remote, a power or mode change from Home Assistant, or turning `restore_power_switch` off
+cancels a pending restore. The restore is not sent after a failsafe clear.
+
+A wall head on its own bus never sees the session start. There, without a hint, the board infers
+"on before" at the exit marker: the unit is off now, it turned off within `uncommanded_off_window`
+before the marker, and no power-off was commanded on the bus (by this board or any wired remote).
+**An IR remote's power-off is not visible on the bus, so one in that window is undone.** The log says
+so at INFO when it infers.
+
+To avoid that, give the wall-head board the air handler board's `setting_mode` as a hint. The hint
+turning on acts like a local enter frame: it starts the guard and takes the snapshot, so an earlier
+IR power-off stays off. The hint turning off counts as an exit marker only if the local bus hasn't
+shown one, and the unit is turned back on only after this bus shows its own exit (`10/62` or the
+master's `95`/`98` re-init, then status). A hint that sends nothing for 60 s, or whose provider
+status is off, is ignored, and the board falls back to inference. While the hint works but showed
+no session, an exit marker doesn't infer anything. Don't add filters to the mirrored sensor: the
+component adds its own to see every packet.
+
+```yaml
+# Air handler board (provider)
+udp:
+packet_transport:
+  platform: udp
+  encryption:                   # the provider encrypts; it answers pings itself
+    key: !secret transport_key
+  binary_sensors:
+    - air_handler_setting_mode
+climate:
+  - platform: toshiba_ab
+    setting_mode:
+      id: air_handler_setting_mode
+      name: Setting Mode
+
+# Wall-head board (consumer)
+udp:
+packet_transport:
+  platform: udp
+  ping_pong_enable: true        # needed for the status sensor
+  ping_pong_recycle_time: 30s   # offline after about a minute (default 600s)
+  providers:
+    # The provider's esphome name.
+    - name: toshiba-air-handler
+      encryption:
+        key: !secret transport_key
+binary_sensor:
+  - platform: packet_transport
+    provider: toshiba-air-handler
+    id: air_handler_setting_mode_hint
+    remote_id: air_handler_setting_mode
+  - platform: packet_transport
+    provider: toshiba-air-handler
+    type: status
+    id: air_handler_online
+climate:
+  - platform: toshiba_ab
+    setting_mode_hint: air_handler_setting_mode_hint
+    setting_mode_hint_status: air_handler_online
+```
+
+Tested with `esphome config` on ESPHome 2026.11.0. packet_transport resends every binary sensor at
+each `update_interval` (15 s by default) as well as on change, so the 60 s staleness limit allows
+three missed updates. The consumer needs no `encryption:` of its own, and the provider needs no
+`ping_pong_enable`.
 
 ### Send custom raw frames from YAML
 

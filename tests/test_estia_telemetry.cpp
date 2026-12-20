@@ -3219,6 +3219,8 @@ const char *const HEAD_STATUS_OFF =
 const char *const HEAD_TA_GARBAGE = "A0 00 1A 0D 00 08 03 00 40 00 EF 00 80 00 2C FF E1 6C 01";
 }  // namespace setting_frames
 
+static bool feed_frame(TestEstia &unit, const DataFrame &f) { return unit.receive_data_frame(&f); }
+
 static bool feed(TestEstia &unit, const char *wire) {
   const auto f = hm_wire_frame(hex_bytes(wire));
   return unit.receive_data_frame(&f);
@@ -3547,6 +3549,348 @@ static void plausibility_checks() {
   }
 }
 
+// Status with the power bit set or cleared, from a captured HM status (wire
+// byte 11 is the mode/power byte; its bit 0 is power).
+static DataFrame status_with_power(const char *captured, bool on) {
+  auto wire = hex_bytes(captured);
+  wire.resize(wire.size() - 2);
+  wire[11] = on ? (wire[11] | 0x01) : (wire[11] & ~0x01);
+  return hm_wire_frame(hm_wrap(wire));
+}
+
+// The board's power commands in the write queue (classic 11 .. 41 0x).
+static unsigned power_commands(const TestEstia &unit, bool on) {
+  auto q = unit.write_queue_;
+  unsigned n = 0;
+  for (; !q.empty(); q.pop()) {
+    const auto &f = q.front();
+    if (f.opcode1 == OPCODE_PARAMETER && f.data_length >= 3 && f.data[1] == 0x41 && (f.data[2] & 1) == on)
+      ++n;
+  }
+  return n;
+}
+
+// The master's classic 4-byte ACK of the board's power command, with the
+// command tracked as it is once transmitted.
+static void ack_power(TestEstia &unit) {
+  auto q = unit.write_queue_;
+  for (; !q.empty(); q.pop()) {
+    if (q.front().opcode1 == OPCODE_PARAMETER)
+      unit.last_unconfirmed_command_ = q.front();
+  }
+  assert(unit.last_unconfirmed_command_.has_value());
+  const uint8_t m = unit.master_address_, r = unit.remote_address_;
+  const auto ack = hm_wire_frame(
+      {m, r, 0x18, 0x04, 0x80, 0xA1, 0x00, 0x41, uint8_t(m ^ r ^ 0x18 ^ 0x04 ^ 0x80 ^ 0xA1 ^ 0x00 ^ 0x41)});
+  assert(unit.receive_data_frame(&ack));
+  assert(unit.restore_acked_);
+}
+
+static void settle(TestEstia &unit) {
+  assert(unit.setting_guard_ == TestEstia::SettingGuard::SETTLING);
+  unit.setting_mode_tick_(unit.setting_guard_phase_ms_ + unit.setting_mode_settle_ms_);
+  assert(!unit.setting_guard_active_());
+}
+
+static void power_restore_checks() {
+  using namespace setting_frames;
+  const auto awsu52_on = hm_wire_frame(hex_bytes("A0 00 11 08 00 00 40 08 00 00 41 03 AE 3A"));
+  assert(awsu52_on.validate_hm_crc16());
+
+  // Air handler: two back-to-back sessions; the first session's snapshot is
+  // kept and exactly one restore is sent after the last settle.
+  auto air_handler = [&](TestEstia &unit, bool cancel_with_awsu52) {
+    hm_monitor_setup(unit);
+    assert(feed_frame(unit, status_with_power(AH_STATUS_OFF, true)));
+    assert(unit.unit_power_known_ && unit.unit_power_on_);
+    for (const char *w : {ENTER_10_61, ENTER_12_61, ENTER_12_64, WAITING, CONFIRM, CONFIRM_REPLY, DN_WRITE,
+                          DN_WRITE_REPLY, EXIT_12_62, EXIT_10_62, MASTER_EXIT_ECHO, REINIT_95})
+      assert(feed(unit, w));
+    assert(unit.snapshot_valid_ && unit.snapshot_on_);
+    assert(feed(unit, AH_STATUS_OFF));
+    assert(!unit.unit_power_on_);
+    // Session 2 during settle: the snapshot (on) is kept, not retaken (off).
+    for (const char *w : {ENTER_10_61, DN_WRITE, DN_WRITE_REPLY, EXIT_10_62, MASTER_EXIT_ECHO, REINIT_95})
+      assert(feed(unit, w));
+    assert(unit.snapshot_on_ && unit.snapshot_reason_ == TestEstia::RestoreReason::SNAPSHOT);
+    assert(feed(unit, AH_STATUS_OFF));
+    if (cancel_with_awsu52)
+      assert(unit.receive_data_frame(&awsu52_on));
+    assert(power_commands(unit, true) == 0);
+    settle(unit);
+  };
+  {
+    TestEstia unit;
+    air_handler(unit, false);
+    assert(power_commands(unit, true) == 1 && unit.restore_in_flight_);
+    assert(power_commands(unit, false) == 0);
+    // No monitor query while the restore is in flight.
+    unit.enqueue_sensor_query_(0x02);
+    unit.last_sensor_query_ms_ = millis() - MONITOR_QUERY_SPACING_MS;
+    const size_t queued = unit.write_queue_.size();
+    unit.drain_sensor_query_queue_();
+    assert(unit.write_queue_.size() == queued);
+    ack_power(unit);
+    assert(feed_frame(unit, status_with_power(AH_STATUS_OFF, true)));
+    assert(!unit.restore_in_flight_ && !unit.restore_pending_ && !unit.snapshot_valid_);
+    unit.setting_mode_tick_(unit.restore_sent_ms_ + 60000);
+    assert(power_commands(unit, true) == 1);
+  }
+  {
+    // A replayed AWSU52 power-on before the restore cancels it.
+    TestEstia unit;
+    air_handler(unit, true);
+    assert(power_commands(unit, true) == 0 && !unit.restore_pending_ && !unit.snapshot_valid_);
+  }
+  {
+    TestEstia unit;
+    unit.set_restore_power_after_setting_mode(false);
+    air_handler(unit, false);
+    assert(power_commands(unit, true) == 0);
+  }
+  {
+    // The switch off cancels; on again only affects later sessions.
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    assert(feed_frame(unit, status_with_power(AH_STATUS_OFF, true)));
+    assert(feed(unit, ENTER_10_61));
+    unit.set_restore_power_switch_state(false);
+    assert(!unit.snapshot_on_);
+    unit.set_restore_power_switch_state(true);
+    assert(feed(unit, EXIT_10_62) && feed(unit, AH_STATUS_OFF));
+    settle(unit);
+    assert(power_commands(unit, true) == 0);
+  }
+  {
+    // ACKed but the unit stays off: one retry, then give up.
+    TestEstia unit;
+    air_handler(unit, false);
+    ack_power(unit);
+    unit.write_queue_ = {};  // transmitted
+    unit.setting_mode_tick_(unit.restore_sent_ms_ + 30000);
+    assert(power_commands(unit, true) == 1 && unit.restore_attempts_ == 2);
+    ack_power(unit);
+    unit.write_queue_ = {};
+    unit.setting_mode_tick_(unit.restore_sent_ms_ + 30000);
+    assert(!unit.restore_in_flight_ && !unit.restore_pending_ && power_commands(unit, true) == 0);
+    assert(!unit.setting_guard_active_());
+  }
+  {
+    // No ACK: maybe a new session. The guard comes back and the restore
+    // waits for the next exit; a second failure gives up.
+    TestEstia unit;
+    air_handler(unit, false);
+    unit.setting_mode_tick_(unit.restore_sent_ms_ + 30000);
+    assert(unit.setting_guard_ == TestEstia::SettingGuard::IN_SESSION && unit.restore_pending_);
+    assert(!unit.restore_in_flight_ && power_commands(unit, true) == 1);
+    unit.write_queue_ = {};  // transmitted
+    assert(feed(unit, EXIT_10_62) && feed(unit, AH_STATUS_OFF));
+    settle(unit);
+    assert(power_commands(unit, true) == 1 && unit.restore_in_flight_);
+    unit.setting_mode_tick_(unit.restore_sent_ms_ + 30000);
+    assert(!unit.restore_pending_ && !unit.restore_in_flight_ && !unit.setting_guard_active_());
+  }
+  {
+    // An A3 to the restore: the same as no ACK.
+    TestEstia unit;
+    air_handler(unit, false);
+    assert(feed(unit, AH_A3));
+    assert(unit.setting_guard_ == TestEstia::SettingGuard::IN_SESSION && unit.restore_pending_);
+    // The 30-minute failsafe cancels it.
+    unit.setting_guard_since_ms_ = millis() - 30 * 60 * 1000;
+    unit.setting_mode_tick_(millis());
+    assert(!unit.setting_guard_active_() && !unit.restore_pending_ && power_commands(unit, true) == 1);
+  }
+
+  // Wall-head bus: the session shows only at its exit, so power is inferred.
+  auto head = [&](TestEstia &unit) {
+    unit.set_frame_format(FrameFormat::HM);
+    unit.set_master_address(0x03);
+    unit.set_remote_address(0x40);
+    unit.set_autonomous(false);
+    unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
+    unit.announce_ack_received_ = true;
+    unit.read_only_ = false;
+    unit.target_temperature = 22.0f;
+    assert(feed_frame(unit, status_with_power(HEAD_STATUS_OFF, true)));
+  };
+  const auto head_reinit = hm_wire_frame(hm_wrap(hex_bytes("A0 00 95 0B 00 08 03 00 F0 96 84 9C E7 00 10")));
+  auto head_session = [&](TestEstia &unit) {
+    // TA/TCJ answer FF E1 while the unit is stopped.
+    unit.last_sensor_query_id_ = 0x02;
+    unit.sensor_query_outstanding_ = true;
+    assert(feed(unit, HEAD_TA_GARBAGE));
+    assert(feed(unit, HEAD_EXIT_ECHO));
+    assert(unit.setting_guard_ == TestEstia::SettingGuard::EXITED);
+    // Polling stops from the exit marker to settle.
+    unit.enqueue_sensor_query_(0x02);
+    unit.last_sensor_query_ms_ = millis() - MONITOR_QUERY_SPACING_MS;
+    unit.drain_sensor_query_queue_();
+    assert(unit.write_queue_.empty());
+    assert(unit.receive_data_frame(&head_reinit));
+    assert(feed(unit, HEAD_STATUS_OFF));
+    settle(unit);
+  };
+  {
+    TestEstia unit;
+    head(unit);
+    assert(feed(unit, HEAD_STATUS_OFF));  // stopped, nothing commanded
+    head_session(unit);
+    assert(power_commands(unit, true) == 1);
+    assert(unit.snapshot_reason_ == TestEstia::RestoreReason::INFERRED);
+  }
+  {
+    // Off by the board's own HA command: not restored.
+    TestEstia unit;
+    head(unit);
+    unit.tcc_state.power = 1;
+    auto call = unit.make_call();
+    call.set_mode(climate::CLIMATE_MODE_OFF);
+    call.perform();
+    assert(power_commands(unit, false) == 1);
+    unit.write_queue_ = {};
+    assert(feed(unit, HEAD_STATUS_OFF));
+    head_session(unit);
+    assert(power_commands(unit, true) == 0);
+  }
+  {
+    // An off followed by another remote's 0x41 power-off: not restored.
+    TestEstia unit;
+    head(unit);
+    assert(feed(unit, HEAD_STATUS_OFF));
+    const auto remote_off = hm_wire_frame(hm_wrap(hex_bytes("A0 00 11 08 00 00 42 08 03 00 41 02")));
+    assert(unit.receive_data_frame(&remote_off));
+    head_session(unit);
+    assert(power_commands(unit, true) == 0);
+  }
+  {
+    // An off longer ago than uncommanded_off_window: not restored.
+    TestEstia unit;
+    head(unit);
+    assert(feed(unit, HEAD_STATUS_OFF));
+    unit.unit_off_ms_ = millis() - 20 * 60 * 1000 - 1000;
+    head_session(unit);
+    assert(power_commands(unit, true) == 0);
+  }
+  {
+    TestEstia unit;
+    unit.set_restore_power_after_setting_mode(false);
+    head(unit);
+    assert(feed(unit, HEAD_STATUS_OFF));
+    head_session(unit);
+    assert(power_commands(unit, true) == 0);
+  }
+
+  // Wall head with the air handler's setting_mode as a hint.
+  struct Hinted {
+    TestEstia unit;
+    binary_sensor::BinarySensor hint, provider;
+  };
+  auto hinted = [&](Hinted &h) {
+    head(h.unit);
+    h.unit.set_setting_mode_hint(&h.hint);
+    h.unit.set_setting_mode_hint_status(&h.provider);
+    h.provider.publish_state(true);
+    h.hint.publish_state(false);
+    h.unit.setting_mode_tick_(millis());
+    assert(h.unit.hint_usable_);
+  };
+  auto local_exit = [&](TestEstia &unit) {
+    assert(feed(unit, HEAD_EXIT_ECHO));
+    assert(unit.receive_data_frame(&head_reinit));
+    assert(feed(unit, HEAD_STATUS_OFF));
+    settle(unit);
+  };
+  {
+    // The guard starts at the hint, the snapshot comes from it, and the
+    // restore follows the local exit.
+    Hinted h;
+    hinted(h);
+    h.hint.publish_state(true);
+    assert(h.unit.setting_guard_ == TestEstia::SettingGuard::IN_SESSION);
+    assert(h.unit.snapshot_on_ && h.unit.snapshot_reason_ == TestEstia::RestoreReason::HINT);
+    h.unit.enqueue_sensor_query_(0x02);
+    h.unit.enqueue_sensor_query_(0x03);
+    h.unit.last_sensor_query_ms_ = millis() - MONITOR_QUERY_SPACING_MS;
+    h.unit.drain_sensor_query_queue_();
+    assert(h.unit.write_queue_.empty());
+    assert(feed(h.unit, HEAD_STATUS_OFF));
+    h.hint.publish_state(false);
+    assert(h.unit.setting_guard_ == TestEstia::SettingGuard::EXITED);
+    local_exit(h.unit);
+    assert(power_commands(h.unit, true) == 1);
+  }
+  {
+    // Hint off and status alone never turn the unit on.
+    Hinted h;
+    hinted(h);
+    h.hint.publish_state(true);
+    assert(feed(h.unit, HEAD_STATUS_OFF));
+    h.hint.publish_state(false);
+    assert(feed(h.unit, HEAD_STATUS_OFF));
+    settle(h.unit);
+    assert(power_commands(h.unit, true) == 0);
+  }
+  {
+    // An IR-style off before the hint is not restored: the hint replaces
+    // inference.
+    Hinted h;
+    hinted(h);
+    assert(feed(h.unit, HEAD_STATUS_OFF));
+    h.unit.unit_off_ms_ = millis() - 20000;
+    h.hint.publish_state(true);
+    assert(!h.unit.snapshot_on_);
+    h.hint.publish_state(false);
+    local_exit(h.unit);
+    assert(power_commands(h.unit, true) == 0);
+  }
+  {
+    // The unit stopped just before the hint arrived: still "on before".
+    Hinted h;
+    hinted(h);
+    assert(feed(h.unit, HEAD_STATUS_OFF));
+    h.hint.publish_state(true);
+    assert(h.unit.snapshot_on_);
+  }
+  {
+    // A repeat of the same value keeps the hint fresh; silence for 60 s
+    // makes it stale.
+    Hinted h;
+    hinted(h);
+    h.unit.hint_update_ms_ = millis() - 59000;
+    h.hint.publish_state(false);
+    h.unit.setting_mode_tick_(millis());
+    assert(h.unit.hint_usable_ && millis() - h.unit.hint_update_ms_ < 1000);
+    h.unit.hint_update_ms_ = millis() - 60000;
+    h.unit.setting_mode_tick_(millis());
+    assert(!h.unit.hint_usable_);
+    // Stale (the provider fell silent, so no "on" arrived): the local exit
+    // marker falls back to inference, as without a hint.
+    assert(feed(h.unit, HEAD_STATUS_OFF));
+    head_session(h.unit);
+    assert(power_commands(h.unit, true) == 1);
+    assert(h.unit.snapshot_reason_ == TestEstia::RestoreReason::INFERRED);
+  }
+  {
+    // A usable hint that never showed a session: no inference.
+    Hinted h;
+    hinted(h);
+    assert(feed(h.unit, HEAD_STATUS_OFF));
+    head_session(h.unit);
+    assert(power_commands(h.unit, true) == 0);
+  }
+  {
+    // Provider offline: unusable.
+    Hinted h;
+    hinted(h);
+    h.provider.publish_state(false);
+    h.unit.setting_mode_tick_(millis());
+    assert(!h.unit.hint_usable_);
+    h.hint.publish_state(true);
+    assert(!h.unit.setting_guard_active_());
+  }
+}
+
 int main() {
   zone_mode_capability_checks();
   new (&App) Application();
@@ -3585,6 +3929,7 @@ int main() {
   hm_monitor_checks();
   setting_mode_checks();
   plausibility_checks();
+  power_restore_checks();
   TestEstia unit;
   unit.set_frame_format(FrameFormat::A0);
   ToshibaAbEstiaZoneClimate z1(&unit), z2(&unit, 2);

@@ -12,7 +12,7 @@ work = root / "work"
 work.mkdir(exist_ok=True)
 
 
-def generate(temp, index, climate):
+def generate(temp, index, climate, extra=None):
     build = temp / f"build-{index}"
     config = {
         "esphome": {"name": "monitor-config-test", "build_path": str(build)},
@@ -20,6 +20,7 @@ def generate(temp, index, climate):
         "external_components": [{"source": {"type": "local", "path": str(root / "components")}}],
         "uart": {"port": "/dev/null", "baud_rate": 2400, "parity": "EVEN"},
         "climate": [{"platform": "toshiba_ab", "name": "AC", **climate}],
+        **(extra or {}),
     }
     path = temp / f"case-{index}.yaml"
     path.write_text(yaml.safe_dump(config))
@@ -65,4 +66,22 @@ with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
     assert "set_last_polled_sensor_valid_range(NAN, 90.0f)" in source
     assert source.count("set_last_polled_sensor_valid_range") == 2
     assert "set_intake_air_valid_range" not in generate(temp, 6, {"frame_format": "hm"})
+    # Power restore: defaults emit nothing; options and the hint are passed
+    # through, and the hint turns on the binary sensor filter support.
+    source = generate(temp, 7, {"frame_format": "hm"})
+    for setter in ("set_restore_power_after_setting_mode", "set_uncommanded_off_window", "set_restore_power_switch",
+                   "set_setting_mode_hint"):
+        assert setter not in source, setter
+    source = generate(temp, 8, {"frame_format": "hm", "restore_power_after_setting_mode": False,
+                                "uncommanded_off_window": "5min", "restore_power_switch": "Restore Power",
+                                "setting_mode_hint": "hint", "setting_mode_hint_status": "provider"},
+                      {"binary_sensor": [{"platform": "template", "id": "hint"},
+                                         {"platform": "template", "id": "provider"}]})
+    assert "set_restore_power_after_setting_mode(false)" in source
+    assert "set_uncommanded_off_window(300000)" in source
+    assert "set_restore_power_switch(" in source
+    assert "RESTORE_DEFAULT_ON" in source
+    assert "set_setting_mode_hint(hint)" in source and "set_setting_mode_hint_status(provider)" in source
+    defines = (temp / "build-8/src/esphome/core/defines.h").read_text()
+    assert "#define USE_BINARY_SENSOR_FILTER" in defines
 print("Monitor configuration checks passed")

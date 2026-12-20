@@ -1266,6 +1266,18 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   // On while a wired remote's field-setting session runs or settles.
   void set_setting_mode_binary_sensor(binary_sensor::BinarySensor *sensor) { setting_mode_binary_sensor_ = sensor; }
   void set_setting_mode_settle_time(uint32_t ms) { setting_mode_settle_ms_ = ms; }
+  void set_restore_power_after_setting_mode(bool enabled) { restore_power_enabled_ = enabled; }
+  void set_uncommanded_off_window(uint32_t ms) { uncommanded_off_window_ms_ = ms; }
+  void set_restore_power_switch(switch_::Switch *sw) { restore_power_switch_ = sw; }
+  void set_restore_power_switch_state(bool on);
+  // Hint from another board's setting_mode; status is the provider's
+  // packet_transport status sensor (optional).
+  void set_setting_mode_hint(binary_sensor::BinarySensor *hint);
+  void set_setting_mode_hint_status(binary_sensor::BinarySensor *status) { setting_mode_hint_status_ = status; }
+  void note_setting_mode_hint_update() {
+    hint_update_ms_ = millis();
+    hint_updated_ = true;
+  }
   // HM monitor temperatures: whole °F (UL models, default) or whole °C.
   void set_monitor_temperature_celsius(bool celsius) { monitor_temperature_celsius_ = celsius; }
   // Valid TA (and regular temperature report) range, °C; default 0-45.
@@ -1467,6 +1479,46 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void setting_guard_tick_(uint32_t now);
   void setting_guard_clear_(uint32_t now, bool settled);
   void note_monitor_busy_(uint8_t id);
+
+  // Power restore after a setting session (setting_mode.cpp).
+  enum class RestoreReason : uint8_t { SNAPSHOT = 0, HINT = 1, INFERRED = 2 };
+  bool restore_power_enabled_{true};
+  bool restore_power_switch_on_{true};
+  bool snapshot_valid_{false};
+  bool snapshot_on_{false};
+  RestoreReason snapshot_reason_{RestoreReason::SNAPSHOT};
+  bool local_exit_seen_{false};    // local 10/62 or 95/98 during this guard
+  bool restore_pending_{false};    // send at the next normal clear
+  bool restore_in_flight_{false};  // sent, awaiting ACK and status power 1
+  bool restore_acked_{false};
+  bool restore_reentered_{false};  // re-entered the guard once after no ACK / A3
+  uint8_t restore_attempts_{0};
+  uint32_t restore_sent_ms_{0};
+  bool unit_power_known_{false};
+  bool unit_power_on_{false};
+  bool unit_off_seen_{false};
+  uint32_t unit_off_ms_{0};  // last on->off change in status
+  bool commanded_off_seen_{false};
+  uint32_t commanded_off_ms_{0};  // last 0x41 power-off on the bus or from HA
+  uint32_t uncommanded_off_window_ms_{20UL * 60UL * 1000UL};
+  switch_::Switch *restore_power_switch_{nullptr};
+  // setting_mode_hint: a mirror of another board's setting_mode.
+  binary_sensor::BinarySensor *setting_mode_hint_{nullptr};
+  binary_sensor::BinarySensor *setting_mode_hint_status_{nullptr};
+  uint32_t hint_update_ms_{0};
+  bool hint_updated_{false};
+  bool hint_usable_{false};
+  void take_power_snapshot_(RestoreReason reason, uint32_t now);
+  void infer_power_snapshot_(uint32_t now);
+  void observe_power_(const DataFrame *frame, bool from_master);
+  void finish_setting_session_(uint32_t now, bool settled);
+  void send_power_restore_(uint32_t now);
+  void restore_not_acknowledged_(const char *why);
+  void cancel_power_restore_(const char *reason);
+  void restore_tick_(uint32_t now);
+  bool hint_usable_now_(uint32_t now) const;
+  void on_setting_mode_hint_(bool on);
+  void setting_mode_tick_(uint32_t now);
   // Last published states; empty until the first decoded value, so that
   // value is published even when it is false (otherwise HA shows Unknown).
   optional<bool> filter_alert_state_;
@@ -1802,6 +1854,15 @@ class ToshibaAbEstiaNightSetbackSwitch : public switch_::Switch, public Componen
 class ToshibaAbEstiaSilentModeSwitch : public switch_::Switch, public Component {
  public:
   ToshibaAbEstiaSilentModeSwitch(ToshibaAbClimate *climate) { climate_ = climate; }
+ protected:
+  void write_state(bool state) override;
+  ToshibaAbClimate *climate_;
+};
+
+class ToshibaAbRestorePowerSwitch : public switch_::Switch, public Component {
+ public:
+  ToshibaAbRestorePowerSwitch(ToshibaAbClimate *climate) { climate_ = climate; }
+
  protected:
   void write_state(bool state) override;
   ToshibaAbClimate *climate_;

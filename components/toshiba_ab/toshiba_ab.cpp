@@ -442,6 +442,8 @@ void ToshibaAbClimate::handle_pending_command_ack_(const DataFrame *frame) {
   }
 
   if (this->is_ack_for_pending_command_(frame)) {
+    if (this->restore_in_flight_)
+      this->restore_acked_ = true;
     ESP_LOGD(TAG, "Command ACK received for opcode 0x%02X after %u attempt(s)",
              command_opcode_for_ack_log(*this->last_unconfirmed_command_),
              static_cast<unsigned>(this->last_unconfirmed_command_attempts_));
@@ -1289,7 +1291,7 @@ void ToshibaAbClimate::drain_sensor_query_queue_() {
   if (format == FrameFormat::NORMAL || format == FrameFormat::HM) {
     const uint32_t now = millis();
     if (now - this->last_sensor_query_ms_ < MONITOR_QUERY_SPACING_MS || this->setting_guard_active_() ||
-        this->monitor_busy_active_(now))
+        this->monitor_busy_active_(now) || this->restore_in_flight_)
       return;
   }
 
@@ -1474,6 +1476,15 @@ void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
              frame->source, this->master_address_, prev_id);
     this->sensor_query_outstanding_ = false;
     this->last_sensor_query_id_     = 0xFF;
+    return;
+  }
+
+  // An A3 while a power restore awaits its ACK answers the restore (monitor
+  // queries are held then): the unit is busy, possibly in a new session.
+  if (this->restore_in_flight_ && frame->dest == this->remote_address_ && frame->data_length >= 6 &&
+      ((frame->is_hm_wrapped() && frame->data[0] == 0xEF && frame->data[5] == 0xA3) ||
+       (!frame->is_hm_wrapped() && frame->data[1] == 0xEF && frame->data[4] == 0xA3))) {
+    this->restore_not_acknowledged_("A3 busy reply");
     return;
   }
 
@@ -2132,10 +2143,15 @@ void ToshibaAbClimate::setup() {
       }
     }
   }
-  if (this->setting_guard_active_())
-    this->setting_guard_tick_(millis());
+  if (this->setting_guard_applies_())
+    this->setting_mode_tick_(millis());
 });
   this->publish_setting_mode_(false);
+  // Restore-power switch: restored state, default on.
+  if (this->restore_power_switch_ != nullptr) {
+    this->restore_power_switch_on_ = this->restore_power_switch_->get_initial_state_with_restore_mode().value_or(true);
+    this->restore_power_switch_->publish_state(this->restore_power_switch_on_);
+  }
   // Ensure the read-only switch reports its initial state on startup (default OFF)
   if (this->read_only_switch_)
     this->read_only_switch_->publish_state(this->read_only_);
@@ -3954,6 +3970,15 @@ void ToshibaAbClimate::control(const climate::ClimateCall &call) {
     return;
   }
 
+  if (this->setting_guard_applies_() && call.get_mode().has_value()) {
+    // A power or mode request from HA overrides a pending restore, even
+    // when the guard drops it; turning off counts as a commanded off.
+    this->cancel_power_restore_("power/mode change from Home Assistant");
+    if (*call.get_mode() == climate::CLIMATE_MODE_OFF) {
+      this->commanded_off_seen_ = true;
+      this->commanded_off_ms_ = millis();
+    }
+  }
   if (this->setting_guard_active_() && this->setting_guard_applies_()) {
     ESP_LOGW(TAG, "Setting mode active, command not sent");
     this->publish_state();  // Show the unit's actual state, not the dropped change.

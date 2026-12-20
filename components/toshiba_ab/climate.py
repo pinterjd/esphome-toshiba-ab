@@ -88,6 +88,11 @@ def _valid_range(default_min=None, default_max=None):
 
     return validate
 CONF_SETTING_MODE_SETTLE_TIME = "setting_mode_settle_time"
+CONF_RESTORE_POWER_AFTER_SETTING_MODE = "restore_power_after_setting_mode"
+CONF_RESTORE_POWER_SWITCH = "restore_power_switch"
+CONF_UNCOMMANDED_OFF_WINDOW = "uncommanded_off_window"
+CONF_SETTING_MODE_HINT = "setting_mode_hint"
+CONF_SETTING_MODE_HINT_STATUS = "setting_mode_hint_status"
 CONF_READ_ONLY = "read_only"
 CONF_PING = "ping"
 
@@ -196,6 +201,9 @@ ToshibaAbVentSwitch =  toshiba_ab_ns.class_(
     "ToshibaAbVentSwitch", switch.Switch, cg.Component
 )
 
+ToshibaAbRestorePowerSwitch = toshiba_ab_ns.class_(
+    "ToshibaAbRestorePowerSwitch", switch.Switch, cg.Component
+)
 ToshibaAbReadOnlySwitch = toshiba_ab_ns.class_(
     "ToshibaAbReadOnlySwitch", switch.Switch, cg.Component
 )
@@ -644,6 +652,17 @@ CONFIG_SCHEMA = cv.All(
         # Valid TA and regular temperature report range, °C (Normal/HM).
         cv.Optional(CONF_INTAKE_AIR_VALID_RANGE, default={}): _valid_range(0.0, 45.0),
         cv.Optional(CONF_SETTING_MODE_SETTLE_TIME, default="60s"): cv.positive_time_period_milliseconds,
+        # Turn the unit back on after a setting session if it was on before (Normal/HM).
+        cv.Optional(CONF_RESTORE_POWER_AFTER_SETTING_MODE, default=True): cv.boolean,
+        cv.Optional(CONF_RESTORE_POWER_SWITCH): cv.maybe_simple_value(
+            switch.switch_schema(ToshibaAbRestorePowerSwitch, default_restore_mode="RESTORE_DEFAULT_ON"),
+            key=CONF_NAME,
+        ),
+        # Wall-head bus without a hint: an off this recent before the exit marker counts as "on before".
+        cv.Optional(CONF_UNCOMMANDED_OFF_WINDOW, default="20min"): cv.positive_time_period_milliseconds,
+        # Another board's setting_mode, mirrored (e.g. packet_transport), and its provider status.
+        cv.Optional(CONF_SETTING_MODE_HINT): cv.use_id(binary_sensor.BinarySensor),
+        cv.Optional(CONF_SETTING_MODE_HINT_STATUS): cv.use_id(binary_sensor.BinarySensor),
         cv.Optional(CONF_READ_ONLY, default=False): cv.boolean,
         cv.Optional(CONF_PING, default=True): cv.boolean,
         cv.Optional(CONF_SENSORS, default=[]): cv.ensure_list(SENSOR_ITEM_SCHEMA),
@@ -968,6 +987,21 @@ async def to_code(config):
         cg.add(var.set_setting_mode_binary_sensor(sens))
     if CONF_SETTING_MODE_SETTLE_TIME in config and config[CONF_SETTING_MODE_SETTLE_TIME].total_milliseconds != 60000:
         cg.add(var.set_setting_mode_settle_time(config[CONF_SETTING_MODE_SETTLE_TIME].total_milliseconds))
+    if not config.get(CONF_RESTORE_POWER_AFTER_SETTING_MODE, True):
+        cg.add(var.set_restore_power_after_setting_mode(False))
+    if CONF_UNCOMMANDED_OFF_WINDOW in config and config[CONF_UNCOMMANDED_OFF_WINDOW].total_milliseconds != 1200000:
+        cg.add(var.set_uncommanded_off_window(config[CONF_UNCOMMANDED_OFF_WINDOW].total_milliseconds))
+    if CONF_RESTORE_POWER_SWITCH in config:
+        sw = await switch.new_switch(config[CONF_RESTORE_POWER_SWITCH], var)
+        cg.add(var.set_restore_power_switch(sw))
+    if CONF_SETTING_MODE_HINT in config:
+        # The hint's freshness comes from a filter that sees every received value.
+        cg.add_define("USE_BINARY_SENSOR_FILTER")
+        hint = await cg.get_variable(config[CONF_SETTING_MODE_HINT])
+        cg.add(var.set_setting_mode_hint(hint))
+    if CONF_SETTING_MODE_HINT_STATUS in config:
+        status = await cg.get_variable(config[CONF_SETTING_MODE_HINT_STATUS])
+        cg.add(var.set_setting_mode_hint_status(status))
     if CONF_READ_ONLY in config:
         cg.add(var.set_read_only(config[CONF_READ_ONLY]))
     if CONF_PING in config:

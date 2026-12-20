@@ -64,6 +64,18 @@ Plausibility checks replay the wall head's `FF E1` replies to TA and TCJ
 dropped; a confirmed step is accepted), the 10-minute last-good age, an
 out-of-range external sensor falling back to TA, `valid_range` on another
 code, and the sentinel applying only to temperature codes.
+Power-restore checks replay both buses. On the air handler: two back-to-back
+sessions keep the first snapshot and send exactly one restore, confirmed by
+ACK and status; a replayed AWSU52 power-on cancels it; the option off and the
+switch off send nothing; one retry when the unit stays off; no ACK or an A3
+brings the guard back and the restore waits for the next exit, and the
+failsafe cancels it. On the wall head: an uncommanded off is inferred and
+restored, but not an off by the board's own HA command, one followed by
+another remote's power-off, or one older than the window. With a hint: the
+guard and snapshot start at the hint, an IR-style off before it stays off, a
+restore needs the local exit (never hint-off alone), repeats keep the hint
+fresh, a stale or offline hint falls back to inference, and a working hint
+that showed no session blocks inference.
 Initial binary-sensor checks verify that Filter Alert and Remote Error publish
 their first decoded value, including false, and that a 0x1C status (which does
 not carry the filter flag) publishes nothing.
