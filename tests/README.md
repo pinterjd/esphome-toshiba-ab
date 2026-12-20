@@ -110,6 +110,19 @@ Target-range checks replay a classic 0x58 with target byte 0x5A and verify the
 climate entity publishes 10.0 °C. Normal/HM accept 5–35 °C targets; TU2C keeps
 16–29 °C.
 
+Monitor-scan checks (`monitor_scan:`, built into the host tree by `tests/estia_host.yaml` and run with a
+simulated clock) replay a scan over an air-handler bus with every kind of answer (value, A2, A3 then a
+value, A3 twice, no reply, a reply that arrives after its timeout, and an unrecognised status) and a
+classic wall-head bus. They verify that only the standard monitor query is ever queued, the 2 s spacing,
+the 5 s timeout and the 10 s A3 wait, that a late reply is never credited to the next code, the exact log
+lines and counts, that regular polling is held and resumes, that no sensor, A2 back-off or A3 pause is
+touched, the abort on a `10/61` session frame (and no resume afterwards), on the stop button and on
+`read_only`, the refusals (guard active, `read_only`, already running, wrong bus, not registered) and the
+progress text. The runner then parses the captured log, dressed with ESPHome, ANSI and logger prefixes,
+with `tools/parse_monitor_scan.py` (`tests/test_monitor_scan_parser.py` also checks the script on a
+synthetic log by itself). The host tree is compiled with `-DTOSHIBA_AB_SCAN_TEST_CLOCK`, which swaps the
+scan's clock and log sink for test ones.
+
 ## Estia R32 telemetry
 
 Generate a host source tree and run the integration checks with ESPHome 2026.9.1

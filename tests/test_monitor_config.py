@@ -92,4 +92,27 @@ with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
     assert "set_setting_mode_hint(hint)" in source and "set_setting_mode_hint_status(provider)" in source
     defines = (temp / "build-8/src/esphome/core/defines.h").read_text()
     assert "#define USE_BINARY_SENSOR_FILTER" in defines
+    # monitor_scan: absent means no define, no setters and no buttons; defaults emit
+    # only the progress sensor and the two buttons; non-default range and timing
+    # are passed through.
+    source = generate(temp, 10, {"frame_format": "hm"})
+    assert "set_monitor_scan" not in source and "ToshibaAbMonitorScanButton" not in source
+    assert "USE_TOSHIBA_AB_MONITOR_SCAN" not in (temp / "build-10/src/esphome/core/defines.h").read_text()
+    source = generate(temp, 11, {"frame_format": "hm", "monitor_scan": {
+        "button": "Scan", "stop_button": "Stop Scan", "progress": "Scan Progress"}})
+    assert source.count("ToshibaAbMonitorScanButton(") == 2 and "set_monitor_scan_progress(" in source
+    assert "set_monitor_scan_range" not in source and "set_monitor_scan_timing" not in source
+    assert "#define USE_TOSHIBA_AB_MONITOR_SCAN" in (temp / "build-11/src/esphome/core/defines.h").read_text()
+    source = generate(temp, 12, {"frame_format": "hm", "monitor_scan": {
+        "button": {"name": "Scan"}, "first_code": 0x10, "last_code": 0x7F, "reply_timeout": "8s", "spacing": "3s"}})
+    assert source.count("ToshibaAbMonitorScanButton(") == 1 and "set_monitor_scan_progress" not in source
+    assert "set_monitor_scan_range(0x10, 0x7F)" in source and "set_monitor_scan_timing(8000, 3000)" in source
+    # Invalid: spacing under the 2 s monitor spacing, first_code above last_code, no button.
+    for bad in ({"button": "Scan", "spacing": "1s"}, {"button": "Scan", "first_code": 0x20, "last_code": 0x10},
+                {"button": "Scan", "reply_timeout": "0.5s"}, {"progress": "P"}):
+        try:
+            generate(temp, 13, {"frame_format": "hm", "monitor_scan": bad})
+        except subprocess.CalledProcessError:
+            continue
+        raise AssertionError(f"monitor_scan accepted {bad}")
 print("Monitor configuration checks passed")

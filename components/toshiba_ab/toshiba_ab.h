@@ -7,6 +7,9 @@
 #include "esphome/components/switch/switch.h"
 #include "esphome/components/text_sensor/text_sensor.h"
 #include "esphome/components/uart/uart.h"
+#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
+#include "esphome/components/button/button.h"
+#endif
 #include <algorithm>
 #include <array>
 #include <bitset>
@@ -560,6 +563,18 @@ inline float hm_sensor_value(uint8_t id, uint16_t raw, MonitorUnit unit) {
 static constexpr uint8_t MONITOR_BACKOFF_MISSES = 3;
 static constexpr uint32_t MONITOR_BACKOFF_INTERVAL_MS = 30UL * 60UL * 1000UL;
 static constexpr uint32_t MONITOR_QUERY_SPACING_MS = 2000;
+
+// monitor_scan: one query per code, none closer than MONITOR_QUERY_SPACING_MS.
+static constexpr uint32_t MONITOR_SCAN_REPLY_TIMEOUT_MS = 5000;
+static constexpr uint32_t MONITOR_SCAN_A3_RETRY_MS = 10000;
+#ifdef TOSHIBA_AB_SCAN_TEST_CLOCK
+// Host tests only: a simulated clock and a copy of every scan log line.
+extern uint32_t g_scan_clock_ms;
+extern std::string *g_scan_log_capture;
+inline uint32_t scan_millis() { return g_scan_clock_ms; }
+#else
+inline uint32_t scan_millis() { return millis(); }
+#endif
 
 enum class FrameFormat : uint8_t {
   NORMAL = 0,
@@ -1605,6 +1620,20 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void set_uncommanded_off_window(uint32_t ms) { uncommanded_off_window_ms_ = ms; }
   void set_restore_power_switch(switch_::Switch *sw) { restore_power_switch_ = sw; }
   void set_restore_power_switch_state(bool on);
+#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
+  // monitor_scan: query every monitor code once and log one line per code.
+  void set_monitor_scan_progress(text_sensor::TextSensor *sensor) { scan_progress_ = sensor; }
+  void set_monitor_scan_range(uint8_t first, uint8_t last) {
+    scan_.first = first;
+    scan_.last = last;
+  }
+  void set_monitor_scan_timing(uint32_t reply_timeout_ms, uint32_t spacing_ms) {
+    scan_.reply_timeout_ms = reply_timeout_ms;
+    scan_.spacing_ms = spacing_ms;
+  }
+  void start_monitor_scan();
+  void stop_monitor_scan();
+#endif
   // Hint from another board's setting_mode; status is the provider's
   // packet_transport status sensor (optional).
   void set_setting_mode_hint(binary_sensor::BinarySensor *hint);
@@ -1828,6 +1857,38 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void setting_guard_tick_(uint32_t now);
   void setting_guard_clear_(uint32_t now, bool settled);
   void note_monitor_busy_(uint8_t id);
+
+#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
+  // Monitor-code scan (monitor_scan.cpp), Normal/HM only. No per-code table:
+  // each code is logged as it finishes. Replies carry no code, so the reply
+  // is credited to scan_.code only while a query is outstanding.
+  struct MonitorScan {
+    bool active{false};
+    bool awaiting{false};  // query sent, no reply or timeout yet
+    bool retried{false};   // this code already retried once after A3
+    bool dirty{false};     // progress text needs publishing
+    uint8_t end{0};        // 0 running or never run, 1 done, 2 aborted, 3 refused
+    const char *abort_reason{nullptr};  // string literal
+    uint8_t first{0x00};
+    uint8_t last{0xFF};
+    uint8_t code{0};
+    uint16_t answered{0}, a2{0}, a3{0}, timeouts{0}, other{0};
+    uint32_t started_ms{0};
+    uint32_t query_ms{0};
+    uint32_t next_ms{0};
+    uint32_t reply_timeout_ms{MONITOR_SCAN_REPLY_TIMEOUT_MS};
+    uint32_t spacing_ms{MONITOR_QUERY_SPACING_MS};
+  } scan_;
+  bool scan_tx_ok_{false};  // set only while the scan's own query is enqueued
+  text_sensor::TextSensor *scan_progress_{nullptr};
+  const char *monitor_scan_refusal_() const;
+  void monitor_scan_tick_(uint32_t now, bool bus_can_send);
+  bool monitor_scan_reply_(const DataFrame *frame);
+  void monitor_scan_finish_code_(uint32_t now);
+  void monitor_scan_abort_(const char *reason);
+  void monitor_scan_publish_progress_(const char *text);
+  bool monitor_scan_blocks_tx_() const { return scan_.active && !scan_tx_ok_; }
+#endif
 
   // Power restore after a setting session (setting_mode.cpp).
   enum class RestoreReason : uint8_t { SNAPSHOT = 0, HINT = 1, INFERRED = 2 };
@@ -2241,6 +2302,23 @@ class ToshibaAbRestorePowerSwitch : public switch_::Switch, public Component {
   void write_state(bool state) override;
   ToshibaAbClimate *climate_;
 };
+
+#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
+class ToshibaAbMonitorScanButton : public button::Button {
+ public:
+  ToshibaAbMonitorScanButton(ToshibaAbClimate *climate, bool stop) : climate_(climate), stop_(stop) {}
+
+ protected:
+  void press_action() override {
+    if (stop_)
+      climate_->stop_monitor_scan();
+    else
+      climate_->start_monitor_scan();
+  }
+  ToshibaAbClimate *climate_;
+  bool stop_;
+};
+#endif
 
 class ToshibaAbReadOnlySwitch : public switch_::Switch, public Component {
  public:

@@ -4,6 +4,7 @@ from pathlib import Path
 import argparse
 import os
 import subprocess
+import sys
 import tempfile
 
 parser = argparse.ArgumentParser()
@@ -16,7 +17,7 @@ sources = [p for p in root.rglob("*.cpp")
 sources.append(tests / "test_estia_telemetry.cpp")
 flags = ["g++", "-std=c++20", "-DUSE_HOST", "-DESPHOME_LOG_LEVEL=0",
          "-include", str(tests / "host_gpio.h"), "-I" + str(root),
-         "-fno-access-control", "-ffunction-sections", "-fdata-sections", "-pthread"]
+         "-fno-access-control", "-DTOSHIBA_AB_SCAN_TEST_CLOCK", "-ffunction-sections", "-fdata-sections", "-pthread"]
 with tempfile.TemporaryDirectory(prefix="estia-tests-") as temp:
     def compile_source(item):
         index, source = item
@@ -28,4 +29,9 @@ with tempfile.TemporaryDirectory(prefix="estia-tests-") as temp:
         objects = list(pool.map(compile_source, enumerate(sources)))
     binary = str(Path(temp) / "test_estia_telemetry")
     subprocess.run(["g++", "-pthread", "-Wl,--gc-sections", *objects, "-o", binary], check=True)
-    subprocess.run([binary], check=True, env={**os.environ, "ESPHOME_PREFDIR": str(Path(temp) / "prefs")})
+    scan_log = Path(temp) / "monitor_scan.log"
+    subprocess.run([binary], check=True,
+                   env={**os.environ, "ESPHOME_PREFDIR": str(Path(temp) / "prefs"), "SCAN_LOG_OUT": str(scan_log)})
+    # The scan log the test captured must parse with tools/parse_monitor_scan.py.
+    subprocess.run([sys.executable, "-I", str(tests / "test_monitor_scan_parser.py"), "--log", str(scan_log)],
+                   check=True)

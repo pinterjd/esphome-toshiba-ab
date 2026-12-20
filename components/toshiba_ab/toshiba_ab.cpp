@@ -1179,6 +1179,9 @@ MonitorBackoff *ToshibaAbClimate::monitor_backoff_(uint8_t id) {
 
 bool ToshibaAbClimate::enqueue_sensor_query_(uint8_t id) {
   if (this->read_only_) return false;
+#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
+  if (this->scan_.active) return false;  // regular polling is paused during a scan
+#endif
 
   // A code that keeps answering A2 is asked at most every 30 minutes.
   MonitorBackoff *backoff = this->monitor_backoff_(id);
@@ -1289,6 +1292,9 @@ void ToshibaAbClimate::drain_sensor_query_queue_() {
   // arrives — so a stuck query never deadlocks the queue.
   if (this->sensor_query_outstanding_) return;
   if (this->pending_count_ == 0) return;
+#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
+  if (this->scan_.active) return;
+#endif
   if (this->write_queue_.size() >= WRITE_QUEUE_THROTTLE) return;
   // One Normal/HM query at a time, and no more often than every 2 s; none
   // during a setting session or for 60 s after an A3 (busy) reply. Pending
@@ -2143,7 +2149,12 @@ void ToshibaAbClimate::setup() {
   this->set_interval(1000, [this]() {
 //checks if sensor query is still outstanding every second, if there hasn't been a reply after sensor_query_timeout_ms,
 // it clears the outstanding flag so that the next sensor query can be sent
+#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
+  // The scan times its own query out.
+  if (this->sensor_query_outstanding_ && !this->scan_.active) {
+#else
   if (this->sensor_query_outstanding_) {
+#endif
     const uint32_t now = millis();
     if (now - this->last_sensor_query_ms_ > this->sensor_query_timeout_ms_) {
       this->sensor_query_outstanding_ = false;
@@ -2636,6 +2647,12 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
         }
         case OPCODE_SENSOR_VALUE:
             // sensor value received from master
+#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
+          if (this->scan_.active) {  // a running monitor scan owns every 0x1A reply
+            this->monitor_scan_reply_(frame);
+            break;
+          }
+#endif
           this->process_sensor_value_(frame);
           break;
 
@@ -3689,6 +3706,9 @@ void ToshibaAbClimate::loop() {
                             (this->data_reader.frame_format() != FrameFormat::TU2C ||
                              this->has_tu2c_quiet_time_elapsed_(now));
 
+#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
+  this->monitor_scan_tick_(scan_millis(), bus_can_send);
+#endif
   if (bus_can_send) {
     // Do not start a sensor reply timeout while transmission is held off.
     this->drain_sensor_query_queue_();
@@ -4169,6 +4189,13 @@ void ToshibaAbClimate::control(const climate::ClimateCall &call) {
       this->commanded_off_ms_ = millis();
     }
   }
+#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
+  if (this->scan_.active) {
+    ESP_LOGW(TAG, "Monitor scan running, command not sent");
+    this->publish_state();
+    return;
+  }
+#endif
   if (this->setting_guard_active_() && this->setting_guard_applies_()) {
     ESP_LOGW(TAG, "Setting mode active, command not sent");
     this->publish_state();  // Show the unit's actual state, not the dropped change.
@@ -4449,6 +4476,9 @@ void ToshibaAbClimate::set_read_only(bool en) {
 
 bool ToshibaAbClimate::enqueue_command_(const DataFrame &command) {
   if (this->read_only_) return false;
+#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
+  if (this->monitor_scan_blocks_tx_()) return false;  // a scan sends only its own queries
+#endif
 
   std::queue<DataFrame> queued = this->write_queue_;
   const size_t command_size = command.size();
@@ -4493,6 +4523,9 @@ void ToshibaAbClimate::send_estia_a0_ping_() {
 bool ToshibaAbClimate::enqueue_raw_frame_(const std::vector<uint8_t> &raw_frame) {
   if (!this->remote_address_available_ && this->is_a0_controller_frame_(raw_frame)) return false;
   if (this->read_only_) return false;
+#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
+  if (this->scan_.active) return false;  // a monitor scan sends only its own queries
+#endif
 
   std::queue<std::vector<uint8_t>> queued = this->raw_write_queue_;
   while (!queued.empty()) {

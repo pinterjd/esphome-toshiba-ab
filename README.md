@@ -374,6 +374,63 @@ uses the last accepted TA − 0.5 °C if that is under 10 minutes old, and other
 temperature. A value outside the range is never sent: with none of the three available, the report
 is skipped.
 
+### Scan every monitor code (Normal and HM)
+
+To find out which monitor codes your system answers, add a `monitor_scan:` block. Pressing its
+button asks for codes `0x00`–`0xFF` once each, with the board's ordinary monitor query, and logs
+one line per code (tag `tcc_link.scan`, INFO):
+
+```text
+SCAN code=0x19 result=ok raw=0x002B ms=118
+SCAN code=0x06 result=a2 ms=121
+SCAN code=0x2F result=timeout ms=5000
+SCAN code=0x70 result=a3 ms=130 retried=1
+SCAN code=0x41 result=other ms=125 frame=EF:00:80:00:5A:00:01
+SCAN done answered=41 a2=180 a3=0 timeout=35 other=0 elapsed=612s
+```
+
+`ok` is a value reply (`raw` is the unconverted 16-bit value), `a2` is "not available", `a3` is
+"busy" (asked again once after 10 s, then recorded), `timeout` is no reply within `reply_timeout`,
+`other` is any other reply, with its payload. Nothing is scaled or converted in these lines.
+
+| Option | Default | |
+|---|---|---|
+| `button` | required | Starts the scan. |
+| `stop_button` | none | Aborts a running scan. |
+| `progress` | none | Text sensor: `0x3A/0xFF`, `done: 41 answered`, `aborted: setting mode`, `refused: …`. |
+| `reply_timeout` | `5s` | Wait for one reply (1–60 s). |
+| `spacing` | `2s` | Minimum gap between queries (2–60 s). |
+| `first_code` / `last_code` | `0x00` / `0xFF` | Range to scan. |
+
+```yaml
+climate:
+  - platform: toshiba_ab
+    # ...
+    monitor_scan:
+      button: Scan Monitor Codes
+      stop_button: Stop Monitor Scan
+      progress: Monitor Scan Progress
+```
+
+While a scan runs the board sends nothing but its scan queries: regular monitor polling, room
+temperature reports, keep-alives and commands from Home Assistant are all held (a command from
+Home Assistant is dropped, with a warning). Scan replies are not published to any sensor and do not
+count toward the A2 back-off. The scan aborts, and does not resume, if a field-setting session
+starts, if `read_only` is turned on or if the bus format changes; it will not start while one of
+those applies, while another scan runs or before the board is registered. A reply that arrives
+after its code timed out is dropped, but one that arrives after the *next* query was sent cannot be
+told apart (replies carry no code), which is why the spacing is kept. A full
+scan of 256 codes takes about 9 minutes if every code answers promptly (about 2.1 s each), about 30
+minutes if none answers (7 s each), and at worst about 73 minutes (every code busy once, then
+silent). Keep the logger at INFO for `tcc_link.scan`, save the log, then:
+
+```sh
+python3 tools/parse_monitor_scan.py esphome.log -o scan.csv
+```
+
+writes a CSV with the code, result, raw value (hex and decimal), the raw read as whole °F in °C and
+as ÷10, and the code's name from `docs/frame_formats.md`, and prints a summary.
+
 ### Field-setting sessions (u-series VRF)
 
 Opening the field menu of an RBC-AWSU52 wired remote (to change DN settings) stops every indoor
