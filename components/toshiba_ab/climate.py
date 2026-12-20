@@ -67,6 +67,9 @@ CONF_AUTONOMOUS = "autonomous"
 CONF_ALWAYS_REPORT_TEMPERATURE = "always_report_temperature"
 CONF_INTAKE_AIR_TEMPERATURE = "intake_air_temperature"
 CONF_MONITOR_TEMPERATURE_UNIT = "monitor_temperature_unit"
+CONF_MONITOR_CODE_TABLE = "monitor_code_table"
+# MonitorUnit values in toshiba_ab.h.
+MONITOR_UNITS = {"legacy": 0, "fahrenheit": 1, "celsius": 2}
 CONF_SETTING_MODE = "setting_mode"
 CONF_INTAKE_AIR_VALID_RANGE = "intake_air_valid_range"
 CONF_VALID_RANGE = "valid_range"
@@ -643,17 +646,21 @@ CONFIG_SCHEMA = cv.All(
             device_class=DEVICE_CLASS_TEMPERATURE,
             state_class=STATE_CLASS_MEASUREMENT,
         ),
-        # HM 0x1A monitor temperatures: whole °F on UL models, whole °C on others.
-        cv.Optional(CONF_MONITOR_TEMPERATURE_UNIT, default="fahrenheit"): cv.one_of(
-            "fahrenheit", "celsius", lower=True
+        # HM 0x1A monitor temperatures: whole °F on UL models, whole °C on others;
+        # legacy (default) keeps the original raw / 2 - 15 °C decode.
+        cv.Optional(CONF_MONITOR_TEMPERATURE_UNIT, default="legacy"): cv.one_of(
+            *MONITOR_UNITS, lower=True
         ),
+        # Default scales of HM monitor codes: none (TA and TCJ as temperatures,
+        # the rest raw x scale) or the u-series VRF service manual's table.
+        cv.Optional(CONF_MONITOR_CODE_TABLE, default="none"): cv.one_of("none", "vrf_u_series", lower=True),
         # On while a wired remote's field-setting session runs or settles (Normal/HM).
         cv.Optional(CONF_SETTING_MODE): binary_sensor.binary_sensor_schema(),
         # Valid TA and regular temperature report range, °C (Normal/HM).
         cv.Optional(CONF_INTAKE_AIR_VALID_RANGE, default={}): _valid_range(0.0, 45.0),
         cv.Optional(CONF_SETTING_MODE_SETTLE_TIME, default="60s"): cv.positive_time_period_milliseconds,
         # Turn the unit back on after a setting session if it was on before (Normal/HM).
-        cv.Optional(CONF_RESTORE_POWER_AFTER_SETTING_MODE, default=True): cv.boolean,
+        cv.Optional(CONF_RESTORE_POWER_AFTER_SETTING_MODE, default=False): cv.boolean,
         cv.Optional(CONF_RESTORE_POWER_SWITCH): cv.maybe_simple_value(
             switch.switch_schema(ToshibaAbRestorePowerSwitch, default_restore_mode="RESTORE_DEFAULT_ON"),
             key=CONF_NAME,
@@ -976,8 +983,11 @@ async def to_code(config):
     if config.get(CONF_FRAME_FORMAT, "auto") in ("auto", "normal", "hm", "tu2c"):
         intake = await sensor.new_sensor(config[CONF_INTAKE_AIR_TEMPERATURE])
         cg.add(var.set_intake_air_temperature_sensor(intake))
-    if config.get(CONF_MONITOR_TEMPERATURE_UNIT) == "celsius":
-        cg.add(var.set_monitor_temperature_celsius(True))
+    unit = MONITOR_UNITS[config.get(CONF_MONITOR_TEMPERATURE_UNIT, "legacy")]
+    if unit != 0:
+        cg.add(var.set_monitor_temperature_unit(unit))
+    if config.get(CONF_MONITOR_CODE_TABLE) == "vrf_u_series":
+        cg.add(var.set_monitor_code_table_vrf(True))
     rng = config.get(CONF_INTAKE_AIR_VALID_RANGE)
     if rng is not None and (rng[CONF_MIN], rng[CONF_MAX]) != (0.0, 45.0):
         cg.add(var.set_intake_air_valid_range(
@@ -987,8 +997,8 @@ async def to_code(config):
         cg.add(var.set_setting_mode_binary_sensor(sens))
     if CONF_SETTING_MODE_SETTLE_TIME in config and config[CONF_SETTING_MODE_SETTLE_TIME].total_milliseconds != 60000:
         cg.add(var.set_setting_mode_settle_time(config[CONF_SETTING_MODE_SETTLE_TIME].total_milliseconds))
-    if not config.get(CONF_RESTORE_POWER_AFTER_SETTING_MODE, True):
-        cg.add(var.set_restore_power_after_setting_mode(False))
+    if config.get(CONF_RESTORE_POWER_AFTER_SETTING_MODE, False):
+        cg.add(var.set_restore_power_after_setting_mode(True))
     if CONF_UNCOMMANDED_OFF_WINDOW in config and config[CONF_UNCOMMANDED_OFF_WINDOW].total_milliseconds != 1200000:
         cg.add(var.set_uncommanded_off_window(config[CONF_UNCOMMANDED_OFF_WINDOW].total_milliseconds))
     if CONF_RESTORE_POWER_SWITCH in config:

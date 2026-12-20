@@ -322,7 +322,8 @@ read on a u-series VRF and the codes known only from the service manual, is in
 climate:
   - platform: toshiba_ab
     frame_format: hm
-    # monitor_temperature_unit: fahrenheit   # default; celsius for non-UL models (untested)
+    monitor_temperature_unit: fahrenheit    # u-series UL; default legacy (raw / 2 - 15 °C)
+    monitor_code_table: vrf_u_series        # default scales by code; default none
     sensors:
       - address: 0x19          # outdoor air TO (u-series VRF)
         interval: 1min
@@ -331,7 +332,7 @@ climate:
           unit_of_measurement: "°C"
           device_class: temperature
           accuracy_decimals: 1
-      - address: 0x10          # high pressure Pd; HM default scale div10
+      - address: 0x10          # high pressure Pd; div10 from the vrf_u_series table
         interval: 2min
         sensor:
           name: "High Pressure"
@@ -339,7 +340,9 @@ climate:
           accuracy_decimals: 1
 ```
 
-`scale:` is optional: `raw`, `temperature`, `div10`, `mul10`, `mul100` or a number. Codes that
+`scale:` is optional: `raw`, `temperature`, `div10`, `mul10`, `mul100` or a number. With
+`monitor_code_table: none` (the default) an omitted scale means raw × 1, except TA and TCJ, which
+are temperatures; `vrf_u_series` takes it from the u-series table. Codes that
 answer "not available" three times in a row are asked again only every 30 minutes. Single-split
 units may use a different code list (see `complete_example.yaml`); on u-series VRF, `0x61` is not
 a monitor code and outdoor air is `0x19`.
@@ -386,7 +389,7 @@ settled. It never sends setting frames itself.
 | `setting_mode_settle_time` | `60s` | Wait after the first status following the session's exit. |
 | `intake_air_valid_range` | `{min: 0, max: 45}` | Valid TA and regular temperature report range, °C ([above](#read-unit-sensors-service-monitor-codes)). |
 | `sensors:` … `valid_range` | open | Per-entry valid range in published units. |
-| `restore_power_after_setting_mode` | `true` | Turn the unit back on after a session if it was on before. |
+| `restore_power_after_setting_mode` | `false` | Turn the unit back on after a session if it was on before. |
 | `restore_power_switch` | none | Optional switch to turn the restore off at runtime (restores to on by default). |
 | `uncommanded_off_window` | `20min` | Wall-head bus without a hint: how recent an off may be to count as "on before". |
 | `setting_mode_hint` | none | Id of a binary sensor mirroring another board's `setting_mode`. |
@@ -463,6 +466,20 @@ Tested with `esphome config` on ESPHome 2026.11.0. packet_transport resends ever
 each `update_interval` (15 s by default) as well as on change, so the 60 s staleness limit allows
 three missed updates. The consumer needs no `encryption:` of its own, and the provider needs no
 `ping_pong_enable`.
+
+### Recommended settings for Toshiba Carrier u-series VRF (UL)
+
+The defaults keep the component's original behaviour for other systems. On a u-series VRF (UL
+models), set these explicitly:
+
+```yaml
+climate:
+  - platform: toshiba_ab
+    frame_format: hm
+    monitor_temperature_unit: fahrenheit     # default legacy: raw / 2 - 15 °C
+    monitor_code_table: vrf_u_series         # default none: TA/TCJ as temperatures, rest raw
+    restore_power_after_setting_mode: true   # default false
+```
 
 ### Send custom raw frames from YAML
 

@@ -424,9 +424,27 @@ inline uint8_t status_marker_offset(const DataFrame *frame) { return frame->is_h
 // 72 °F (22.2 °C). Non-UL manuals give whole °C instead (`celsius`, untested).
 // The value is treated as signed; no negative reading has been observed yet.
 // Status-frame temperatures (0x58, 0x55: raw / 2 - 35 °C) are unaffected.
-inline float hm_monitor_temperature(uint16_t raw, bool celsius) {
+// LEGACY (the default) keeps the component's original HM decode,
+// raw / 2 - 15 °C, so configurations that don't choose a unit see no change.
+enum class MonitorUnit : uint8_t { LEGACY = 0, FAHRENHEIT = 1, CELSIUS = 2 };
+
+inline float hm_monitor_temperature(uint16_t raw, MonitorUnit unit) {
   const float value = static_cast<float>(static_cast<int16_t>(raw));
-  return celsius ? value : (value - 32.0f) / 1.8f;
+  switch (unit) {
+    case MonitorUnit::FAHRENHEIT:
+      return (value - 32.0f) / 1.8f;
+    case MonitorUnit::CELSIUS:
+      return value;
+    default:
+      return value / 2.0f - 15.0f;
+  }
+}
+
+// Scale of an HM monitor code without a code table (monitor_code_table:
+// none, the default): TA and TCJ are temperatures, everything else is raw,
+// as the component has always decoded them.
+inline MonitorScale hm_monitor_generic_scale(uint8_t id) {
+  return id == 0x02 || id == 0x03 ? MonitorScale::TEMPERATURE : MonitorScale::RAW;
 }
 
 // Default scale of an HM monitor code, from the u-series (UL) service manual.
@@ -464,10 +482,10 @@ inline MonitorScale hm_monitor_default_scale(uint8_t id) {
   }
 }
 
-inline float hm_monitor_value(MonitorScale scale, uint16_t raw, bool celsius) {
+inline float hm_monitor_value(MonitorScale scale, uint16_t raw, MonitorUnit unit) {
   switch (scale) {
     case MonitorScale::TEMPERATURE:
-      return hm_monitor_temperature(raw, celsius);
+      return hm_monitor_temperature(raw, unit);
     case MonitorScale::DIV10:
       return static_cast<float>(raw) / 10.0f;
     case MonitorScale::MUL10:
@@ -479,9 +497,9 @@ inline float hm_monitor_value(MonitorScale scale, uint16_t raw, bool celsius) {
   }
 }
 
-// Value of an HM 0x1A sensor reply for `id` with its default scale.
-inline float hm_sensor_value(uint8_t id, uint16_t raw, bool celsius) {
-  return hm_monitor_value(hm_monitor_default_scale(id), raw, celsius);
+// Value of an HM 0x1A sensor reply for `id` with its u-series default scale.
+inline float hm_sensor_value(uint8_t id, uint16_t raw, MonitorUnit unit) {
+  return hm_monitor_value(hm_monitor_default_scale(id), raw, unit);
 }
 
 // A code answering A2 this many times in a row is then polled at most every
@@ -1279,7 +1297,13 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
     hint_updated_ = true;
   }
   // HM monitor temperatures: whole °F (UL models, default) or whole °C.
-  void set_monitor_temperature_celsius(bool celsius) { monitor_temperature_celsius_ = celsius; }
+  void set_monitor_temperature_unit(uint8_t unit) { monitor_unit_ = static_cast<MonitorUnit>(unit); }
+  void set_monitor_temperature_celsius(bool celsius) {
+    monitor_unit_ = celsius ? MonitorUnit::CELSIUS : MonitorUnit::FAHRENHEIT;
+  }
+  // monitor_code_table: vrf_u_series scales unscaled codes from the u-series
+  // service manual's table; none (default) decodes only TA and TCJ.
+  void set_monitor_code_table_vrf(bool vrf) { monitor_code_table_vrf_ = vrf; }
   // Valid TA (and regular temperature report) range, °C; default 0-45.
   void set_intake_air_valid_range(float min, float max) {
     intake_air_valid_min_ = min;
@@ -1462,6 +1486,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   bool setting_guard_a3_only_{false};
   bool setting_guard_ever_cleared_{false};
   bool monitor_busy_{false};
+  bool setting_session_seen_{false};  // a session frame was seen on this bus since boot
   uint32_t setting_guard_since_ms_{0};
   uint32_t setting_guard_phase_ms_{0};
   uint32_t setting_guard_cleared_ms_{0};
@@ -1482,7 +1507,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
 
   // Power restore after a setting session (setting_mode.cpp).
   enum class RestoreReason : uint8_t { SNAPSHOT = 0, HINT = 1, INFERRED = 2 };
-  bool restore_power_enabled_{true};
+  bool restore_power_enabled_{false};
   bool restore_power_switch_on_{true};
   bool snapshot_valid_{false};
   bool snapshot_on_{false};
@@ -1634,7 +1659,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   // Sensor IDs whose "not available" (A2) reply has been logged once.
   bool always_report_temperature_{false};
   float intake_air_temperature_{NAN};
-  bool monitor_temperature_celsius_{false};
+  MonitorUnit monitor_unit_{MonitorUnit::LEGACY};
+  bool monitor_code_table_vrf_{false};
   sensor::Sensor *intake_air_temperature_sensor_{nullptr};
   uint8_t tu2c_monitor_query_id_{0xFF};
   uint8_t tu2c_monitor_requester_{0xFF};

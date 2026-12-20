@@ -81,23 +81,31 @@ void __attribute__((noinline)) ToshibaAbClimate::observe_setting_session_(const 
       if (frame->dest != 0xFE)
         return;
       if (op2 == 0x61 && !from_master) {
+        this->setting_session_seen_ = true;
         this->setting_guard_enter_("10/61 from remote");
       } else if (op2 == 0x62) {
+        this->setting_session_seen_ = true;
         this->setting_guard_exit_marker_(from_master ? "10/62 from master" : "10/62 from remote");
         this->local_exit_seen_ = true;
       }
       return;
     case 0x12:  // 12 .. EF 00 61|64: session setup
-      if (!from_master && tail_len >= 4 && tail[1] == 0xEF && (tail[3] == 0x61 || tail[3] == 0x64))
+      if (!from_master && tail_len >= 4 && tail[1] == 0xEF && (tail[3] == 0x61 || tail[3] == 0x64)) {
+        this->setting_session_seen_ = true;
         this->setting_guard_enter_(tail[3] == 0x61 ? "12/61 from remote" : "12/64 from remote");
+      }
       return;
     case OPCODE_SENSOR_QUERY:  // "waiting": 17 .. EF 00 14 F5 with a countdown in place of opcode2 0x80
-      if (!from_master && op2 != 0x80 && tail_len >= 5 && tail[1] == 0xEF && tail[3] == 0x14 && tail[4] == 0xF5)
+      if (!from_master && op2 != 0x80 && tail_len >= 5 && tail[1] == 0xEF && tail[3] == 0x14 && tail[4] == 0xF5) {
+        this->setting_session_seen_ = true;
         this->setting_guard_enter_("17 waiting from remote");
+      }
       return;
     case 0x13:  // 13/80 .. EF 00 64 01: confirm
-      if (!from_master && op2 == 0x80 && tail_len >= 5 && tail[1] == 0xEF && tail[3] == 0x64 && tail[4] == 0x01)
+      if (!from_master && op2 == 0x80 && tail_len >= 5 && tail[1] == 0xEF && tail[3] == 0x64 && tail[4] == 0x01) {
+        this->setting_session_seen_ = true;
         this->setting_guard_enter_("13/64 confirm from remote");
+      }
       return;
     case OPCODE_STATUS:
     case OPCODE_EXTENDED_STATUS:
@@ -208,7 +216,7 @@ void ToshibaAbClimate::note_monitor_busy_(uint8_t id) {
   this->monitor_busy_since_ms_ = now;
   ESP_LOGD(TAG, "0x1A: sensor id=0x%02X busy (A3); monitor polling paused for %us", id,
            static_cast<unsigned>(MONITOR_BUSY_BACKOFF_MS / 1000));
-  if (this->setting_guard_ == SettingGuard::IDLE &&
+  if (this->setting_guard_ == SettingGuard::IDLE && this->setting_session_seen_ &&
       (!this->setting_guard_ever_cleared_ || now - this->setting_guard_cleared_ms_ >= SETTING_A3_ENTRY_COOLDOWN_MS)) {
     this->setting_guard_enter_("A3 busy reply to own query");
     this->setting_guard_a3_only_ = true;

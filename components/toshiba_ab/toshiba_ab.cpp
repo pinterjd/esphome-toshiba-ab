@@ -1304,8 +1304,9 @@ void ToshibaAbClimate::drain_sensor_query_queue_() {
 
 void ToshibaAbClimate::publish_polled_sensor_value_(uint8_t id, uint16_t raw, bool signed_value) {
   // On an HM bus a classic-framed reply carries the same monitor value as an
-  // HM-wrapped one; other formats keep their own decoding.
-  if (this->data_reader.frame_format() == FrameFormat::HM) {
+  // HM-wrapped one; other formats, and the legacy unit, keep the classic
+  // decoding.
+  if (this->data_reader.frame_format() == FrameFormat::HM && this->monitor_unit_ != MonitorUnit::LEGACY) {
     this->publish_hm_monitor_value_(id, raw);
     return;
   }
@@ -1385,13 +1386,13 @@ bool ToshibaAbClimate::accept_polled_value_(PolledSensor &ps, float value, uint1
 // Publish an HM monitor reply to TA and every `sensors:` entry for `id`, each
 // with its own scale, and end any A2 back-off for the code.
 void ToshibaAbClimate::publish_hm_monitor_value_(uint8_t id, uint16_t raw) {
-  const bool celsius = this->monitor_temperature_celsius_;
+  const MonitorUnit unit = this->monitor_unit_;
   // TA is a temperature, so FF E1 means "not available", and its value
   // passes the TA plausibility checks before it is stored or published.
   bool ta_ok = true;
   if (id == 0x02) {
     this->intake_air_backoff_.misses = 0;
-    const float ta = hm_monitor_temperature(raw, celsius);
+    const float ta = hm_monitor_temperature(raw, unit);
     ta_ok = this->accept_intake_air_(raw == MONITOR_TEMPERATURE_SENTINEL ? NAN : ta, raw);
     if (ta_ok) {
       this->intake_air_temperature_ = ta;
@@ -1403,9 +1404,12 @@ void ToshibaAbClimate::publish_hm_monitor_value_(uint8_t id, uint16_t raw) {
     if (ps.id != id)
       continue;
     ps.backoff.misses = 0;
-    const MonitorScale scale = ps.mode == MonitorScale::AUTO ? hm_monitor_default_scale(id) : ps.mode;
-    const float value = ps.mode == MonitorScale::AUTO ? hm_monitor_value(scale, raw, celsius) * ps.scale
-                                                      : hm_monitor_value(scale, raw, celsius);
+    const MonitorScale scale =
+        ps.mode != MonitorScale::AUTO
+            ? ps.mode
+            : (this->monitor_code_table_vrf_ ? hm_monitor_default_scale(id) : hm_monitor_generic_scale(id));
+    const float value = ps.mode == MonitorScale::AUTO ? hm_monitor_value(scale, raw, unit) * ps.scale
+                                                      : hm_monitor_value(scale, raw, unit);
     const bool sentinel = scale == MonitorScale::TEMPERATURE && raw == MONITOR_TEMPERATURE_SENTINEL;
     if (ta_ok && this->accept_polled_value_(ps, value, raw, sentinel) && ps.sensor != nullptr)
       ps.sensor->publish_state(value);

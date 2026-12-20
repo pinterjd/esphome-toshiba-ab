@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 
 using namespace esphome;
@@ -2502,6 +2503,8 @@ static void hm_sensor_reply_checks() {
   for (const auto &r : replies) {
     TestEstia unit;
     unit.set_frame_format(FrameFormat::HM);
+    unit.set_monitor_temperature_unit(uint8_t(MonitorUnit::FAHRENHEIT));
+    unit.set_monitor_code_table_vrf(true);
     unit.set_master_address(r.master);
     unit.set_remote_address(r.remote);
     unit.read_only_ = false;
@@ -2539,6 +2542,8 @@ static void hm_sensor_reply_checks() {
   {
     TestEstia unit;
     unit.set_frame_format(FrameFormat::HM);
+    unit.set_monitor_temperature_unit(uint8_t(MonitorUnit::FAHRENHEIT));
+    unit.set_monitor_code_table_vrf(true);
     unit.set_master_address(0x03);
     unit.set_remote_address(0x40);
     sensor::Sensor coil;
@@ -2550,14 +2555,14 @@ static void hm_sensor_reply_checks() {
     assert(unit.receive_data_frame(&f));
     near(coil.state, (18 - 32) / 1.8f);
     // Whole °F, signed (a negative reading is unverified): -10 °F -> -23.3 °C.
-    near(hm_sensor_value(0x02, 0xFFF6, false), -23.333f);
-    near(hm_sensor_value(0x03, 0x0020, false), 0.0f);
-    near(hm_sensor_value(0x02, 0x0048, false), 22.222f);
+    near(hm_sensor_value(0x02, 0xFFF6, MonitorUnit::FAHRENHEIT), -23.333f);
+    near(hm_sensor_value(0x03, 0x0020, MonitorUnit::FAHRENHEIT), 0.0f);
+    near(hm_sensor_value(0x02, 0x0048, MonitorUnit::FAHRENHEIT), 22.222f);
     // monitor_temperature_unit: celsius reads whole °C.
-    near(hm_sensor_value(0x02, 0x0016, true), 22.0f);
-    near(hm_sensor_value(0x02, 0xFFF6, true), -10.0f);
+    near(hm_sensor_value(0x02, 0x0016, MonitorUnit::CELSIUS), 22.0f);
+    near(hm_sensor_value(0x02, 0xFFF6, MonitorUnit::CELSIUS), -10.0f);
     // Other IDs stay unscaled.
-    near(hm_sensor_value(0x07, 0x01F9, false), 505.0f);
+    near(hm_sensor_value(0x07, 0x01F9, MonitorUnit::FAHRENHEIT), 505.0f);
   }
 
   // monitor_temperature_unit: celsius through the receive path, and a
@@ -2595,6 +2600,8 @@ static void hm_sensor_reply_checks() {
   {
     TestEstia unit;
     unit.set_frame_format(FrameFormat::HM);
+    unit.set_monitor_temperature_unit(uint8_t(MonitorUnit::FAHRENHEIT));
+    unit.set_monitor_code_table_vrf(true);
     unit.set_master_address(0x00);
     unit.set_remote_address(0x41);
     sensor::Sensor ta;
@@ -2613,6 +2620,8 @@ static void hm_sensor_reply_checks() {
   {
     TestEstia unit;
     unit.set_frame_format(FrameFormat::HM);
+    unit.set_monitor_temperature_unit(uint8_t(MonitorUnit::FAHRENHEIT));
+    unit.set_monitor_code_table_vrf(true);
     unit.set_master_address(0x00);
     unit.set_remote_address(0x41);
     sensor::Sensor rpm;
@@ -2633,6 +2642,8 @@ static void hm_sensor_reply_checks() {
   {
     TestEstia unit;
     unit.set_frame_format(FrameFormat::HM);
+    unit.set_monitor_temperature_unit(uint8_t(MonitorUnit::FAHRENHEIT));
+    unit.set_monitor_code_table_vrf(true);
     unit.set_master_address(0x03);
     unit.set_remote_address(0x40);
     sensor::Sensor rpm;
@@ -3001,6 +3012,10 @@ static void hm_monitor_setup(TestEstia &unit) {
   unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
   unit.announce_ack_received_ = true;
   unit.read_only_ = false;
+  // The u-series settings these checks model (README's recommended block).
+  unit.set_monitor_temperature_unit(uint8_t(MonitorUnit::FAHRENHEIT));
+  unit.set_monitor_code_table_vrf(true);
+  unit.set_restore_power_after_setting_mode(true);
 }
 
 // Answer the board's outstanding query for `id` with `reply`.
@@ -3319,8 +3334,9 @@ static void setting_mode_checks() {
     assert(poll() == 1);
   }
 
-  // A3 busy: not published or counted; polling pauses 60 s; with no recent
-  // session it starts the guard, which times out after 5 minutes.
+  // A3 busy: not published or counted; polling pauses 60 s. Once this bus
+  // has shown a session, an A3 with no recent session also starts the
+  // guard, which times out after 5 minutes.
   {
     TestEstia unit;
     hm_monitor_setup(unit);
@@ -3332,6 +3348,12 @@ static void setting_mode_checks() {
     assert(!intake.has_state() && unit.intake_air_backoff_.misses == 0 && !unit.sensor_query_outstanding_);
     assert(unit.monitor_busy_active_(millis()));
     assert(!unit.monitor_busy_active_(unit.monitor_busy_since_ms_ + 60000));
+    // No session seen on this bus yet: polling pauses, commands still go.
+    assert(!unit.setting_guard_active_());
+    unit.setting_session_seen_ = true;
+    unit.last_sensor_query_id_ = 0x02;
+    unit.sensor_query_outstanding_ = true;
+    assert(feed(unit, AH_A3));
     assert(unit.setting_guard_ == TestEstia::SettingGuard::IN_SESSION && unit.setting_guard_a3_only_);
     unit.setting_guard_since_ms_ = millis() - (5 * 60 * 1000 - 1000);
     unit.setting_guard_tick_(millis());
@@ -3409,6 +3431,13 @@ static void setting_mode_checks() {
 
 // Plausibility: TA range and jump filter, FF E1, last-good age, 0x55
 // source order, per-sensor valid_range.
+// The README's recommended u-series VRF (UL) settings.
+static void u_series(TestEstia &unit) {
+  unit.set_monitor_temperature_unit(uint8_t(MonitorUnit::FAHRENHEIT));
+  unit.set_monitor_code_table_vrf(true);
+  unit.set_restore_power_after_setting_mode(true);
+}
+
 static uint8_t report_payload(float c) { return static_cast<uint8_t>(std::lround((c + 35.0f) * 2.0f)); }
 
 static void plausibility_checks() {
@@ -3424,6 +3453,7 @@ static void plausibility_checks() {
     unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
     unit.announce_ack_received_ = true;
     unit.read_only_ = false;
+    u_series(unit);
     sensor::Sensor intake, tcj;
     std::vector<float> published;
     intake.add_on_state_callback([&](float v) { published.push_back(v); });
@@ -3599,8 +3629,9 @@ static void power_restore_checks() {
 
   // Air handler: two back-to-back sessions; the first session's snapshot is
   // kept and exactly one restore is sent after the last settle.
-  auto air_handler = [&](TestEstia &unit, bool cancel_with_awsu52) {
+  auto air_handler = [&](TestEstia &unit, bool cancel_with_awsu52, bool restore = true) {
     hm_monitor_setup(unit);
+    unit.set_restore_power_after_setting_mode(restore);
     assert(feed_frame(unit, status_with_power(AH_STATUS_OFF, true)));
     assert(unit.unit_power_known_ && unit.unit_power_on_);
     for (const char *w : {ENTER_10_61, ENTER_12_61, ENTER_12_64, WAITING, CONFIRM, CONFIRM_REPLY, DN_WRITE,
@@ -3644,8 +3675,7 @@ static void power_restore_checks() {
   }
   {
     TestEstia unit;
-    unit.set_restore_power_after_setting_mode(false);
-    air_handler(unit, false);
+    air_handler(unit, false, false);
     assert(power_commands(unit, true) == 0);
   }
   {
@@ -3705,6 +3735,7 @@ static void power_restore_checks() {
   // Wall-head bus: the session shows only at its exit, so power is inferred.
   auto head = [&](TestEstia &unit) {
     unit.set_frame_format(FrameFormat::HM);
+    u_series(unit);
     unit.set_master_address(0x03);
     unit.set_remote_address(0x40);
     unit.set_autonomous(false);
@@ -3774,8 +3805,8 @@ static void power_restore_checks() {
   }
   {
     TestEstia unit;
-    unit.set_restore_power_after_setting_mode(false);
     head(unit);
+    unit.set_restore_power_after_setting_mode(false);
     assert(feed(unit, HEAD_STATUS_OFF));
     head_session(unit);
     assert(power_commands(unit, true) == 0);
@@ -3891,6 +3922,109 @@ static void power_restore_checks() {
   }
 }
 
+// Default settings (monitor_temperature_unit: legacy, monitor_code_table:
+// none) publish exactly what 54e83ca did for the same replies. Expected values
+// are float bits recorded by running these replies through 54e83ca's code
+// (intake, then sensors: 02, 03, 03 x0.5, 10 x0.1, 19, 12, 07).
+static void legacy_default_checks() {
+  constexpr uint32_t NONE = 0xFFFFFFFF;
+  struct Row {
+    uint8_t id;
+    uint16_t raw;
+    bool classic;
+    uint32_t bits[8];
+  };
+  // clang-format off
+  const Row rows[] = {
+      {0x02, 0x0048, false, {0x41A80000, 0x41A80000, NONE, NONE, NONE, NONE, NONE, NONE}},
+      {0x02, 0x004C, false, {0x41B80000, 0x41B80000, NONE, NONE, NONE, NONE, NONE, NONE}},
+      {0x02, 0x0050, false, {0x41C80000, 0x41C80000, NONE, NONE, NONE, NONE, NONE, NONE}},
+      {0x02, 0x0046, false, {0x41A00000, 0x41A00000, NONE, NONE, NONE, NONE, NONE, NONE}},
+      {0x02, 0x0016, true, {0x41B00000, 0x41B00000, NONE, NONE, NONE, NONE, NONE, NONE}},
+      {0x02, 0x0017, true, {0x41B80000, 0x41B80000, NONE, NONE, NONE, NONE, NONE, NONE}},
+      {0x03, 0x0040, false, {0x41B80000, 0x41B80000, 0x41880000, 0x41080000, NONE, NONE, NONE, NONE}},
+      {0x03, 0x0020, false, {0x41B80000, 0x41B80000, 0x3F800000, 0x3F000000, NONE, NONE, NONE, NONE}},
+      {0x03, 0xFFF6, false, {0x41B80000, 0x41B80000, 0xC1A00000, 0xC1200000, NONE, NONE, NONE, NONE}},
+      {0x03, 0x00C8, false, {0x41B80000, 0x41B80000, 0x42AA0000, 0x422A0000, NONE, NONE, NONE, NONE}},
+      {0x03, 0x0014, true, {0x41B80000, 0x41B80000, 0x41A00000, 0x41200000, NONE, NONE, NONE, NONE}},
+      {0x10, 0x048E, false, {0x41B80000, 0x41B80000, 0x41A00000, 0x41200000, 0x42E93333, NONE, NONE, NONE}},
+      {0x10, 0x0400, true, {0x41B80000, 0x41B80000, 0x41A00000, 0x41200000, 0x42CCCCCD, NONE, NONE, NONE}},
+      {0x19, 0x0022, false, {0x41B80000, 0x41B80000, 0x41A00000, 0x41200000, 0x42CCCCCD, 0x42080000, NONE, NONE}},
+      {0x19, 0xFFF0, false, {0x41B80000, 0x41B80000, 0x41A00000, 0x41200000, 0x42CCCCCD, 0x477FF000, NONE, NONE}},
+      {0x19, 0x0005, true, {0x41B80000, 0x41B80000, 0x41A00000, 0x41200000, 0x42CCCCCD, 0x40A00000, NONE, NONE}},
+      {0x12, 0x00B4, false, {0x41B80000, 0x41B80000, 0x41A00000, 0x41200000, 0x42CCCCCD, 0x40A00000, 0x43340000, NONE}},
+      {0x07, 0x01F9, false, {0x41B80000, 0x41B80000, 0x41A00000, 0x41200000, 0x42CCCCCD, 0x40A00000, 0x43340000, 0x43FC8000}},
+      {0x07, 0x0300, true, {0x41B80000, 0x41B80000, 0x41A00000, 0x41200000, 0x42CCCCCD, 0x40A00000, 0x43340000, 0x44400000}},
+  };
+  // clang-format on
+  TestEstia unit;
+  unit.set_frame_format(FrameFormat::HM);
+  unit.set_master_address(0x00);
+  unit.set_remote_address(0x41);
+  assert(unit.monitor_unit_ == MonitorUnit::LEGACY && !unit.monitor_code_table_vrf_);
+  assert(!unit.restore_power_enabled_);
+  sensor::Sensor intake, ta, tcj, tcj_half, pd, to, td, fan;
+  unit.set_intake_air_temperature_sensor(&intake);
+  unit.add_polled_sensor(0x02, 1.0f, 0, &ta);
+  unit.add_polled_sensor(0x03, 1.0f, 0, &tcj);
+  unit.add_polled_sensor(0x03, 0.5f, 0, &tcj_half);
+  unit.add_polled_sensor(0x10, 0.1f, 0, &pd);
+  unit.add_polled_sensor(0x19, 1.0f, 0, &to);
+  unit.add_polled_sensor(0x12, 1.0f, 0, &td);
+  unit.add_polled_sensor(0x07, 1.0f, 0, &fan);
+  sensor::Sensor *all[] = {&intake, &ta, &tcj, &tcj_half, &pd, &to, &td, &fan};
+  for (const auto &r : rows) {
+    unit.last_sensor_query_id_ = r.id;
+    unit.sensor_query_outstanding_ = true;
+    std::vector<uint8_t> w;
+    if (r.classic) {
+      w = {0x00, 0x41, 0x1A, 0x07, 0x80, 0xEF, 0x80, 0x00, 0x2C, uint8_t(r.raw >> 8), uint8_t(r.raw)};
+      uint8_t x = 0;
+      for (auto b : w)
+        x ^= b;
+      w.push_back(x);
+    } else {
+      w = hm_wrap({0xA0, 0x00, 0x1A, 0x0D, 0x00, 0x08, 0x00, 0x00, 0x41, 0x00, 0xEF, 0x00, 0x80, 0x00, 0x2C,
+                   uint8_t(r.raw >> 8), uint8_t(r.raw)});
+    }
+    const auto f = hm_wire_frame(w);
+    assert(unit.receive_data_frame(&f));
+    for (size_t i = 0; i < 8; ++i) {
+      if (r.bits[i] == NONE) {
+        assert(!all[i]->has_state());
+      } else {
+        uint32_t bits;
+        std::memcpy(&bits, &all[i]->state, 4);
+        if (bits != r.bits[i]) {
+          std::cerr << "legacy 0x" << std::hex << int(r.id) << " raw 0x" << r.raw << " sensor " << i << ": 0x" << bits
+                    << " != 0x" << r.bits[i] << std::endl;
+          std::abort();
+        }
+      }
+    }
+  }
+  // The protective checks still apply: FF E1 (-30.5 °C in the legacy decode)
+  // on TCJ is not published, nor a TA outside 0-45 °C.
+  const float tcj_before = tcj.state, intake_before = intake.state;
+  unit.last_sensor_query_id_ = 0x03;
+  unit.sensor_query_outstanding_ = true;
+  assert(unit.receive_data_frame(&static_cast<const DataFrame &>(hm_monitor_reply(0x00, 0x41, 0xFFE1))));
+  assert(tcj.state == tcj_before);
+  unit.last_sensor_query_id_ = 0x02;
+  unit.sensor_query_outstanding_ = true;
+  assert(unit.receive_data_frame(&static_cast<const DataFrame &>(hm_monitor_reply(0x00, 0x41, 0x0000))));  // -15 °C
+  assert(intake.state == intake_before);
+  // Without a code table a named scale still applies.
+  sensor::Sensor named;
+  unit.add_polled_sensor(0x10, 1.0f, 0, &named, uint8_t(MonitorScale::DIV10));
+  unit.last_sensor_query_id_ = 0x10;
+  unit.sensor_query_outstanding_ = true;
+  assert(unit.receive_data_frame(&static_cast<const DataFrame &>(hm_monitor_reply(0x00, 0x41, 0x048E))));
+  near(named.state, 116.6f);
+  near(pd.state, 116.6f);  // raw x 0.1, as before
+  near(td.state, 180.0f);  // TD raw without the table
+}
+
 int main() {
   zone_mode_capability_checks();
   new (&App) Application();
@@ -3930,6 +4064,7 @@ int main() {
   setting_mode_checks();
   plausibility_checks();
   power_restore_checks();
+  legacy_default_checks();
   TestEstia unit;
   unit.set_frame_format(FrameFormat::A0);
   ToshibaAbEstiaZoneClimate z1(&unit), z2(&unit, 2);

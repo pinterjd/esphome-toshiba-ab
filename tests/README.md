@@ -76,6 +76,11 @@ guard and snapshot start at the hint, an IR-style off before it stays off, a
 restore needs the local exit (never hint-off alone), repeats keep the hint
 fresh, a stale or offline hint falls back to inference, and a working hint
 that showed no session blocks inference.
+Legacy-default checks replay HM-wrapped and classic-framed replies with no
+monitor options set and compare every published value, as float bits, with
+the output of 54e83ca's code for the same replies. They also check that the
+`FF E1` sentinel and the TA range still apply, and that a named scale works
+without a code table.
 Initial binary-sensor checks verify that Filter Alert and Remote Error publish
 their first decoded value, including false, and that a 0x1C status (which does
 not carry the filter flag) publishes nothing.

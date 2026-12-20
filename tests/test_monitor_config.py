@@ -30,11 +30,19 @@ def generate(temp, index, climate, extra=None):
 
 with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
     temp = Path(temp)
-    # monitor_temperature_unit defaults to fahrenheit (no setter call).
+    # Upstream-compatible defaults: legacy unit, no code table, no restore
+    # (no setter calls). Each non-default value is passed through.
     source = generate(temp, 0, {"frame_format": "hm"})
-    assert "set_monitor_temperature_celsius" not in source
+    for setter in ("set_monitor_temperature_unit", "set_monitor_code_table_vrf",
+                   "set_restore_power_after_setting_mode"):
+        assert setter not in source, setter
     source = generate(temp, 1, {"frame_format": "hm", "monitor_temperature_unit": "celsius"})
-    assert "set_monitor_temperature_celsius(true)" in source
+    assert "set_monitor_temperature_unit(2)" in source
+    source = generate(temp, 9, {"frame_format": "hm", "monitor_temperature_unit": "fahrenheit",
+                                "monitor_code_table": "vrf_u_series", "restore_power_after_setting_mode": True})
+    assert "set_monitor_temperature_unit(1)" in source
+    assert "set_monitor_code_table_vrf(true)" in source
+    assert "set_restore_power_after_setting_mode(true)" in source
     # scale: a name gives its MonitorScale and the factor other formats use; a
     # number stays a plain factor; omitted is AUTO with factor 1.0.
     def item(address, **extra):
@@ -72,12 +80,12 @@ with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
     for setter in ("set_restore_power_after_setting_mode", "set_uncommanded_off_window", "set_restore_power_switch",
                    "set_setting_mode_hint"):
         assert setter not in source, setter
-    source = generate(temp, 8, {"frame_format": "hm", "restore_power_after_setting_mode": False,
+    source = generate(temp, 8, {"frame_format": "hm", "restore_power_after_setting_mode": True,
                                 "uncommanded_off_window": "5min", "restore_power_switch": "Restore Power",
                                 "setting_mode_hint": "hint", "setting_mode_hint_status": "provider"},
                       {"binary_sensor": [{"platform": "template", "id": "hint"},
                                          {"platform": "template", "id": "provider"}]})
-    assert "set_restore_power_after_setting_mode(false)" in source
+    assert "set_restore_power_after_setting_mode(true)" in source
     assert "set_uncommanded_off_window(300000)" in source
     assert "set_restore_power_switch(" in source
     assert "RESTORE_DEFAULT_ON" in source

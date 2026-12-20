@@ -120,15 +120,20 @@ climate:
     intake_air_temperature:
       name: "AC Intake Air Temperature"
 
-    ## HM only: units of 0x1A monitor temperatures. UL u-series VRF models report whole °F (default);
-    ## use celsius for models whose service manual lists whole °C (untested).
+    ## HM only: units of 0x1A monitor temperatures. UL u-series VRF models report whole °F;
+    ## use celsius for models whose service manual lists whole °C (untested). The default,
+    ## legacy, keeps the original raw / 2 - 15 °C decode.
     monitor_temperature_unit: fahrenheit
+    ## HM only: vrf_u_series scales codes by the u-series manual's table; the default, none,
+    ## decodes TA and TCJ as temperatures and the rest as raw x scale.
+    monitor_code_table: vrf_u_series
 
     # --- Optional queries for additional internal AC sensors ---
     # Shared polling supports TCC-Link/HM and TU2C; scale and interval apply to each entry.
     # TU2C uses monitor-function queries; TA at 0x02 is already polled automatically.
     # scale: raw | temperature | div10 | mul10 | mul100, or a number (a plain factor).
-    # On HM an omitted scale is chosen by code (see docs/frame_formats.md, "Monitor codes");
+    # On HM with monitor_code_table: vrf_u_series an omitted scale is chosen by code (see
+    # docs/frame_formats.md, "Monitor codes"); with none, TA/TCJ are temperatures, the rest raw.
     # elsewhere it defaults to 1.0. Codes differ between u-series VRF and single-split units.
     sensors:
       - address: 0x6A           # Required for every sensor added, in this case, AC current sensor of the external unit (single-split)

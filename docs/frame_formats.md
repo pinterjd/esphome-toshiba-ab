@@ -176,9 +176,13 @@ board keeps one query outstanding and sends them at least 2 s apart.
 The value is the service-monitor value, in the units of the unit's service manual. On UL u-series
 VRF models every temperature is whole °F: TA (`0x02`, intake air) `0x48` is 72 °F (22.2 °C), and
 outdoor air (`0x19`) read `0x22` while the RBC-AWSU52's Monitor screen showed "outdoor 34 °F". The
-component converts temperatures to °C as (value − 32) / 1.8. Set `monitor_temperature_unit: celsius`
-for units whose manual lists whole °C (untested). Values are treated as signed; no negative reading
-has been observed yet. This applies to every 0x1A reply on an HM bus, HM-wrapped or classic-framed.
+component converts temperatures to °C as (value − 32) / 1.8 with `monitor_temperature_unit:
+fahrenheit`; set `celsius` for units whose manual lists whole °C (untested). The default, `legacy`,
+keeps the component's original decode, value / 2 − 15 °C. That matches °F only near room
+temperature, so u-series UL owners should set `fahrenheit`. Values are treated as signed; no
+negative reading has been observed yet. With `fahrenheit` or `celsius` this applies to every 0x1A
+reply on an HM bus, HM-wrapped or classic-framed; with `legacy`, a classic-framed reply keeps the
+classic decode (signed whole degrees for TA, raw otherwise).
 Status-frame temperatures (`0x58` room temperature, `0x55` remote reports: value / 2 − 35 °C) are
 unaffected.
 
@@ -199,8 +203,11 @@ as an A2, and polling continues normally.
 Each `sensors:` entry takes an optional `scale:`: `raw`, `temperature` (whole °F, or °C with
 `monitor_temperature_unit: celsius`, published in °C), `div10` (value = raw / 10, the manual's
 "×10"), `mul10` (raw × 10, "×1/10") or `mul100` (raw × 100, "×1/100"). A number is a plain factor,
-as before. On HM an omitted `scale:` is taken from the tables below (`raw` for an unknown code),
-and a number multiplies that default. Other protocols keep raw × factor.
+as before. With `monitor_code_table: vrf_u_series`, an omitted `scale:` on HM is taken from the
+tables below (`raw` for an unknown code), and a number multiplies that default. With the default
+`monitor_code_table: none`, only TA (`0x02`) and TCJ (`0x03`) are temperatures and every other code
+is raw × factor, as before the table existed: code meanings differ between systems (single splits
+use `0x60`–`0x62` for TE/TO/TD). Named scales work either way. Other protocols keep raw × factor.
 
 Read on a u-series VRF (air handler line, all units idle in heat):
 
