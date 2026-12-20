@@ -381,6 +381,83 @@ reporting an issue, attach the log file and include the unit/controller models,
 board revision, UART settings and debugger configuration. These captures help
 identify both the command to send and the status bits that confirm it worked.
 
+### Log raw bus frames
+
+The component can log every frame **exactly as it was on the wire**, before
+it is converted to the internal TCC-Link layout, together with the bytes the
+board sends. These lines use their own log tag, `tcc_link.raw`, at VERBOSE
+level, so you can switch them on and off at runtime without the rest of the
+VERBOSE output. This is meant for protocol work, such as comparing frames
+before and after a change at the remote, and not for leaving on all the time.
+
+The lines are compiled in only when the firmware is built with
+`level: VERBOSE`. Start at DEBUG with the raw tag on:
+
+```yaml
+logger:
+  baud_rate: 0
+  level: VERBOSE        # compile VERBOSE lines in
+  initial_level: DEBUG  # but show only DEBUG and above by default...
+  logs:
+    tcc_link.raw: VERBOSE  # ...plus the raw frame lines
+```
+
+A tag's level replaces the overall level for that tag, so with the
+configuration above the raw lines are the only VERBOSE output. To switch at
+runtime, use `logger.set_level` with `tag:`. For example:
+
+```yaml
+button:
+  - platform: template
+    name: "Raw frame log on"
+    on_press:
+      - logger.set_level:
+          level: VERBOSE
+          tag: tcc_link.raw
+  - platform: template
+    name: "Raw frame log off"
+    on_press:
+      - logger.set_level:
+          level: DEBUG
+          tag: tcc_link.raw
+```
+
+For all VERBOSE output, also run `logger.set_level: VERBOSE` without `tag:`.
+That does not change a tag that has its own level, so set the raw tag
+separately as well.
+
+Illustrative output (HM; the logger prefix is shown on the first line only):
+
+```text
+[V][tcc_link.raw:3185]: RX hm     n=13 crc=ok  gap=812ms A0 00 10 07 00 08 00 00 FE 00 8A 75 05
+RX hm     n=39 crc=ok  gap=57ms A0 00 58 21 00 08 00 00 FE 00 81 35 44 00 00 6A 72 E9 00 55 55 40 00 00 00 76 6E 55 00 00 00 00 00 01 00 00 00 53 B1
+RX hm     discard(idle) n=1 gap=230ms 05
+TX hm     n=13 gap=640ms 40 03 17 08 08 80 EF 00 2C 08 00 02 1D
+RX hm     n=13 crc=n/a echo gap=61ms 40 03 17 08 08 80 EF 00 2C 08 00 02 1D
+```
+
+- `RX`/`TX`, then the frame format and `n=`, the frame's length in bytes.
+- `crc=ok`, `bad` or `n/a`. `n/a` means the format has no checksum
+  the component checks, such as HM frames without the `A0 00` prefix.
+- `echo` marks a received frame that matches the board's own last
+  transmission (the component ignores those).
+- `gap=` is the time since the previous RX or TX line. It is measured when
+  the board handles the frame, so it includes the frame's own transmit time
+  (about 4.6 ms per byte at 2400 baud) and is only as precise as the main loop.
+- `discard(reason)` lists bytes that did not form a frame: `idle` (partial
+  frame when the bus went quiet), `wait` (bytes before the first quiet gap at
+  boot), `source` (out-of-range source byte), `header` (source equals
+  destination), `length`, `end` (TU2C frame without its closing `A0`),
+  `overrun`, `restart` (classic restarted frame), `sync` (bytes before a
+  TU2C/A0 prefix) and `timeout` (A0 inter-byte timeout). Consecutive discards
+  with the same reason are combined into one line.
+
+Events are queued while bytes are read and logged once per main-loop pass, so
+nothing is logged while a frame is being processed. Up to 40 bytes of each
+event are kept, which covers real frames; longer ones end in `..+N` (N bytes
+not shown). If more than four events arrive in one pass, the extra ones are
+counted and reported as `dropped N events (queue full)`.
+
 ## Credits and thanks
 
 This project builds on the difficult protocol-decoding and initial hardware work

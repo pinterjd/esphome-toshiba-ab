@@ -25,6 +25,14 @@ following a remote frame with and without idle gaps, a flipped bit, a truncated
 frame, the canonical layout, and unwrapped (classic) frames keeping the one-byte
 XOR trailer, including a wall head's classic `0x58` between wrapped frames.
 
+`tests/test_raw_log.cpp` builds the same way but with `-DESPHOME_LOG_LEVEL=6`
+(VERBOSE), because the raw-log hooks are compiled only into VERBOSE builds. It covers the `tcc_link.raw`
+line formatter (frames, discards, TX, echo, empty and truncated input, the
+longest headers, small buffers), the fixed event queue (40-byte cap, merged
+discards, drop counting when full) and the events the real reader queues for HM,
+Normal, A0, TU2C and first-generation Estia frames and discards, using the wire
+bytes before canonicalisation.
+
 The host integration suite also verifies the pre-keep-alive transmit hold-off
 for Normal, HM, TU2C, first-generation ESTIA and A0. Checks cover the 4.5-second
 boundary, late/missing keep-alives, clock rollover and timestamp zero, source and

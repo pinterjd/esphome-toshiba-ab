@@ -11,10 +11,24 @@
 #include <array>
 #include <bitset>
 #include <cctype>
+#include <cstdio>
+#include <cstring>
 #include <queue>
 #include <functional>
 #ifdef USE_TOSHIBA_AB_INTERRUPTIBLE_TX
 #include <SoftwareSerial.h>
+#endif
+
+// The raw frame log (tag tcc_link.raw) logs at VERBOSE, so it is compiled
+// only into firmware built with `logger: level: VERBOSE` or higher.
+#define TOSHIBA_AB_RAW_LOG (ESPHOME_LOG_LEVEL >= ESPHOME_LOG_LEVEL_VERBOSE)
+// Raw-log hooks are kept out of line when compiled in, so they do not enlarge
+// the stack frames of the receive and transmit paths; otherwise they are empty
+// and inline so they compile away.
+#if TOSHIBA_AB_RAW_LOG
+#define TOSHIBA_AB_RAW_HOOK __attribute__((noinline))
+#else
+#define TOSHIBA_AB_RAW_HOOK inline
 #endif
 
 namespace esphome {
@@ -414,6 +428,162 @@ constexpr FrameFormat A0 = FrameFormat::A0;
 constexpr FrameFormat HM = FrameFormat::HM;
 constexpr FrameFormat ESTIA = FrameFormat::ESTIA;
 
+// ── Raw frame log (tag tcc_link.raw) ──
+// One line per bus event, with the bytes exactly as they were on the wire.
+// Events are queued where they happen (inside the reader, for RX) and are
+// formatted and logged later from loop(), so no logging runs inside put().
+
+enum class RawCrc : uint8_t { NA, OK, BAD };
+
+struct RawLogEvent {
+  static constexpr uint8_t MAX_BYTES = 40;  // longest real frames; more is counted, not kept
+  const char *discard_reason{nullptr};      // nullptr for a complete frame or TX
+  uint32_t ms{0};                           // millis() when the event happened
+  uint16_t total{0};                        // wire bytes in the event
+  uint8_t stored{0};                        // bytes kept in `bytes`
+  bool tx{false};
+  bool echo{false};
+  RawCrc crc{RawCrc::NA};
+  FrameFormat format{FrameFormat::NORMAL};
+  uint8_t bytes[MAX_BYTES]{};
+
+  void append(const uint8_t *data, size_t len) {
+    for (size_t i = 0; data != nullptr && i < len; i++) {
+      if (stored < MAX_BYTES)
+        bytes[stored++] = data[i];
+    }
+    total += len;
+  }
+};
+
+// Fixed-size FIFO. When it is full, new events are counted as dropped rather
+// than overwriting or blocking.
+struct RawLogQueue {
+  static constexpr uint8_t CAPACITY = 4;
+  std::array<RawLogEvent, CAPACITY> events{};
+  uint8_t head{0};
+  uint8_t count{0};
+  uint32_t dropped{0};
+
+  // Wire bytes may come in up to three pieces because the reader strips
+  // framing bytes (F0 F0, A0 00) from its buffer and some discards include a
+  // byte it never stored. Consecutive discards with the same reason merge.
+  // Returns false if the event was dropped.
+  bool record(FrameFormat format, bool tx, const char *discard_reason, RawCrc crc, uint32_t ms, const uint8_t *prefix,
+              size_t prefix_len, const uint8_t *data, size_t len, const uint8_t *suffix = nullptr,
+              size_t suffix_len = 0) {
+    RawLogEvent *event = nullptr;
+    if (discard_reason != nullptr && count > 0) {
+      RawLogEvent &last = events[(head + count - 1) % CAPACITY];
+      if (!last.tx && last.format == format && last.discard_reason != nullptr &&
+          std::strcmp(last.discard_reason, discard_reason) == 0)
+        event = &last;
+    }
+    if (event == nullptr) {
+      if (count == CAPACITY) {
+        dropped++;
+        return false;
+      }
+      event = &events[(head + count) % CAPACITY];
+      *event = RawLogEvent{};
+      event->discard_reason = discard_reason;
+      event->ms = ms;
+      event->tx = tx;
+      event->crc = crc;
+      event->format = format;
+      count++;
+    }
+    event->append(prefix, prefix_len);
+    event->append(data, len);
+    event->append(suffix, suffix_len);
+    return true;
+  }
+  const RawLogEvent *front() const { return count > 0 ? &events[head] : nullptr; }
+  RawLogEvent *back() { return count > 0 ? &events[(head + count - 1) % CAPACITY] : nullptr; }
+  void pop() {
+    if (count == 0)
+      return;
+    head = (head + 1) % CAPACITY;
+    count--;
+  }
+  void clear() {
+    head = 0;
+    count = 0;
+    dropped = 0;
+  }
+};
+
+inline const char *raw_log_format_name(FrameFormat format) {
+  switch (format) {
+    case FrameFormat::TU2C:
+      return "tu2c";
+    case FrameFormat::A0:
+      return "a0";
+    case FrameFormat::HM:
+      return "hm";
+    case FrameFormat::ESTIA:
+      return "estia";
+    default:
+      return "normal";
+  }
+}
+
+// Enough for the longest header (~50 chars) plus 40 bytes and a NUL.
+static constexpr size_t RAW_LOG_LINE_SIZE = 176;
+
+// Formats `event` into `out` (always NUL-terminated) and returns the length:
+//   RX hm     n=39 crc=ok  gap=812ms A0 00 58 ... 53 B1
+//   RX hm     discard(idle) n=1 gap=230ms 05
+//   TX normal n=13 gap=640ms 40 03 17 ...
+// Bytes that were not kept or do not fit are replaced by " ..+N".
+inline size_t format_raw_log_line(char *out, size_t out_size, const RawLogEvent &event, uint32_t gap_ms) {
+  if (out == nullptr || out_size == 0)
+    return 0;
+  const char *direction = event.tx ? "TX" : "RX";
+  const char *format = raw_log_format_name(event.format);
+  const unsigned total = event.total;
+  const unsigned gap = gap_ms;
+  int head;
+  if (event.discard_reason != nullptr) {
+    head = snprintf(out, out_size, "%s %-6s discard(%s) n=%u gap=%ums", direction, format, event.discard_reason, total,
+                    gap);
+  } else if (event.tx) {
+    head = snprintf(out, out_size, "%s %-6s n=%u gap=%ums", direction, format, total, gap);
+  } else {
+    const char *crc = event.crc == RawCrc::OK ? "ok " : event.crc == RawCrc::BAD ? "bad" : "n/a";
+    head = snprintf(out, out_size, "%s %-6s n=%u crc=%s%s gap=%ums", direction, format, total, crc,
+                    event.echo ? " echo" : "", gap);
+  }
+  if (head < 0)
+    head = 0;
+  size_t pos = static_cast<size_t>(head) < out_size ? static_cast<size_t>(head) : out_size - 1;
+
+  static const char HEX_DIGITS[] = "0123456789ABCDEF";
+  constexpr size_t BYTE_CHARS = 3;  // " XX"
+  size_t written = 0;
+  for (; written < event.stored; written++) {
+    // Keep room for " ..+N" if bytes would remain after this one.
+    const unsigned remaining = total - (written + 1);
+    const size_t reserve = remaining == 0 ? 0
+                                          : 4 + (remaining < 10     ? 1
+                                                 : remaining < 100  ? 2
+                                                 : remaining < 1000 ? 3
+                                                                    : 5);
+    if (pos + BYTE_CHARS + reserve >= out_size)
+      break;
+    out[pos++] = ' ';
+    out[pos++] = HEX_DIGITS[event.bytes[written] >> 4];
+    out[pos++] = HEX_DIGITS[event.bytes[written] & 0x0F];
+  }
+  if (written < total) {
+    const int more = snprintf(out + pos, out_size - pos, " ..+%u", static_cast<unsigned>(total - written));
+    if (more > 0)
+      pos = pos + static_cast<size_t>(more) < out_size ? pos + static_cast<size_t>(more) : out_size - 1;
+  }
+  out[pos] = '\0';
+  return pos;
+}
+
 struct DataFrameReader {
   // Reads a data frame byte by byte, accumulating bytes until a complete frame is received
   // Returns true when a complete frame is received, false otherwise
@@ -450,6 +620,16 @@ struct DataFrameReader {
   uint32_t estia_last_byte_ms_{0};
   static const uint32_t ESTIA_BYTE_TIMEOUT_MS = 20;  // inter-byte timeout: ~4 byte-times at 2400 baud
   uint32_t reset_count_{0};
+  // Raw frame log: when a queue is attached, each complete frame (before
+  // canonicalisation) and each discard is copied into it for the component to
+  // log later. The queue lives outside the reader so it does not move other
+  // members to larger offsets. Compiled out unless the firmware is built at VERBOSE.
+#if TOSHIBA_AB_RAW_LOG
+  RawLogQueue *raw_queue_{nullptr};
+  bool raw_frame_queued_{false};  // the last completed frame is at the back of raw_queue_
+#endif
+  static constexpr uint8_t RAW_PREFIX_A0[2] = {0xA0, 0x00};
+  static constexpr uint8_t RAW_PREFIX_F0[2] = {0xF0, 0xF0};
 
   // Clear reader state. Successful frame completion and configuration changes
   // pass false so only recovery/error resets contribute to the diagnostic rate.
@@ -495,6 +675,7 @@ struct DataFrameReader {
       if (estia_ && (millis() - estia_last_byte_ms_) > ESTIA_BYTE_TIMEOUT_MS) {
         ESP_LOGV("READER", "Estia inter-byte timeout after %ums gap (%u/%u bytes); resync",
                  (unsigned)(millis() - estia_last_byte_ms_), data_index_, estia_expected_total_);
+        raw_discard_("timeout", 2, frame.raw, data_index_);
         reset(true);
         // Don't return — process this byte as potential new frame start below
       }
@@ -502,6 +683,8 @@ struct DataFrameReader {
       if (!estia_ && prefix_match_ == 0) {
         if (byte == 0xA0) {
           prefix_match_ = 1;
+        } else {
+          raw_discard_("sync", 0, nullptr, 0, byte);
         }
         return false;
       }
@@ -517,6 +700,7 @@ struct DataFrameReader {
           estia_last_byte_ms_ = millis();
           return false;
         }
+        raw_discard_("sync", 1, nullptr, 0, byte);
         prefix_match_ = 0;
         return false;
       }
@@ -527,6 +711,7 @@ struct DataFrameReader {
           frame.raw[data_index_] = byte;
         } else {
           ESP_LOGV("READER", "Estia frame buffer overflow; resetting");
+          raw_discard_("overrun", 2, frame.raw, data_index_, byte);
           reset(true);
           return false;
         }
@@ -537,6 +722,7 @@ struct DataFrameReader {
           frame.set_estia_len(byte);  // store outside union so raw[3] won't clobber it
           if (estia_expected_total_ < 6 || estia_expected_total_ > DATA_FRAME_MAX_SIZE) {
             ESP_LOGV("READER", "Invalid Estia length 0x%02X; resetting", byte);
+            raw_discard_("length", 2, frame.raw, data_index_ + 1);
             reset(true);
             return false;
           }
@@ -547,6 +733,7 @@ struct DataFrameReader {
         // Check if frame complete
         if (estia_expected_total_ > 0 && data_index_ >= estia_expected_total_) {
           crc_valid = frame.validate_estia_crc();
+          raw_frame_(crc_valid ? RawCrc::OK : RawCrc::BAD, 2, data_index_);
           complete = true;
           data_index_ = 0;
           estia_ = false;
@@ -569,6 +756,7 @@ struct DataFrameReader {
           return false;
         } else {
         ESP_LOGVV("READER", "Ignoring second byte != F0, resetting");
+        raw_discard_("sync", 1, nullptr, 0, byte);
         }
         prefix_match_ = 0;
         return false;
@@ -577,6 +765,7 @@ struct DataFrameReader {
         prefix_match_ = 1;
       } else {
       ESP_LOGVV("READER", "Ignoring first byte != F0, resetting");
+      raw_discard_("sync", 0, nullptr, 0, byte);
       }
       return false;
     }
@@ -598,6 +787,7 @@ struct DataFrameReader {
         tu2c_len_pending_ = false;
         if (tu2c_expected_total_ < 1 || (tu2c_expected_total_ - 1) > DATA_FRAME_MAX_SIZE) {
           ESP_LOGV("READER", "Invalid TU2C length 0x%02X; resetting reader", current_byte);
+          raw_discard_("length", 2, nullptr, 0, current_byte);
           reset(true);
           return false;
         }
@@ -612,6 +802,7 @@ struct DataFrameReader {
         if (current_byte != 0xA0) {
           ESP_LOGV("READER", "TU2C frame ended without 0xA0 (seen=%u expected=%u); resetting",
                    tu2c_bytes_seen_, tu2c_expected_total_);
+          raw_discard_("end", 2, frame.raw, data_index_, current_byte);
           reset(true);
           return false;
         }
@@ -619,6 +810,7 @@ struct DataFrameReader {
         // data_length is unioned with raw[3], which is an on-wire protocol byte.
         // The frame size is derived from raw[0] by DataFrame::size().
         crc_valid = false;
+        raw_tu2c_frame_(current_byte);
         complete  = true;
 
         data_index_     = 0;
@@ -632,6 +824,7 @@ struct DataFrameReader {
 
       if (tu2c_expected_total_ > 0 && tu2c_bytes_seen_ > tu2c_expected_total_) {
         ESP_LOGV("READER", "TU2C frame exceeded expected length; resetting");
+        raw_discard_("overrun", 2, frame.raw, data_index_, current_byte);
         reset(true);
         return false;
       }
@@ -640,6 +833,7 @@ struct DataFrameReader {
     // Optionally filter obvious invalid source values at frame start.
     if (!use_tu2c && data_index_ == 0 && filter_frames_ && current_byte > 0xA0) {
       ESP_LOGV("READER", "Ignoring packet with out-of-range source: 0x%02X", current_byte);
+      raw_discard_("source", 0, nullptr, 0, current_byte);
       reset(true);
       return false;
     }
@@ -677,6 +871,7 @@ struct DataFrameReader {
           ESP_LOGV("READER", "Rejecting header candidate %02X:%02X (source == dest); retaining possible source",
                    frame.raw[0], frame.raw[1]);
           const uint8_t candidate_source = frame.raw[1];
+          raw_discard_("header", 0, frame.raw, 1);
           reset(true);
           frame.raw[0] = candidate_source;
           data_index_ = 1;
@@ -689,6 +884,7 @@ struct DataFrameReader {
       frame.data_length = frame.raw[3];  // keep DataFrame fields in sync
       if (!frame.validate_bounds()) {    // early length sanity check
         ESP_LOGV("READER", "Invalid length 0x%02X; resetting reader", frame.data_length);
+        raw_discard_("length", 0, frame.raw, 4);
         // Resync
         reset(true);
         return false;
@@ -737,11 +933,18 @@ struct DataFrameReader {
           frame.set_hm_crc16((frame.raw[crc_offset] << 8) | frame.raw[crc_offset + 1],
                              crc16_mcrf4xx(frame.raw, crc_offset));
           crc_valid = frame.validate_hm_crc16();
+          raw_frame_(crc_valid ? RawCrc::OK : RawCrc::BAD, 0, expected_total_);
           if (frame.data_length >= 7) {
             DataFrameReader::canonicalize_hm_frame(&frame, expected_total_);
           }
         } else {
           crc_valid = frame.validate_crc();
+          // HM frames without the A0:00 wrapper use a checksum that is not
+          // checked, so report it as not applicable.
+          raw_frame_(frame_format_ == FrameFormat::HM ? RawCrc::NA
+                     : crc_valid                      ? RawCrc::OK
+                                                      : RawCrc::BAD,
+                     0, expected_total_);
         }
         complete  = true;
 
@@ -756,6 +959,7 @@ struct DataFrameReader {
     // Guard against runaway input
     if (data_index_ == DATA_FRAME_MAX_SIZE) {
       ESP_LOGW("READER", "Went over buffer; resetting");
+      raw_discard_("overrun", 0, frame.raw, data_index_);
       reset(true);
     }
 
@@ -790,6 +994,33 @@ struct DataFrameReader {
     return true;
   }
 
+#if TOSHIBA_AB_RAW_LOG
+  void set_raw_queue(RawLogQueue *queue) { raw_queue_ = queue; }
+  RawLogQueue *raw_queue() { return raw_queue_; }
+  // Mark the frame just completed as an echo of our own transmission.
+  void mark_raw_echo() {
+    if (raw_queue_ == nullptr)
+      return;
+    RawLogEvent *last = raw_queue_->back();
+    if (raw_frame_queued_ && last != nullptr && !last->tx && last->discard_reason == nullptr)
+      last->echo = true;
+  }
+#endif
+  // Report whatever partial frame is buffered (including a matched prefix
+  // byte) as discarded. Call before a recovery reset; changes no state.
+  TOSHIBA_AB_RAW_HOOK void report_pending_discard(const char *reason) {
+    if (!raw_observed_())
+      return;
+    if (estia_) {
+      raw_discard_(reason, 2, frame.raw, data_index_);
+    } else if (tu2c_) {
+      raw_discard_(reason, 2, frame.raw, data_index_);
+    } else if (prefix_match_ == 1) {
+      raw_discard_(reason, 1, nullptr, 0);
+    } else if (data_index_ > 0) {
+      raw_discard_(reason, 0, frame.raw, data_index_);
+    }
+  }
   void set_filter_frames(bool filter_frames) { filter_frames_ = filter_frames; }
   bool filter_frames() const { return filter_frames_; }
   void set_allow_same_source_dest(bool allow_same) { allow_same_source_dest_ = allow_same; }
@@ -806,6 +1037,48 @@ struct DataFrameReader {
   }
 
 private:
+  bool raw_observed_() const {
+#if TOSHIBA_AB_RAW_LOG
+    return raw_queue_ != nullptr;
+#else
+    return false;
+#endif
+  }
+
+  // Few arguments: Xtensa passes six in registers, so calls stay cheap.
+  // prefix_len: framing bytes the reader strips (A0 00 for A0, F0 F0 for
+  // TU2C/Estia); suffix: one byte that was never stored, or -1. Bytes are
+  // passed by value so put_byte_() never has to take an address.
+  TOSHIBA_AB_RAW_HOOK void raw_frame_(RawCrc crc, uint8_t prefix_len, uint8_t len, int suffix = -1) {
+    raw_record_(nullptr, crc, prefix_len, frame.raw, len, suffix);
+  }
+  TOSHIBA_AB_RAW_HOOK void raw_discard_(const char *reason, uint8_t prefix_len, const uint8_t *data, uint8_t len,
+                                        int suffix = -1) {
+    raw_record_(reason, RawCrc::NA, prefix_len, data, len, suffix);
+  }
+  TOSHIBA_AB_RAW_HOOK void raw_tu2c_frame_(uint8_t end_byte) {
+    if (!raw_observed_() || data_index_ < 2)
+      return;
+    // Log only: the additive checksum is enforced by receive_data_frame().
+    uint8_t sum = 0;
+    for (uint8_t i = 0; i + 1 < data_index_; i++)
+      sum += frame.raw[i];
+    raw_frame_(sum == frame.raw[data_index_ - 1] ? RawCrc::OK : RawCrc::BAD, 2, data_index_, end_byte);
+  }
+  void raw_record_(const char *reason, RawCrc crc, uint8_t prefix_len, const uint8_t *data, uint8_t len, int suffix) {
+#if TOSHIBA_AB_RAW_LOG
+    if (raw_queue_ == nullptr)
+      return;
+    const uint8_t *prefix = frame_format_ == FrameFormat::A0 ? RAW_PREFIX_A0 : RAW_PREFIX_F0;
+    const uint8_t suffix_byte = static_cast<uint8_t>(suffix);
+    raw_frame_queued_ = raw_queue_->record(frame_format_, false, reason, crc, millis(), prefix, prefix_len, data, len,
+                                           &suffix_byte, suffix >= 0 ? 1 : 0) &&
+                        reason == nullptr;
+#else
+    (void) reason, (void) crc, (void) prefix_len, (void) data, (void) len, (void) suffix;
+#endif
+  }
+
   // Valid once the first two bytes are buffered.
   bool is_hm_wrapped_frame_() const {
     return frame_format_ == FrameFormat::HM && frame.raw[0] == 0xA0 && frame.raw[1] == 0x00;
@@ -889,6 +1162,8 @@ private:
                  static_cast<unsigned>(candidate.marker_index + 1), candidate.header[0], candidate.header[1],
                  candidate.header[2]);
         const std::array<uint8_t, 4> restarted_header = candidate.follow;
+        // The abandoned frame ends before the three restarted header bytes.
+        raw_discard_("restart", 0, frame.raw, data_index_ >= 3 ? data_index_ - 3 : 0);
         reset_frame_state_();
         frame.raw[0] = restarted_header[0];
         frame.raw[1] = restarted_header[1];
@@ -898,6 +1173,7 @@ private:
         data_index_ = 4;
         if (!frame.validate_bounds()) {
           ESP_LOGV("READER", "Invalid restarted frame length 0x%02X; resetting reader", frame.data_length);
+          raw_discard_("length", 0, frame.raw, 4);
           reset(true);
         } else {
           expected_total_ = DATA_OFFSET_FROM_START + frame.data_length + 1;
@@ -1269,6 +1545,13 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   EspSoftwareSerial::UART *interruptible_tx_{nullptr};
 #endif
   void write_bus_frame_(const uint8_t *bytes, size_t size);
+#if TOSHIBA_AB_RAW_LOG
+  void flush_raw_log_();
+  void raw_log_wait_byte_(uint8_t byte);
+  void raw_log_frame_done_();
+  void raw_log_tx_(const uint8_t *bytes, size_t size);
+  bool raw_log_enabled_() const;
+#endif
 
   DataFrameReader data_reader;
   TccState tcc_state;
@@ -1583,7 +1866,11 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   uint32_t last_temp_log_time_ = 0;  // Counter for BME280 temperature logging
   float last_sent_temp_ = 1; // Last sent room temperature to the unit
 
-
+#if TOSHIBA_AB_RAW_LOG
+  // Last so it does not move other members to larger offsets.
+  uint32_t raw_log_last_ms_{0};
+  RawLogQueue raw_queue_;
+#endif
 };
 
 class ToshibaAbVentSwitch : public switch_::Switch, public Component {
