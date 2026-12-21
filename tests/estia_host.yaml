@@ -65,6 +65,8 @@ climate:
     indoor_units: {name: HM Indoor Units}
     remote_count: {name: HM Remote Count}
     remote_addresses: {name: HM Remote Addresses}
+    cool_min_temperature: 64°F
+    heat_max_temperature: 78°F
     functions:
       night_operation:
         name: Night Operation

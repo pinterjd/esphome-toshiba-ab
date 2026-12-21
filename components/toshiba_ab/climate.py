@@ -1,4 +1,5 @@
 import inspect
+import logging
 
 import esphome.codegen as cg
 import esphome.config_validation as cv
@@ -111,6 +112,13 @@ CONF_UNCOMMANDED_OFF_WINDOW = "uncommanded_off_window"
 CONF_SETTING_MODE_HINT = "setting_mode_hint"
 CONF_SETTING_MODE_HINT_STATUS = "setting_mode_hint_status"
 CONF_READ_ONLY = "read_only"
+_LOGGER = logging.getLogger(__name__)
+CONF_COOL_MIN = "cool_min_temperature"
+CONF_COOL_MAX = "cool_max_temperature"
+CONF_HEAT_MIN = "heat_min_temperature"
+CONF_HEAT_MAX = "heat_max_temperature"
+CONF_ENFORCE_LIMITS = "enforce_setpoint_limits_on_status"
+LIMIT_KEYS = (CONF_COOL_MIN, CONF_COOL_MAX, CONF_HEAT_MIN, CONF_HEAT_MAX)
 CONF_FUNCTIONS = "functions"
 CONF_NIGHT_OPERATION = "night_operation"
 CONF_ENERGY_SAVING = "energy_saving"
@@ -415,6 +423,21 @@ def _validate_wall_mounted_louvre(config):
                     "sensors: address 0xFF can't be polled: on a u-series VRF monitor code 0xFF is a command that "
                     "clears the outdoor unit's check code (the error is cleared and the display counts down)"
                 )
+    for mode, lo, hi in (("cool", CONF_COOL_MIN, CONF_COOL_MAX), ("heat", CONF_HEAT_MIN, CONF_HEAT_MAX)):
+        if lo in config and hi in config and config[lo] > config[hi]:
+            raise cv.Invalid(f"{lo} must not exceed {hi}")
+    if config.get(CONF_ENFORCE_LIMITS) and not any(key in config for key in LIMIT_KEYS):
+        raise cv.Invalid(f"{CONF_ENFORCE_LIMITS} needs at least one of {', '.join(LIMIT_KEYS)}")
+    if any(key in config for key in LIMIT_KEYS):
+        if config[CONF_FRAME_FORMAT] in ("a0", "estia_a0", "estia"):
+            _LOGGER.warning("Setpoint limits have no effect with frame_format: %s", config[CONF_FRAME_FORMAT])
+        visual = config.get("visual", {})
+        vmin, vmax = visual.get("min_temperature", 10.0), visual.get("max_temperature", 30.0)
+        for key in LIMIT_KEYS:
+            if key in config and not vmin <= config[key] <= vmax:
+                _LOGGER.warning(
+                    "%s (%.1f °C) is outside visual min_temperature/max_temperature (%.1f to %.1f °C): "
+                    "Home Assistant can't reach it", key, config[key], vmin, vmax)
     if CONF_FUNCTIONS in config and config[CONF_FRAME_FORMAT] not in ("auto", "n", "normal", "tcc-link", "hm"):
         raise cv.Invalid("functions requires a Normal or HM bus (frame_format: auto, normal or hm)")
     if CONF_SILENT_MODE in config and config[CONF_FRAME_FORMAT] != "estia":
@@ -775,6 +798,12 @@ CONFIG_SCHEMA = cv.All(
         cv.Optional(CONF_SETTING_MODE_HINT): cv.use_id(binary_sensor.BinarySensor),
         cv.Optional(CONF_SETTING_MODE_HINT_STATUS): cv.use_id(binary_sensor.BinarySensor),
         cv.Optional(CONF_FUNCTIONS): FUNCTIONS_SCHEMA,
+        # Per-mode setpoint limits for commands (cool also applies to dry; auto uses the wider range).
+        cv.Optional(CONF_COOL_MIN): cv.temperature,
+        cv.Optional(CONF_COOL_MAX): cv.temperature,
+        cv.Optional(CONF_HEAT_MIN): cv.temperature,
+        cv.Optional(CONF_HEAT_MAX): cv.temperature,
+        cv.Optional(CONF_ENFORCE_LIMITS, default=False): cv.boolean,
         cv.Optional(CONF_READ_ONLY, default=False): cv.boolean,
         cv.Optional(CONF_PING, default=True): cv.boolean,
         cv.Optional(CONF_SENSORS, default=[]): cv.ensure_list(SENSOR_ITEM_SCHEMA),
@@ -1149,6 +1178,11 @@ async def to_code(config):
     if CONF_PING in config:
         cg.add(var.set_ping_enabled(config[CONF_PING]))
     
+    if any(key in config for key in LIMIT_KEYS):
+        cg.add_define("USE_TOSHIBA_AB_SETPOINT_LIMITS")
+        cg.add(var.set_setpoint_limits(*[config.get(key, float("nan")) for key in LIMIT_KEYS]))
+        if config[CONF_ENFORCE_LIMITS]:
+            cg.add(var.set_enforce_setpoint_limits_on_status(True))
     if CONF_FUNCTIONS in config:
         cg.add_define("USE_TOSHIBA_AB_FUNCTIONS")
         functions = config[CONF_FUNCTIONS]

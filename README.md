@@ -528,6 +528,41 @@ each `update_interval` (15 s by default) as well as on change, so the 60 s stale
 three missed updates. The consumer needs no `encryption:` of its own, and the provider needs no
 `ping_pong_enable`.
 
+### Setpoint limits per mode
+
+ESPHome's `visual: min_temperature` / `max_temperature` is one range for every mode. These optional
+options limit what the board sends, per mode (°C, or `64°F` style). With none of them set nothing
+changes.
+
+| Option | Applies to |
+|---|---|
+| `cool_min_temperature`, `cool_max_temperature` | cool and dry |
+| `heat_min_temperature`, `heat_max_temperature` | heat |
+| `enforce_setpoint_limits_on_status` (default `false`) | see below |
+
+Auto has one setpoint: its limit is the wider of the cool and heat ranges (the lower minimum, the
+higher maximum), and a side that either range leaves unset stays unlimited. Fan only and off have no
+setpoint and no limit. In a command from Home Assistant, the resulting mode and setpoint are checked
+(the requested ones, else the current ones): a setpoint outside the mode's limits is clamped to the
+nearest limit, logged at INFO, and Home Assistant's slider is set to what was sent. That also covers
+switching to cool while the setpoint is below `cool_min_temperature`. `min` above `max` is a
+configuration error; a limit outside `visual` only logs a warning, because Home Assistant can't reach
+it. The limits apply to the Normal, HM and TU2C climate (not to Estia's).
+
+Changes made on other remotes (AWSU52, IR) are not fought: the board publishes what the unit reports.
+With `enforce_setpoint_limits_on_status: true` it sends one correcting command when the unit's setpoint
+is outside the current mode's limits: after the status has been unchanged for 10 s, at most once per
+60 s, never while a setting session, a monitor scan or `read_only` is active.
+
+```yaml
+climate:
+  - platform: toshiba_ab
+    visual:
+      min_temperature: 10°C        # heat setbacks and the 10 °C hold
+    cool_min_temperature: 64°F     # HA can't send 50 °F in cool
+    heat_max_temperature: 78°F
+```
+
 ### Function switches (night operation, energy saving, soft cooling)
 
 With `frame_format: normal` or `hm`, an optional `functions:` block adds the switches the RBC-AWSU52

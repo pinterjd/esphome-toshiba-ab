@@ -4735,6 +4735,185 @@ static void monitor_scan_checks() {
   }
 }
 
+namespace esphome::toshiba_ab {
+uint8_t temp_celcius_to_payload(float t);
+}
+
+// Per-mode setpoint limits (cool_min_temperature etc.) and their enforcement.
+static void setpoint_limit_checks() {
+  const float F64 = (64.0f - 32.0f) / 1.8f, F78 = (78.0f - 32.0f) / 1.8f;  // 17.78 and 25.56 °C
+  auto setup = [&](TestEstia &u, uint8_t power, uint8_t mode, float target, float cmin = NAN, float cmax = NAN,
+                   float hmin = NAN, float hmax = NAN) {
+    hm_monitor_setup(u);
+    u.tcc_state = TccState{};
+    u.tcc_state.power = power;
+    u.tcc_state.mode = mode;
+    u.tcc_state.fan = 0;
+    u.tcc_state.vent = 0;
+    u.tcc_state.target_temp = target;
+    u.set_setpoint_limits(cmin, cmax, hmin, hmax);
+  };
+  // The 4C commands queued, as (mode byte, temperature byte).
+  auto temps = [](TestEstia &u) {
+    std::vector<uint8_t> out;
+    auto q = u.write_queue_;
+    for (; !q.empty(); q.pop())
+      if (q.front().opcode1 == OPCODE_PARAMETER && q.front().data[1] == 0x4C)
+        out.push_back(q.front().data[4]);
+    return out;
+  };
+  auto raw = [](float t) { return temp_celcius_to_payload(t); };
+  {
+    // Cool at 10 °C is sent as the cool minimum; HA's slider snaps back.
+    TestEstia u;
+    setup(u, 1, MODE_COOL, 22.0f, F64);
+    u.make_call().set_target_temperature(10.0f).perform();
+    assert(temps(u) == std::vector<uint8_t>{raw(F64)});
+    assert(std::fabs(u.target_temperature - F64) < 0.01f);
+  }
+  {
+    // Heat to cool with a 16.5 °C setpoint: cool at the minimum.
+    TestEstia u;
+    setup(u, 1, MODE_HEAT, 16.5f, F64);
+    u.make_call().set_mode(climate::CLIMATE_MODE_COOL).perform();
+    assert(temps(u) == std::vector<uint8_t>{raw(F64)});
+    // The mode command is still sent.
+    assert(u.write_queue_.size() == 2);
+  }
+  {
+    // Heat at 16.5 °C with no heat limits is untouched, and so is a request.
+    TestEstia u;
+    setup(u, 1, MODE_HEAT, 22.0f, F64);
+    u.make_call().set_target_temperature(16.5f).perform();
+    assert(temps(u) == std::vector<uint8_t>{raw(16.5f)});
+  }
+  {
+    // heat_max_temperature clamps; the cool maximum doesn't apply to heat.
+    TestEstia u;
+    setup(u, 1, MODE_HEAT, 22.0f, NAN, 24.0f, NAN, F78);
+    u.make_call().set_target_temperature(30.0f).perform();
+    assert(temps(u) == std::vector<uint8_t>{raw(F78)});
+    // Dry uses the cool limits.
+    TestEstia d;
+    setup(d, 1, MODE_DRY, 22.0f, NAN, 24.0f, NAN, F78);
+    d.make_call().set_target_temperature(30.0f).perform();
+    assert(temps(d) == std::vector<uint8_t>{raw(24.0f)});
+  }
+  {
+    // Auto uses the wider range: lower minimum, higher maximum.
+    TestEstia u;
+    setup(u, 1, MODE_AUTO, 22.0f, 18.0f, 24.0f, 10.0f, 30.0f);
+    u.make_call().set_target_temperature(5.0f).perform();
+    assert(temps(u) == std::vector<uint8_t>{raw(10.0f)});
+    u.write_queue_ = {};
+    u.make_call().set_target_temperature(35.0f).perform();
+    assert(temps(u) == std::vector<uint8_t>{raw(30.0f)});
+    u.write_queue_ = {};
+    u.make_call().set_target_temperature(20.0f).perform();
+    assert(temps(u) == std::vector<uint8_t>{raw(20.0f)});
+    // A side one range leaves open stays open.
+    TestEstia o;
+    setup(o, 1, MODE_AUTO, 22.0f, 18.0f, NAN, NAN, 30.0f);
+    o.make_call().set_target_temperature(5.0f).perform();
+    assert(temps(o) == std::vector<uint8_t>{raw(5.0f)});
+  }
+  {
+    // Fan only and off have no setpoint, so no limit.
+    TestEstia u;
+    setup(u, 1, MODE_COOL, 22.0f, F64, F78);
+    u.make_call().set_mode(climate::CLIMATE_MODE_FAN_ONLY).set_target_temperature(10.0f).perform();
+    assert(temps(u) == std::vector<uint8_t>{raw(10.0f)});
+    TestEstia off;
+    setup(off, 0, MODE_COOL, 22.0f, F64, F78);
+    off.make_call().set_target_temperature(10.0f).perform();
+    assert(temps(off) == std::vector<uint8_t>{raw(10.0f)});
+  }
+  {
+    // Nothing configured, or a limit that doesn't bind: byte-identical commands.
+    TestEstia none, wide;
+    setup(none, 1, MODE_COOL, 22.0f);
+    setup(wide, 1, MODE_COOL, 22.0f, 5.0f, 35.0f, 5.0f, 35.0f);
+    for (float t : {10.0f, 16.5f, 24.0f}) {
+      none.make_call().set_target_temperature(t).perform();
+      wide.make_call().set_target_temperature(t).perform();
+      assert(none.write_queue_.size() == wide.write_queue_.size());
+      while (!none.write_queue_.empty()) {
+        const DataFrame a = none.write_queue_.front(), b = wide.write_queue_.front();
+        assert(a.size() == b.size() && std::memcmp(a.raw, b.raw, a.size()) == 0);
+        none.write_queue_.pop();
+        wide.write_queue_.pop();
+      }
+    }
+  }
+  // Enforcement on status. The unit reports 10 °C in cool (limit 17.8).
+  {
+    TestEstia u;
+    setup(u, 1, MODE_COOL, 10.0f, F64);
+    // Off by default: a status outside the limits is left alone.
+    u.limits_tick_(1000);
+    u.limits_tick_(100000);
+    assert(u.write_queue_.empty());
+    u.set_enforce_setpoint_limits_on_status(true);
+    const uint32_t t = 200000;
+    u.limits_tick_(t);              // seen
+    u.limits_tick_(t + 9999);
+    assert(u.write_queue_.empty());  // not stable for 10 s yet
+    u.limits_tick_(t + 10000);
+    assert(temps(u) == std::vector<uint8_t>{raw(F64)});
+    u.write_queue_ = {};
+    // The unit still reports 10 °C: no second correction inside 60 s.
+    u.limits_tick_(t + 20000);
+    u.limits_tick_(t + 69999);
+    assert(u.write_queue_.empty());
+    u.limits_tick_(t + 70000);
+    assert(temps(u).size() == 1);
+    u.write_queue_ = {};
+    // A changing status restarts the 10 s wait.
+    u.tcc_state.target_temp = 11.0f;
+    u.limits_tick_(t + 200000);
+    u.limits_tick_(t + 209999);
+    assert(u.write_queue_.empty());
+    u.limits_tick_(t + 210000);
+    assert(temps(u).size() == 1);
+    u.write_queue_ = {};
+    // A setpoint inside the limits is never touched.
+    u.tcc_state.target_temp = 20.0f;
+    u.limits_tick_(t + 400000);
+    u.limits_tick_(t + 500000);
+    assert(u.write_queue_.empty());
+  }
+  {
+    // Never while the guard, a scan or read-only is active.
+    TestEstia u;
+    setup(u, 1, MODE_COOL, 10.0f, F64);
+    u.set_enforce_setpoint_limits_on_status(true);
+    u.limits_tick_(1000);
+    u.read_only_ = true;
+    u.limits_tick_(20000);
+    assert(u.write_queue_.empty());
+    u.read_only_ = false;
+    u.setting_guard_enter_("test");
+    u.limits_tick_(30000);
+    assert(u.write_queue_.empty());
+    u.setting_guard_clear_(40000, false);
+#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
+    u.scan_.active = true;
+    u.limits_tick_(50000);
+    assert(u.write_queue_.empty());
+    u.scan_.active = false;
+#endif
+    u.limits_tick_(60000);
+    assert(temps(u).size() == 1);
+  }
+  {
+    // A status from another remote is published as-is when not enforcing.
+    TestEstia u;
+    setup(u, 1, MODE_COOL, 10.0f, F64);
+    u.sync_from_received_state();
+    assert(std::fabs(u.target_temperature - 10.0f) < 0.01f && u.write_queue_.empty());
+  }
+}
+
 static std::string hm_wrap_text(const std::string &without_crc) {
   const auto wire = hm_wrap(hex_bytes(without_crc.c_str()));
   std::string text;
@@ -5207,6 +5386,7 @@ int main() {
   setting_mode_checks();
   plausibility_checks();
   power_restore_checks();
+  setpoint_limit_checks();
   monitor_code_ff_checks();
   awsu52_decode_checks();
   function_checks();
