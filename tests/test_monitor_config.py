@@ -125,4 +125,42 @@ with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
         raise AssertionError("sensors: 0xFF accepted on hm")
     generate(temp, 15, {"frame_format": "normal", "sensors": [item(0xFF)]})  # other formats unchanged
     generate(temp, 16, {"frame_format": "hm", "sensors": [item(0xFE)]})
+    # Setpoint limits: absent emits nothing; °F values are converted; a range
+    # that is backwards is an error; limits outside visual only warn.
+    source = generate(temp, 30, {"frame_format": "hm"})
+    assert "set_setpoint_limits(" not in source and "set_enforce_setpoint" not in source
+    assert "USE_TOSHIBA_AB_SETPOINT_LIMITS" not in (temp / "build-30/src/esphome/core/defines.h").read_text()
+    source = generate(temp, 31, {"frame_format": "hm", "cool_min_temperature": "64°F", "heat_max_temperature": "78°F"})
+    assert "set_setpoint_limits(17.77" in source and "NAN, 25.55" in source, source
+    assert "USE_TOSHIBA_AB_SETPOINT_LIMITS" in (temp / "build-31/src/esphome/core/defines.h").read_text()
+    assert "set_enforce_setpoint_limits_on_status" not in source
+    source = generate(temp, 32, {"frame_format": "tu2c", "heat_min_temperature": 16, "enforce_setpoint_limits_on_status": True})
+    assert "set_enforce_setpoint_limits_on_status(true)" in source
+
+    def attempt(index, climate):
+        config = {
+            "esphome": {"name": "monitor-config-test", "build_path": str(temp / f"build-{index}")},
+            "host": {}, "logger": {"baud_rate": 0},
+            "external_components": [{"source": {"type": "local", "path": str(root / "components")}}],
+            "uart": {"port": "/dev/null", "baud_rate": 2400, "parity": "EVEN"},
+            "climate": [{"platform": "toshiba_ab", "name": "AC", **climate}],
+        }
+        path = temp / f"case-{index}.yaml"
+        path.write_text(yaml.safe_dump(config))
+        return subprocess.run([sys.executable, "-m", "esphome", "compile", "--only-generate", str(path)],
+                              capture_output=True, text=True)
+
+    for index, bad in ((33, {"cool_min_temperature": 25, "cool_max_temperature": 20}),
+                       (34, {"heat_min_temperature": 25, "heat_max_temperature": 20}),
+                       (35, {"enforce_setpoint_limits_on_status": True})):
+        result = attempt(index, {"frame_format": "hm", **bad})
+        assert result.returncode != 0, bad
+    result = attempt(36, {"frame_format": "hm", "cool_min_temperature": 18, "heat_max_temperature": 28})
+    assert result.returncode == 0 and "outside visual" not in result.stdout + result.stderr
+    result = attempt(37, {"frame_format": "hm", "heat_min_temperature": 5, "heat_max_temperature": 35})
+    output = result.stdout + result.stderr
+    assert result.returncode == 0 and output.count("outside visual") == 2, output
+    result = attempt(38, {"frame_format": "hm", "cool_min_temperature": 18,
+                          "visual": {"min_temperature": 20, "max_temperature": 30}})
+    assert result.returncode == 0 and "cool_min_temperature" in result.stdout + result.stderr
 print("Monitor configuration checks passed")
