@@ -2211,6 +2211,9 @@ void ToshibaAbClimate::setup() {
 #ifdef USE_TOSHIBA_AB_FUNCTIONS
   this->functions_tick_(millis());
 #endif
+#ifdef USE_TOSHIBA_AB_SETPOINT_LIMITS
+  this->limits_tick_(millis());
+#endif
 });
   this->publish_setting_mode_(false);
 #ifdef USE_TOSHIBA_AB_FUNCTIONS
@@ -4120,7 +4123,28 @@ void ToshibaAbClimate::control(const climate::ClimateCall &call) {
     new_state.target_temp = call.get_target_temperature().value();
   }
 
+#ifdef USE_TOSHIBA_AB_SETPOINT_LIMITS
+  // Resulting mode and setpoint, whichever of them the call carried.
+  bool limited_setpoint = false;
+  {
+    float limited = new_state.target_temp;
+    const char *which = nullptr;
+    if (this->clamp_setpoint_(new_state.power, new_state.mode, &limited, &which)) {
+      ESP_LOGI(TAG, "Setpoint %.1f °C %s %s for mode %s; sending %.1f °C", new_state.target_temp,
+               limited > new_state.target_temp ? "below" : "above", which, limit_mode_name(new_state.mode), limited);
+      new_state.target_temp = limited;
+      limited_setpoint = true;
+    }
+  }
+#endif
   send_new_state(&new_state);
+#ifdef USE_TOSHIBA_AB_SETPOINT_LIMITS
+  if (limited_setpoint) {
+    // Snap HA's slider back to what was sent.
+    this->target_temperature = new_state.target_temp;
+    this->publish_state();
+  }
+#endif
 
   if (this->data_reader.frame_format() == FrameFormat::TU2C && call.get_preset().has_value()) {
     uint8_t tu2c_preset;

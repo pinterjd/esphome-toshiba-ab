@@ -1091,6 +1091,12 @@ struct TccState {
   };
 };
 
+#ifdef USE_TOSHIBA_AB_SETPOINT_LIMITS
+inline const char *limit_mode_name(uint8_t mode) {
+  return mode == MODE_COOL ? "COOL" : mode == MODE_DRY ? "DRY" : mode == MODE_HEAT ? "HEAT" : "AUTO";
+}
+#endif
+
 class ToshibaAbClimate : public Component, public uart::UARTDevice, public climate::Climate {
  public:
   ToshibaAbClimate();
@@ -1310,6 +1316,16 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void set_uncommanded_off_window(uint32_t ms) { uncommanded_off_window_ms_ = ms; }
   void set_restore_power_switch(switch_::Switch *sw) { restore_power_switch_ = sw; }
   void set_restore_power_switch_state(bool on);
+#ifdef USE_TOSHIBA_AB_SETPOINT_LIMITS
+  // Per-mode setpoint limits, °C; NAN is unbounded (setpoint_limits.cpp).
+  void set_setpoint_limits(float cool_min, float cool_max, float heat_min, float heat_max) {
+    limit_min_[0] = cool_min;
+    limit_max_[0] = cool_max;
+    limit_min_[1] = heat_min;
+    limit_max_[1] = heat_max;
+  }
+  void set_enforce_setpoint_limits_on_status(bool enabled) { enforce_limits_on_status_ = enabled; }
+#endif
 #ifdef USE_TOSHIBA_AB_FUNCTIONS
   // Function switches and the energy-saving percentage (functions.cpp).
   // Index: 0 night operation, 1 energy saving, 2 soft cooling.
@@ -1558,6 +1574,23 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   uint32_t commanded_off_ms_{0};  // last 0x41 power-off on the bus or from HA
   uint32_t uncommanded_off_window_ms_{20UL * 60UL * 1000UL};
   switch_::Switch *restore_power_switch_{nullptr};
+#ifdef USE_TOSHIBA_AB_SETPOINT_LIMITS
+  // Index 0 cool and dry, 1 heat.
+  float limit_min_[2]{NAN, NAN};
+  float limit_max_[2]{NAN, NAN};
+  bool enforce_limits_on_status_{false};
+  bool limits_seen_{false};
+  float limits_seen_target_{NAN};
+  uint8_t limits_seen_mode_{0};
+  uint8_t limits_seen_power_{0};
+  uint32_t limits_seen_ms_{0};
+  bool limits_corrected_{false};
+  uint32_t limits_corrected_ms_{0};
+  // Clamps `target` to the limits of the mode; true if it changed. `which`
+  // names the violated option for the log.
+  bool clamp_setpoint_(uint8_t power, uint8_t mode, float *target, const char **which) const;
+  void limits_tick_(uint32_t now);
+#endif
 #ifdef USE_TOSHIBA_AB_FUNCTIONS
   void functions_setup_();
   void functions_tick_(uint32_t now);
