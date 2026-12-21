@@ -52,6 +52,27 @@ climate:
       button: Scan Monitor Codes
       stop_button: Stop Monitor Scan
       progress: Monitor Scan Progress
+  # Builds the function switches and the percentage sensor for the Normal/HM tests.
+  - platform: toshiba_ab
+    name: HM Functions
+    id: toshiba_hm_functions
+    frame_format: hm
+    # Distinct names for the entities every climate creates by default.
+    intake_air_temperature: {name: HM Intake Air Temperature}
+    noise_rate: {name: HM Noise Rate}
+    crc_failures_5min: {name: HM CRC Failures}
+    indoor_unit_count: {name: HM Indoor Unit Count}
+    indoor_units: {name: HM Indoor Units}
+    remote_count: {name: HM Remote Count}
+    remote_addresses: {name: HM Remote Addresses}
+    functions:
+      night_operation:
+        name: Night Operation
+        resend_interval: 5min
+      energy_saving: Energy Saving
+      soft_cooling: Soft Cooling
+      energy_saving_percent:
+        name: Energy Saving Percent
 binary_sensor:
   - platform: template
     id: setting_mode_hint_mirror

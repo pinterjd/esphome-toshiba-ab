@@ -300,6 +300,11 @@ __attribute__((noinline)) void ToshibaAbClimate::monitor_scan_tick_(uint32_t now
         SCAN_LOGI("SCAN code=0x%02X result=timeout ms=%" PRIu32, s.code, now - s.query_ms);
       this->monitor_scan_finish_code_(now);
     }
+  } else if (s.code == MONITOR_CODE_CLEAR_CHECK_CODE && static_cast<int32_t>(now - s.next_ms) >= 0) {
+    // Selecting 0xFF clears the outdoor unit's check code: it is a command,
+    // so it is never sent, even when last_code asks for it.
+    SCAN_LOGI("SCAN code=0xFF result=skipped");
+    this->monitor_scan_finish_code_(now);
   } else if (bus_can_send && static_cast<int32_t>(now - s.next_ms) >= 0 && this->write_queue_.empty() &&
              this->raw_write_queue_.empty() && !this->last_unconfirmed_command_.has_value()) {
     this->scan_tx_ok_ = true;

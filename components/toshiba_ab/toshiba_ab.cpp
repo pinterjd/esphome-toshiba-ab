@@ -438,6 +438,10 @@ bool ToshibaAbClimate::should_track_command_ack_(const DataFrame &frame) const {
     return false;
   }
 
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+  if (frame.data[1] == OPCODE2_SAVE)
+    return true;  // function switches
+#endif
   return frame.data[1] == OPCODE2_SET_POWER || frame.data[1] == OPCODE2_SET_MODE ||
          frame.data[1] == OPCODE2_SET_TEMP_WITH_FAN;
 }
@@ -458,6 +462,54 @@ void ToshibaAbClimate::handle_pending_command_ack_(const DataFrame *frame) {
     this->last_unconfirmed_command_sent_ms_ = 0;
     return;
   }
+}
+
+RemoteCommandKind describe_remote_command(const DataFrame *frame, char *detail, size_t size) {
+  if (size > 0)
+    detail[0] = '\0';
+  if (frame->opcode1 != OPCODE_PARAMETER || frame->data_length < 4)
+    return RemoteCommandKind::OTHER;
+  // Canonical HM frames read <opcode2> <pad> <payload ...>, classic ones
+  // <mode> <opcode2> <payload ...>: the payload starts at data[2] either way.
+  const uint8_t opcode2 = frame->is_hm_wrapped() ? frame->data[0] : frame->data[1];
+  const uint8_t *p = frame->data + 2;
+  const size_t n = frame->data_length - 2;
+  if (opcode2 == OPCODE2_SET_TEMP_WITH_FAN && n >= 9 && p[3] == 0x00 && p[4] == 0x55 && p[5] == 0x55) {
+    // Full state: 4C <b1> <b2> <setpoint> 00 55 55 <x> <x> 55. b1 and b2 are
+    // logged raw (09 12 normal, 11 15 Silent mode on, 11 12 off). The two <x>
+    // bytes are leftover buffer bytes of the AWSU52 (the CRC of the preceding
+    // 19-byte monitor reply, else 00 00) and mean nothing: they are ignored
+    // here, and any frame this component builds in this format must send 00 00.
+    snprintf(detail, size, "b1=%02X b2=%02X setpoint %.1f °C", p[0], p[1],
+             static_cast<float>(p[2]) / TEMPERATURE_CONVERSION_RATIO - TEMPERATURE_CONVERSION_OFFSET);
+    return RemoteCommandKind::FULL_STATE;
+  }
+  if (opcode2 == OPCODE2_SAVE) {
+    const char *name = p[0] == 0x04 ? "night operation" : p[0] == 0x01 ? "energy saving"
+                       : p[0] == 0x10 ? "soft cooling" : nullptr;
+    const uint8_t on_value = p[0] == 0x04 ? 0x20 : p[0] == 0x01 ? 0x01 : 0x80;
+    char value[16];
+    if (name != nullptr && p[1] == on_value)
+      snprintf(value, sizeof(value), "on");
+    else if (p[1] == 0x00)
+      snprintf(value, sizeof(value), "off");
+    else
+      snprintf(value, sizeof(value), "value 0x%02X", p[1]);
+    if (name != nullptr)
+      snprintf(detail, size, "%s %s", name, value);
+    else
+      snprintf(detail, size, "function 0x%02X %s", p[0], value);
+    return RemoteCommandKind::FUNCTION;
+  }
+  if (opcode2 == 0x07 && p[0] == 0xC2) {
+    snprintf(detail, size, "%u %%", static_cast<unsigned>(p[1]));
+    return RemoteCommandKind::ENERGY_SAVING_PERCENT;
+  }
+  if (opcode2 == 0x24 && n >= 4 && p[0] == 0x03 && p[1] == 0x61 && p[2] == 0x00 && p[3] == 0x27) {
+    snprintf(detail, size, "24 03 61 00 27");
+    return RemoteCommandKind::CLOCK;
+  }
+  return RemoteCommandKind::OTHER;
 }
 
 void log_data_frame(const std::string &msg, const struct DataFrame *frame, size_t length = 0) {
@@ -1014,7 +1066,9 @@ void ToshibaAbClimate::send_regular_remote_temperature_() {
   if (!tu2c && format != FrameFormat::NORMAL && format != FrameFormat::HM) return;
   if (!this->always_report_temperature_ &&
       this->remote_address_ != (tu2c ? TOSHIBA_TU2C_REMOTE_DEFAULT : TOSHIBA_REMOTE_DEFAULT)) return;
-  if (!tu2c && this->setting_guard_active_()) {
+  // Held while the session runs. From the exit marker on it resumes: the
+  // master answers it with the status that starts the settle timer.
+  if (!tu2c && this->setting_guard_ == SettingGuard::IN_SESSION) {
     ESP_LOGV(TAG, "Regular temperature report held: setting mode active");
     return;
   }
@@ -1182,6 +1236,11 @@ bool ToshibaAbClimate::enqueue_sensor_query_(uint8_t id) {
 #ifdef USE_TOSHIBA_AB_MONITOR_SCAN
   if (this->scan_.active) return false;  // regular polling is paused during a scan
 #endif
+  // 0xFF clears the outdoor unit's check code on an HM bus: never poll it.
+  if (id == MONITOR_CODE_CLEAR_CHECK_CODE && this->data_reader.frame_format() == FrameFormat::HM) {
+    ESP_LOGW(TAG, "Monitor code 0xFF clears the outdoor unit's check code; not queried");
+    return false;
+  }
 
   // A code that keeps answering A2 is asked at most every 30 minutes.
   MonitorBackoff *backoff = this->monitor_backoff_(id);
@@ -2169,8 +2228,14 @@ void ToshibaAbClimate::setup() {
   }
   if (this->setting_guard_applies_())
     this->setting_mode_tick_(millis());
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+  this->functions_tick_(millis());
+#endif
 });
   this->publish_setting_mode_(false);
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+  this->functions_setup_();
+#endif
   // Restore-power switch: restored state, default on.
   if (this->restore_power_switch_ != nullptr) {
     this->restore_power_switch_on_ = this->restore_power_switch_->get_initial_state_with_restore_mode().value_or(true);
@@ -2497,7 +2562,12 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
 
       switch (frame->opcode1) {
         case OPCODE_PING: {
-        log_data_frame("PING/ALIVE", frame);
+        if (this->is_hm_variant() && !frame->is_hm_wrapped()) {
+          // Short classic keepalives (00 FE 10 02 80 8A) after a re-init.
+          ESP_LOGV(TAG, "PING/ALIVE (classic frame on an HM bus): %s", frame_to_hex_string(frame).c_str());
+        } else {
+          log_data_frame("PING/ALIVE", frame);
+        }
         this->decode_louver_broadcast_(frame);
         this->record_discovered_address_(frame->source, false);
         this->confirm_frame_format_(FrameFormat::NORMAL, "valid keepalive from master");
@@ -2572,13 +2642,22 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
           // classic frame never passes the HM offset or the reverse.
           const uint8_t marker_offset = status_marker_offset(frame);
           if (frame->size() <= marker_offset || frame->raw[marker_offset] != 0x81) {
-            log_data_frame("STATUS ignored (marker != 0x81)", frame);
+            // A wall head's own bus also carries the master's 49 frame
+            // (... 49 08 03 <x> E9 00 00, <x> 43 and 00 seen): not a status.
+            if (frame->is_hm_wrapped() && frame->data_length >= 5 && frame->data[0] == 0x49) {
+              ESP_LOGV(TAG, "STATUS ignored (marker 0x49 != 0x81): head master frame, byte 0x%02X", frame->data[4]);
+            } else {
+              ESP_LOGV(TAG, "STATUS ignored (marker != 0x81): %s", frame_to_hex_string(frame).c_str());
+            }
             break;
           }
 
           log_data_frame("STATUS", frame);
           this->decode_wall_mounted_louvre_(frame);
           this->decode_status_extras_(frame, false);
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+          this->function_status_seen_(frame);
+#endif
 
           tcc_state.power = (frame->data[STATUS_DATA_MODEPOWER_BYTE] & STATUS_DATA_POWER_MASK);
           tcc_state.mode = decode_status_mode(frame->data[STATUS_DATA_MODEPOWER_BYTE]);
@@ -2614,6 +2693,9 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
           log_data_frame("EXTENDED STATUS", frame);
           this->decode_wall_mounted_louvre_(frame);
           this->decode_status_extras_(frame, true);
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+          this->function_status_seen_(frame);
+#endif
 
           constexpr uint8_t rt_off = STATUS_DATA_TARGET_TEMP_BYTE + 1;
 
@@ -2739,7 +2821,20 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
       } else if (frame->opcode1 == OPCODE_PARAMETER &&
                  frame->data_length >= 3) {
         // Remote command frames (opcode1 0x11)
-        if (frame->data[1] == 0x4C) {
+        char detail[64];
+        const RemoteCommandKind kind = describe_remote_command(frame, detail, sizeof(detail));
+        if (kind == RemoteCommandKind::FULL_STATE) {
+          log_data_frame("Remote command: full state", frame);
+          ESP_LOGD(TAG, "  full state: %s", detail);
+        } else if (kind == RemoteCommandKind::FUNCTION) {
+          log_data_frame("Remote command: function", frame);
+          ESP_LOGD(TAG, "  function: %s", detail);
+        } else if (kind == RemoteCommandKind::ENERGY_SAVING_PERCENT) {
+          log_data_frame("Remote command: energy saving percent", frame);
+          ESP_LOGD(TAG, "  energy saving percent: %s", detail);
+        } else if (kind == RemoteCommandKind::CLOCK) {
+          log_data_frame("Remote command: clock-related, undecoded", frame);
+        } else if (frame->data[1] == 0x4C) {
           log_data_frame("Remote command: fan/mode/temp change", frame);
         } else if (frame->data[1] == 0x41 && frame->data[2] == 0x02) {
           log_data_frame("Remote command: power off", frame);
@@ -3519,6 +3614,10 @@ bool ToshibaAbClimate::receive_data_frame(const struct DataFrame *frame) {
   }
 
   this->handle_pending_command_ack_(frame);
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+  if (!frame->is_tu2c() && !frame->is_estia())
+    this->function_frame_seen_(frame);
+#endif
 
   // still notify any listeners of real frames
   this->set_data_received_callback_.call(frame);
@@ -3721,6 +3820,12 @@ void ToshibaAbClimate::loop() {
           ESP_LOGE(TAG, "Command opcode 0x%02X not acknowledged after %u attempts",
                    command_opcode_for_ack_log(*this->last_unconfirmed_command_),
                    static_cast<unsigned>(this->last_unconfirmed_command_attempts_));
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+          if (this->last_unconfirmed_command_->opcode1 == OPCODE_PARAMETER &&
+              this->last_unconfirmed_command_->data_length >= 2 &&
+              this->last_unconfirmed_command_->data[1] == OPCODE2_SAVE)
+            this->function_command_failed_(*this->last_unconfirmed_command_);
+#endif
           this->last_unconfirmed_command_.reset();
           this->last_unconfirmed_command_attempts_ = 0;
           this->last_unconfirmed_command_sent_ms_ = 0;

@@ -3286,6 +3286,16 @@ static void hm_monitor_checks() {
       {0xB5, 0x0010, 160.0f},   // power W x1/10 (manual only)
       {0xB6, 0x0012, 1800.0f},  // energy Wh x1/100 (manual only)
       {0x0E, 0x0002, 2.0f},     // unknown: raw
+      // Read on a u-series VRF, raw by default.
+      {0x6F, 0x0028, 40.0f},    // outdoor unit capacity, tons x10
+      {0xB0, 0x0001, 1.0f},     // heat/cool recovery control
+      {0xB8, 0x270F, 9999.0f},  // termination resistor: 9999 none
+      {0xB9, 0x0001, 1.0f},     // communications protocol
+      {0xBA, 0x0001, 1.0f},     // U line speed
+      {0xBB, 0x0000, 0.0f},     // demand control
+      {0x66, 0x0067, 10.3f},    // compressor current, A x10
+      {0x68, 0x01A1, 41.7f},    // compressor speed, rps x10
+      {0x6B, 0x004C, 24.444f},  // compressor heat sink 76 °F
   };
   for (const auto &c : codes) {
     TestEstia unit;
@@ -3451,6 +3461,7 @@ const char *const WAITING = "A0 00 17 0F 00 00 40 08 00 01 37 00 EF 00 14 F5 00 
 const char *const CONFIRM = "A0 00 13 0C 00 00 40 08 00 00 80 00 EF 00 64 01 6F AB";
 const char *const CONFIRM_REPLY = "A0 00 1A 0D 00 08 00 00 40 00 EF 00 80 00 A1 00 64 4D 44";
 const char *const DN_READ = "A0 00 17 0F 00 00 40 08 00 00 80 00 EF 00 14 F5 00 27 00 64 FE";
+// 14 00 27 00 02 00 02: DN 0x27, value 0x00, maximum 0x02. The component never decodes it.
 const char *const DN_READ_REPLY = "A0 00 1A 11 00 08 00 00 40 00 EF 00 80 00 14 00 27 00 02 00 02 85 8D";
 const char *const OTHER_REPLY = "A0 00 1A 0C 00 08 00 00 40 00 EF 00 80 02 1B 21 7F 5B";
 const char *const DN_WRITE = "A0 00 13 0E 00 00 40 08 00 00 80 00 EF 00 15 00 27 01 23 62";
@@ -3641,8 +3652,12 @@ static void setting_mode_checks() {
     unit.write_queue_ = {};
     assert(feed(unit, HEAD_EXIT_ECHO));
     assert(unit.setting_guard_ == TestEstia::SettingGuard::EXITED);
+    // The exit marker resumes the report and sends one at once.
+    assert(unit.write_queue_.size() == 1 && unit.write_queue_.front().opcode1 == OPCODE_TEMPERATURE);
+    unit.write_queue_ = {};
     unit.send_regular_remote_temperature_();
-    assert(unit.write_queue_.empty());
+    assert(unit.write_queue_.size() == 1);
+    unit.write_queue_ = {};
     assert(feed(unit, HEAD_STATUS_OFF));
     assert(unit.setting_guard_ == TestEstia::SettingGuard::SETTLING);
     unit.setting_guard_tick_(unit.setting_guard_phase_ms_ + 60000);
@@ -3994,7 +4009,10 @@ static void power_restore_checks() {
     unit.enqueue_sensor_query_(0x02);
     unit.last_sensor_query_ms_ = millis() - MONITOR_QUERY_SPACING_MS;
     unit.drain_sensor_query_queue_();
-    assert(unit.write_queue_.empty());
+    while (!unit.write_queue_.empty()) {  // the exit marker's temperature report, no monitor query
+      assert(unit.write_queue_.front().opcode1 == OPCODE_TEMPERATURE);
+      unit.write_queue_.pop();
+    }
     assert(unit.receive_data_frame(&head_reinit));
     assert(feed(unit, HEAD_STATUS_OFF));
     settle(unit);
@@ -4069,6 +4087,83 @@ static void power_restore_checks() {
     assert(feed(unit, HEAD_STATUS_OFF));
     settle(unit);
   };
+  // Post-session status on a header remote's bus: the hint starts and ends the
+  // session, the master answers the board's own 0x55 report with a 0x58.
+  {
+    auto head_ext_status = [&]() {
+      auto wire = hex_bytes(HEAD_STATUS_OFF);
+      wire.resize(wire.size() - 2);
+      wire[2] = 0x58;  // extended status
+      wire[8] = 0x40;  // to the board
+      const auto f = hm_wire_frame(hm_wrap(wire));
+      assert(f.is_hm_wrapped() && f.validate_hm_crc16() && f.opcode1 == OPCODE_EXTENDED_STATUS);
+      return f;
+    };
+    Hinted h;
+    hinted(h);
+    h.unit.target_temperature = 22.0f;
+    h.unit.enqueue_sensor_query_(0x02);
+    h.hint.publish_state(true);
+    assert(h.unit.setting_guard_ == TestEstia::SettingGuard::IN_SESSION);
+    h.unit.send_regular_remote_temperature_();
+    assert(h.unit.write_queue_.empty());  // held in the session
+    h.hint.publish_state(false);
+    assert(h.unit.setting_guard_ == TestEstia::SettingGuard::EXITED);
+    assert(h.unit.write_queue_.size() == 1 && h.unit.write_queue_.front().opcode1 == OPCODE_TEMPERATURE);
+    h.unit.write_queue_ = {};
+    // The master's reply starts the settle timer at once.
+    const uint32_t reply_at = millis();
+    assert(feed_frame(h.unit, head_ext_status()));
+    assert(h.unit.setting_guard_ == TestEstia::SettingGuard::SETTLING);
+    assert(h.unit.setting_guard_phase_ms_ - reply_at < 1000);
+    assert(!h.unit.exit_report_retry_);
+    // Not cleared before the settle time, cleared after, polling resumes.
+    h.unit.last_sensor_query_ms_ = millis() - MONITOR_QUERY_SPACING_MS;
+    h.unit.drain_sensor_query_queue_();
+    assert(h.unit.write_queue_.empty());
+    h.unit.setting_guard_tick_(h.unit.setting_guard_phase_ms_ + 59999);
+    assert(h.unit.setting_guard_active_());
+    h.unit.setting_guard_tick_(h.unit.setting_guard_phase_ms_ + 60000);
+    assert(!h.unit.setting_guard_active_());
+    h.unit.drain_sensor_query_queue_();
+    assert(h.unit.write_queue_.size() == 1 && h.unit.write_queue_.front().opcode1 == OPCODE_SENSOR_QUERY);
+  }
+  {
+    // No status after the first report: one more at 20 s, then the failsafe still applies.
+    Hinted h;
+    hinted(h);
+    h.unit.target_temperature = 22.0f;
+    h.hint.publish_state(true);
+    h.hint.publish_state(false);
+    assert(h.unit.write_queue_.size() == 1);
+    h.unit.write_queue_ = {};
+    h.unit.setting_guard_tick_(h.unit.setting_guard_phase_ms_ + 19999);
+    assert(h.unit.write_queue_.empty());
+    h.unit.setting_guard_tick_(h.unit.setting_guard_phase_ms_ + 20000);
+    assert(h.unit.write_queue_.size() == 1 && h.unit.write_queue_.front().opcode1 == OPCODE_TEMPERATURE);
+    h.unit.write_queue_ = {};
+    h.unit.setting_guard_tick_(h.unit.setting_guard_phase_ms_ + 40000);
+    assert(h.unit.write_queue_.empty());  // only one retry
+    h.unit.setting_guard_tick_(h.unit.setting_guard_phase_ms_ + 180000);
+    assert(!h.unit.setting_guard_active_());  // failsafe
+  }
+  {
+    // A board that sends no regular report (the air handler's 0x41) sends nothing at the exit marker.
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    assert(feed(unit, ENTER_10_61));
+    assert(feed(unit, EXIT_10_62));
+    assert(unit.write_queue_.empty());
+    // always_report_temperature makes it a reporting board.
+    TestEstia always;
+    hm_monitor_setup(always);
+    always.set_always_report_temperature(true);
+    always.target_temperature = 22.0f;
+    assert(feed(always, ENTER_10_61));
+    assert(feed(always, EXIT_10_62));
+    assert(always.write_queue_.size() == 1 && always.write_queue_.front().opcode1 == OPCODE_TEMPERATURE);
+  }
+
   {
     // The guard starts at the hint, the snapshot comes from it, and the
     // restore follows the local exit.
@@ -4159,10 +4254,6 @@ static void power_restore_checks() {
   }
 }
 
-// Default settings (monitor_temperature_unit: legacy, monitor_code_table:
-// none) publish exactly what 54e83ca did for the same replies. Expected values
-// are float bits recorded by running these replies through 54e83ca's code
-// (intake, then sensors: 02, 03, 03 x0.5, 10 x0.1, 19, 12, 07).
 // ---------------------------------------------------------------------------
 // monitor_scan: one query per code, log lines, pause of regular polling, aborts.
 // ---------------------------------------------------------------------------
@@ -4545,7 +4636,7 @@ static void monitor_scan_checks() {
     assert(sim.queries[1].t - sim.queries[0].t == 1500 + 3000);
     assert(sim.has("SCAN code=0x70 result=timeout ms=1500"));
     assert(sim.has_prefix("SCAN done answered=0 a2=0 a3=0 timeout=2 other=0"));
-    // A full range ends at 0xFF without wrapping.
+    // Code 0xFF clears the outdoor unit's check code: skipped, never queried, even when asked for.
     TestEstia full;
     setup_air_handler(full);
     full.set_monitor_scan_range(0xFE, 0xFF);
@@ -4553,7 +4644,20 @@ static void monitor_scan_checks() {
     sim2.behaviour = [](Sim &s, uint8_t, unsigned, uint32_t t) { s.reply_at(t + 90, hm_value(0x00, 0x41, 0x0001)); };
     full.start_monitor_scan();
     sim2.run(60000);
-    assert(sim2.queries.size() == 2 && sim2.queries[1].code == 0xFF && !full.scan_.active);
+    assert(sim2.queries.size() == 1 && sim2.queries[0].code == 0xFE && !full.scan_.active);
+    assert(sim2.has("SCAN code=0xFF result=skipped"));
+    assert(sim2.has_prefix("SCAN done answered=1"));
+    // Only FF asked for: nothing is sent and the scan ends.
+    TestEstia only;
+    setup_air_handler(only);
+    only.set_monitor_scan_range(0xFF, 0xFF);
+    Sim sim3(only);
+    only.start_monitor_scan();
+    sim3.run(60000);
+    assert(sim3.queries.empty() && !only.scan_.active && sim3.has("SCAN code=0xFF result=skipped"));
+    // The default range stops before FF.
+    TestEstia dflt;
+    assert(dflt.scan_.last == 0xFE);
   }
 
   // 6. A reply to someone else's query during the scan, and a reply with the scan not running, are not ours.
@@ -4631,6 +4735,339 @@ static void monitor_scan_checks() {
   }
 }
 
+static std::string hm_wrap_text(const std::string &without_crc) {
+  const auto wire = hm_wrap(hex_bytes(without_crc.c_str()));
+  std::string text;
+  char byte[4];
+  for (size_t i = 0; i < wire.size(); i++) {
+    snprintf(byte, sizeof(byte), i ? " %02X" : "%02X", wire[i]);
+    text += byte;
+  }
+  return text;
+}
+
+// Monitor code 0xFF clears the outdoor unit's check code on an HM bus: never queried.
+static void monitor_code_ff_checks() {
+  {
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    assert(!unit.enqueue_sensor_query_(0xFF));
+    assert(unit.pending_count_ == 0);
+    sensor::Sensor polled;
+    unit.add_polled_sensor(0xFF, 1.0f, 0, &polled);
+    assert(!unit.enqueue_sensor_query_(0xFF) && unit.pending_count_ == 0);
+    assert(unit.enqueue_sensor_query_(0xFE) && unit.pending_count_ == 1);
+  }
+  {
+    // Other formats keep their behaviour.
+    TestEstia unit;
+    unit.set_frame_format(FrameFormat::NORMAL);
+    assert(unit.enqueue_sensor_query_(0xFF) && unit.pending_count_ == 1);
+  }
+}
+
+// Log names for the RBC-AWSU52's frames and the lowered head-bus noise.
+static void awsu52_decode_checks() {
+  auto decode = [](const std::string &without_crc, char *detail, size_t size) {
+    const auto f = hm_wire_frame(hex_bytes(hm_wrap_text(without_crc).c_str()));
+    assert(f.validate_hm_crc16());
+    return describe_remote_command(&f, detail, size);
+  };
+  char d[64];
+  // Full state. The two bytes after 55 55 are leftovers, never part of the meaning.
+  const char *leftovers[] = {"00 00", "18 44", "26 BF", "D6 08"};
+  for (const char *x : leftovers) {
+    assert(decode(std::string("A0 00 11 10 00 00 40 08 00 00 4C 09 12 7F 00 55 55 ") + x + " 55", d, sizeof(d)) ==
+           RemoteCommandKind::FULL_STATE);
+    assert(std::string(d) == "b1=09 b2=12 setpoint 28.5 °C");
+  }
+  assert(decode("A0 00 11 10 00 00 40 08 00 00 4C 11 15 6A 00 55 55 00 00 55", d, sizeof(d)) ==
+         RemoteCommandKind::FULL_STATE);
+  assert(std::string(d) == "b1=11 b2=15 setpoint 18.0 °C");  // Silent mode on
+  assert(decode("A0 00 11 10 00 00 40 08 00 00 4C 11 12 6A 00 55 55 00 00 55", d, sizeof(d)) ==
+         RemoteCommandKind::FULL_STATE);
+  assert(std::string(d) == "b1=11 b2=12 setpoint 18.0 °C");  // Silent mode off
+  // The board's own 4C command (33 33 tail) is not the AWSU52's full state.
+  assert(decode("A0 00 11 10 00 00 40 08 00 00 4C 05 60 7F 00 33 33 00 00 00", d, sizeof(d)) ==
+         RemoteCommandKind::OTHER);
+  // Functions.
+  struct Case { const char *data; const char *expected; };
+  const Case functions[] = {
+      {"04 20 00 00 00", "night operation on"}, {"04 00 00 00 00", "night operation off"},
+      {"01 01 00 00 00", "energy saving on"},   {"01 00 00 00 00", "energy saving off"},
+      {"10 80 00 00 00", "soft cooling on"},    {"10 00 00 00 00", "soft cooling off"},
+      {"02 01 00 00 00", "function 0x02 value 0x01"}, {"04 07 00 00 00", "night operation value 0x07"},
+  };
+  for (const auto &c : functions) {
+    assert(decode(std::string("A0 00 11 0C 00 00 40 08 00 00 54 ") + c.data, d, sizeof(d)) ==
+           RemoteCommandKind::FUNCTION);
+    assert(std::string(d) == c.expected);
+  }
+  // Energy-saving percentage and the clock frame.
+  assert(decode("A0 00 11 09 00 00 40 08 00 00 07 C2 50", d, sizeof(d)) == RemoteCommandKind::ENERGY_SAVING_PERCENT);
+  assert(std::string(d) == "80 %");
+  assert(decode("A0 00 11 09 00 00 40 08 00 00 07 C2 4B", d, sizeof(d)) == RemoteCommandKind::ENERGY_SAVING_PERCENT);
+  assert(std::string(d) == "75 %");
+  assert(decode("A0 00 11 0B 00 00 40 08 00 00 24 03 61 00 27", d, sizeof(d)) == RemoteCommandKind::CLOCK);
+  assert(decode("A0 00 11 0B 00 00 40 08 00 00 24 03 61 00 28", d, sizeof(d)) == RemoteCommandKind::OTHER);
+  assert(std::string(d).empty());
+  // A short buffer never overruns.
+  char tiny[4];
+  assert(decode("A0 00 11 0C 00 00 40 08 00 00 54 04 20 00 00 00", tiny, sizeof(tiny)) == RemoteCommandKind::FUNCTION);
+  assert(strlen(tiny) < sizeof(tiny));
+
+  // The head bus master's 49 frame is not a status: nothing changes, whatever <x> is.
+  for (const char *x : {"43", "00"}) {
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    unit.set_master_address(0x03);
+    unit.set_remote_address(0x40);
+    const float target = unit.tcc_state.target_temp;
+    const auto f = hm_wire_frame(hex_bytes(
+        hm_wrap_text(std::string("A0 00 1C 0D 00 08 03 00 FE 00 49 08 03 ") + x + " E9 00 00").c_str()));
+    assert(f.is_hm_wrapped() && f.data[0] == 0x49 && f.data[4] == std::strtoul(x, nullptr, 16));
+    assert(unit.receive_data_frame(&f));
+    assert((std::isnan(target) ? std::isnan(unit.tcc_state.target_temp) : unit.tcc_state.target_temp == target) &&
+           unit.setting_guard_ == TestEstia::SettingGuard::IDLE);
+  }
+  // A classic keepalive on an HM bus (00 FE 10 02 80 8A) is still a keepalive.
+  {
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    unit.set_master_address(0x03);
+    const auto f = hm_wire_frame({0x03, 0xFE, 0x10, 0x02, 0x80, 0x8A, uint8_t(0x03 ^ 0xFE ^ 0x10 ^ 0x02 ^ 0x80 ^ 0x8A)});
+    assert(!f.is_hm_wrapped());
+    assert(unit.receive_data_frame(&f));
+  }
+}
+
+// Function switches (opcode2 0x54), read-backs and the energy-saving percentage.
+static void function_checks() {
+  using setting_frames::AH_STATUS_OFF;
+  using setting_frames::HEAD_STATUS_OFF;
+  const char *const prefix = "A0 00 11 0C 00 00 40 08 00 00 54";
+  // RBC-AWSU52 captures with their CRC: a CRC test vector each.
+  struct Capture {
+    const char *data;  // after the prefix
+    const char *crc;
+    uint8_t function;
+    bool on;
+  };
+  const Capture captures[] = {
+      {"04 20 00 00 00", "70 9C", 0x04, true}, {"04 00 00 00 00", "FF CF", 0x04, false},
+      {"01 01 00 00 00", "C5 20", 0x01, true}, {"01 00 00 00 00", "D9 9B", 0x01, false},
+      {"10 80 00 00 00", "4B F1", 0x10, true}, {"10 00 00 00 00", "66 9F", 0x10, false},
+  };
+  auto wire_of = [&](const Capture &c) {
+    return hex_bytes((std::string(prefix) + " " + c.data + " " + c.crc).c_str());
+  };
+  for (const auto &c : captures) {
+    auto wire = wire_of(c);
+    const auto without_crc = std::vector<uint8_t>(wire.begin(), wire.end() - 2);
+    assert(hm_wrap(without_crc) == wire);  // the CRC-16/MCRF4XX of the capture
+    const auto f = hm_wire_frame(wire);
+    assert(f.is_hm_wrapped() && f.validate_hm_crc16());
+  }
+  // The master's ACK of the AWSU52's command.
+  assert(hm_wire_frame(hex_bytes("A0 00 18 09 00 08 00 00 40 00 A1 00 54 66 C3")).validate_hm_crc16());
+
+  struct Fn {
+    TestEstia unit;
+    ToshibaAbFunctionSwitch night{&unit, 0}, saving{&unit, 1}, soft{&unit, 2};
+    sensor::Sensor percent;
+  };
+  auto setup = [&](Fn &f, uint32_t resend_ms = 0) {
+    hm_monitor_setup(f.unit);
+    f.unit.set_function_switch(0, &f.night);
+    f.unit.set_function_switch(1, &f.saving);
+    f.unit.set_function_switch(2, &f.soft);
+    f.unit.set_night_operation_resend_interval(resend_ms);
+    f.percent.configure_entity_("Energy Saving Percent", 0x5eed, 0);
+    f.unit.set_energy_saving_percent_sensor(&f.percent);
+    f.unit.functions_setup_();  // the preference slot; restores a stored percentage
+  };
+  auto sent = [](TestEstia &unit) {
+    assert(unit.write_queue_.size() == 1);
+    const DataFrame f = unit.write_queue_.front();
+    unit.write_queue_ = {};
+    return f;
+  };
+  // The board's own function frame: the power command's builder with
+  // opcode2 0x54 and the data <function> <value> 00 00 00.
+  auto expect_frame = [](const DataFrame &f, uint8_t function, uint8_t value) {
+    assert(f.source == 0x41 && f.dest == 0x00 && f.opcode1 == OPCODE_PARAMETER);
+    assert(f.data_length == 7 && f.data[0] == COMMAND_MODE_READ && f.data[1] == 0x54);
+    assert(f.data[2] == function && f.data[3] == value && f.data[4] == 0 && f.data[5] == 0 && f.data[6] == 0);
+    assert(f.crc() == f.calculate_crc());
+  };
+  {
+    // Each switch sends its frame, tracks the ACK and publishes optimistically.
+    Fn f;
+    setup(f);
+    f.night.control(true);
+    const auto night_on = sent(f.unit);
+    expect_frame(night_on, 0x04, 0x20);
+    if (getenv("TOSHIBA_AB_TEST_VERBOSE")) {
+      for (size_t i = 0; i < night_on.size(); i++) printf("%02X ", night_on.raw[i]);
+      printf("<- board night operation on\n");
+    }
+    assert(f.night.state);
+    f.night.control(false);
+    expect_frame(sent(f.unit), 0x04, 0x00);
+    f.saving.control(true);
+    expect_frame(sent(f.unit), 0x01, 0x01);
+    f.saving.control(false);
+    expect_frame(sent(f.unit), 0x01, 0x00);
+    f.soft.control(true);
+    expect_frame(sent(f.unit), 0x10, 0x80);
+    assert(f.soft.state && !f.night.state && !f.saving.state);
+    f.soft.control(false);
+    const auto soft_off = sent(f.unit);
+    expect_frame(soft_off, 0x10, 0x00);
+    assert(f.unit.should_track_command_ack_(soft_off));
+    // The master's ACK (classic form from the HM reader) releases the command.
+    f.unit.last_unconfirmed_command_ = soft_off;
+    f.unit.last_unconfirmed_command_attempts_ = 1;
+    const auto ack = hm_wire_frame(hm_wrap(hex_bytes("A0 00 18 09 00 08 00 00 41 00 A1 00 54")));
+    assert(f.unit.receive_data_frame(&ack));
+    assert(!f.unit.last_unconfirmed_command_.has_value());
+    // No ACK after the last attempt: the switch goes back to what it showed.
+    f.saving.control(true);
+    const auto lost = sent(f.unit);
+    assert(f.saving.state);
+    f.unit.function_command_failed_(lost);
+    assert(!f.saving.state);
+  }
+  {
+    // A failed command with no previous state leaves the switch alone.
+    Fn f;
+    setup(f);
+    f.unit.read_only_ = true;
+    f.night.control(true);
+    assert(f.unit.write_queue_.empty() && !f.unit.function_known_[0]);
+  }
+  {
+    // The setting-mode guard holds function commands like HA's.
+    Fn f;
+    setup(f);
+    f.saving.publish_state(true);
+    f.unit.function_on_[1] = f.unit.function_known_[1] = true;
+    f.unit.setting_guard_enter_("test");
+    assert(f.unit.setting_guard_active_());
+    f.saving.control(false);
+    f.night.control(true);
+    assert(f.unit.write_queue_.empty());
+    assert(f.saving.state && !f.unit.function_known_[0]);
+  }
+  {
+    // Frames from any remote update the switches, ACKed or not.
+    Fn f;
+    setup(f);
+    for (const auto &c : captures) assert(feed(f.unit, (std::string(prefix) + " " + c.data + " " + c.crc).c_str()));
+    assert(f.unit.function_known_[0] && !f.night.state && !f.saving.state && !f.soft.state);
+    assert(feed(f.unit, (std::string(prefix) + " 04 20 00 00 00 70 9C").c_str()));
+    assert(f.night.state && !f.saving.state && !f.soft.state);
+    assert(feed(f.unit, (std::string(prefix) + " 01 01 00 00 00 C5 20").c_str()));
+    assert(feed(f.unit, (std::string(prefix) + " 10 80 00 00 00 4B F1").c_str()));
+    assert(f.night.state && f.saving.state && f.soft.state);
+    // Unknown functions and an absent switch are ignored.
+    assert(feed(f.unit, hm_wrap_text(std::string(prefix) + " 02 01 00 00 00").c_str()));
+    Fn bare;
+    hm_monitor_setup(bare.unit);
+    assert(feed(bare.unit, (std::string(prefix) + " 04 20 00 00 00 70 9C").c_str()));
+  }
+  {
+    // Status read-back wins on the air handler layout; the head layout has none.
+    Fn f;
+    setup(f);
+    auto status_with = [&](const char *wire_hex, const char *from, const char *to) {
+      std::string text = wire_hex;
+      const auto pos = text.find(from);
+      assert(pos != std::string::npos);
+      text.replace(pos, strlen(from), to);
+      auto wire = hex_bytes(text.c_str());
+      wire.resize(wire.size() - 2);
+      return hm_wire_frame(hm_wrap(wire));
+    };
+    // Tracked on from the bus, read back off.
+    assert(feed(f.unit, (std::string(prefix) + " 01 01 00 00 00 C5 20").c_str()));
+    assert(f.saving.state);
+    auto off = status_with(AH_STATUS_OFF, "55 55 40", "55 55 40");
+    assert(f.unit.receive_data_frame(&off));
+    assert(!f.saving.state);
+    auto on = status_with(AH_STATUS_OFF, "55 55 40", "55 55 41");
+    assert(f.unit.receive_data_frame(&on));
+    assert(f.saving.state);
+    // Soft cooling: the byte before 76 6E.
+    auto soft_on = status_with(AH_STATUS_OFF, "55 55 40 00 00 00 76 6E", "55 55 40 00 00 40 76 6E");
+    assert(f.unit.receive_data_frame(&soft_on));
+    assert(f.soft.state && !f.saving.state);
+    assert(f.unit.receive_data_frame(&off));
+    assert(!f.soft.state);
+    // 0x58 carries the energy-saving byte too; soft cooling is read from 0x1C only.
+    const char *ext = "A0 00 58 21 00 08 00 00 FE 00 81 35 44 00 00 6A 72 E9 00 55 55 41 00 00 00 76 6E 55 00 00 00 00 00 01 00 00 00 53 B1";
+    auto ext_on = hm_wire_frame(hm_wrap([&] { auto w = hex_bytes(ext); w.resize(w.size() - 2); return w; }()));
+    assert(f.unit.receive_data_frame(&ext_on));
+    assert(f.saving.state);
+    auto ext_soft = status_with(ext, "55 55 41 00 00 00 76 6E", "55 55 40 00 00 40 76 6E");
+    assert(f.unit.receive_data_frame(&ext_soft));
+    assert(!f.saving.state && !f.soft.state);
+    // The head bus layout has no 55 55 block: nothing is read back.
+    f.unit.function_on_[1] = f.unit.function_known_[1] = true;
+    f.saving.publish_state(true);
+    assert(feed(f.unit, HEAD_STATUS_OFF));
+    assert(f.saving.state);
+  }
+  {
+    // resend_interval: only while on, from the last "on" on the bus or sent.
+    Fn f;
+    setup(f, 300000);
+    f.night.control(true);
+    sent(f.unit);
+    const uint32_t t = f.unit.night_on_ms_;
+    f.unit.functions_tick_(t + 299999);
+    assert(f.unit.write_queue_.empty());
+    f.unit.functions_tick_(t + 300000);
+    expect_frame(sent(f.unit), 0x04, 0x20);
+    // An AWSU52's own re-send counts as the last "on".
+    f.unit.night_on_ms_ = millis() - 299000;
+    assert(feed(f.unit, (std::string(prefix) + " 04 20 00 00 00 70 9C").c_str()));
+    f.unit.functions_tick_(millis() + 2000);
+    assert(f.unit.write_queue_.empty());
+    // Off: nothing to re-send, however long it has been.
+    f.night.control(false);
+    sent(f.unit);
+    f.unit.functions_tick_(millis() + 3600000);
+    assert(f.unit.write_queue_.empty());
+    // Not configured: never.
+    Fn none;
+    setup(none, 0);
+    none.night.control(true);
+    sent(none.unit);
+    none.unit.functions_tick_(millis() + 3600000);
+    assert(none.unit.write_queue_.empty());
+  }
+  {
+    // Energy-saving percentage: read-only, published when seen, restored.
+    Fn f;
+    setup(f);
+    f.percent.set_has_state(false);  // a stored value from an earlier run is not the point here
+    assert(!f.percent.has_state());
+    assert(feed(f.unit, hm_wrap_text("A0 00 11 09 00 00 40 08 00 00 07 C2 50").c_str()));
+    assert(f.percent.has_state() && f.percent.state == 80.0f);
+    assert(feed(f.unit, hm_wrap_text("A0 00 11 09 00 00 40 08 00 00 07 C2 4B").c_str()));
+    assert(f.percent.state == 75.0f);
+    assert(f.unit.write_queue_.empty());  // never sent by the board
+    Fn again;
+    setup(again);
+    assert(again.percent.has_state() && again.percent.state == 75.0f);
+  }
+}
+
+// Default settings (monitor_temperature_unit: legacy, monitor_code_table:
+// none) publish exactly what 54e83ca did for the same replies. Expected values
+// are float bits recorded by running these replies through 54e83ca's code
+// (intake, then sensors: 02, 03, 03 x0.5, 10 x0.1, 19, 12, 07).
 static void legacy_default_checks() {
   constexpr uint32_t NONE = 0xFFFFFFFF;
   struct Row {
@@ -4770,6 +5207,9 @@ int main() {
   setting_mode_checks();
   plausibility_checks();
   power_restore_checks();
+  monitor_code_ff_checks();
+  awsu52_decode_checks();
+  function_checks();
   legacy_default_checks();
   monitor_scan_checks();
   TestEstia unit;

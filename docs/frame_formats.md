@@ -232,7 +232,7 @@ Read on a u-series VRF (air handler line, all units idle in heat):
 | `04` | Indoor coil TC2 | °F ×1 | `0x56` → 86 °F |
 | `05` | Indoor coil TC1 | °F ×1 | `0x5C` → 92 °F |
 | `06` | Indoor discharge TF | °F ×1 | `A2` on the air handler |
-| `07` | Indoor fan speed | rpm ×1 | `A2` on the air handler; about 500–1100 on the wall head |
+| `07` | Indoor fan speed | rpm ×1 | `A2` on the air handler; 1100 on the wall head |
 | `08` | Indoor PMV opening | pulses ×1/10 (`mul10`) | `0x03` → 30 pulses |
 | `0A` | Connected indoor units | ×1 | 4 |
 | `0B` | Total indoor capacity | tons ×10 (`div10`) | 41 → 4.1 t |
@@ -247,20 +247,46 @@ Read on a u-series VRF (air handler line, all units idle in heat):
 | `1A` | Liquid side TL1 | °F ×1 | `0x4D` → 77 °F |
 
 `A2` (not available) on that line: `06`, `07` (air handler), `09`, `13`, `15`, `17`, `18`, `1B`–`1E`.
-`0E` (2) and `0F` (7) answered but their meaning is unknown; the component has no entity for them.
 
-From the service manual only, not yet read on a bus:
+**Scans of 2026-12-20.** A full scan of all 256 codes on each bus (compressor
+running, 640 s each): 40 codes answered, 216 answered `A2`, no timeouts and no `A3`. The second table
+is what the scan read at the outdoor unit and the remaining codes, air handler / wall head:
 
-| Code | Name | Unit / scale |
-|---|---|---|
-| `62` | Outdoor PMV | pulses ×1 |
-| `66` | Compressor current | A ×10 (`div10`) |
-| `68` | Compressor speed | rps ×10 (`div10`) |
-| `6A` | Outdoor fan mode | ×1 |
-| `6B` | Inverter heat sink TH | °F ×1 |
-| `6D` | Fan inverter heat sink | °F ×1 |
-| `B5` | Instantaneous power | W ×1/10 (`mul10`): value = raw × 10 W |
-| `B6` | Integrated energy | Wh ×1/100 (`mul100`): value = raw × 100 Wh |
+| Code | Name | Unit / scale | Air handler | Wall head |
+|---|---|---|---|---|
+| `07` | Indoor fan speed | rpm ×1 | `A2` | 1100 |
+| `62` | Outdoor PMV | pulses ×1 | 175 | 158 |
+| `66` | Compressor current | A ×10 (`div10`) | 10.3 A | 12.8 A |
+| `68` | Compressor speed | rps ×10 (`div10`) | 41.7 | 50.9 |
+| `6A` | Outdoor fan mode | ×1 | 16 | 16 |
+| `6B` | Compressor inverter heat sink TH | °F ×1 | 76 | 72 |
+| `6D` | Fan inverter heat sink | °F ×1 | 67 | 63 |
+| `6F` | Outdoor unit capacity | tons ×10 (raw by default; `scale: div10` gives tons) | 4.0 | 4.0 |
+| `B0` | Heat/cool recovery control | 0 normal, 1 recovery | 0 | 0 |
+| `B5` | Instantaneous power | W ×1/10 (`mul10`): value = raw × 10 W | 2180 W | 2920 W |
+| `B6` | Integrated energy | Wh ×1/100 (`mul100`): value = raw × 100 Wh | 0 | 1200 Wh |
+| `B8` | Termination resistor setting | indoor address, 9999 = none | 1 | 1 |
+| `B9` | Communications protocol | 0 TCC-LINK, 1 TU2C-LINK | 1 | 1 |
+| `BA` | U line speed | 0 9600 bps, 1 19200 bps | 1 | 1 |
+| `BB` | Demand control | 0 off, 1 on | 0 | 0 |
+| `FF` | Clears the outdoor unit check code | **a command, never polled**, see below | 5 (countdown) | 5 (countdown) |
+
+`B9` (TU2C-LINK) and `BA` (19200 bps) describe the indoor–outdoor U line, while the AB remote bus
+carries HM frames: they are not this bus's protocol. `6F`, `B0`, `B8`, `B9`, `BA` and `BB` are in the
+`vrf_u_series` table with the raw scale, so `sensors:` entries work.
+
+Answered, but not in the manual, so their meaning is unknown and the component has no entity for
+them (air handler / wall head): `0E` 2/2, `0F` 7/7, `BD` 0/0, `BE` 2/2, `CF` 20/20, `E1` 20/20, `E2` 0/0,
+`ED` 0/`A2`, `FB` 2000/1400.
+
+The manual lists `00` and `01` (room temperature for control / from the remote), `F3` (filter hours),
+`F9` (TSA) and `FA` (TOA), but all of them answered `A2` on both buses.
+
+**Code `FF` is a command.** On the AWSU52, selecting monitor code `FF` clears the outdoor unit's check
+code: the display counts `0005` → `0000` at 5 s intervals and the error is cleared at `0000`
+(described in the MCY-MUB0**8HS2P-UL installation manual). The component therefore never queries
+it on an HM bus: a `sensors:` entry with address `0xFF` is a configuration error, and a runtime
+request for it is refused with a warning.
 
 Single-split and non-VRF units use a different code list (see `complete_example.yaml`).
 
@@ -285,11 +311,11 @@ is our reading of the capture.
 
 | Phase | Frame (wire) | Meaning |
 |---|---|---|
-| Enter | `A0 00 10 08 00 00 40 00 FE 00 61 00 10 FC` ×3 (`10/61`, to `0xFE`) | Observed. The AWSU52 opens the field menu. Every indoor unit in the system stops within a second, including units on other buses. |
+| Enter | `A0 00 10 08 00 00 40 00 FE 00 61 00 10 FC` ×3 (`10/61`, to `0xFE`) | Observed. The AWSU52 opens the field menu. In the DN session every indoor unit in the system stops within a second, including units on other buses. The energy-saving percentage session (15:07–15:10) and the clock-sync session (15:14) stopped the air handler only: the wall head's status still showed power on (`35 44` at 15:10:09 and 15:18:44). |
 | Enter | `A0 00 12 0C 00 00 40 08 00 00 FE 00 EF 00 61 00 82 D3` ×3, then the same with `64` (`12/61`, `12/64`) | Observed, to the master. Inferred: session setup. |
 | Waiting | `A0 00 17 0F 00 00 40 08 00 01 37 00 EF 00 14 F5 00 00 00 03 7A` | Observed, about 20 s, no replies. The byte before opcode2 is `01` (normally `00`) and opcode2 counts down `37`→`31`. The reader drops that byte, so the component recognises the frame by its `EF 00 14 F5` tail with an opcode2 other than `80`. |
 | Confirm | `A0 00 13 0C 00 00 40 08 00 00 80 00 EF 00 64 01 6F AB` → `A0 00 1A 0D 00 08 00 00 40 00 EF 00 80 00 A1 00 64 4D 44` | Observed. |
-| DN read | `A0 00 17 0F 00 00 40 08 00 00 80 00 EF 00 14 F5 00 27 00 64 FE` → `A0 00 1A 11 … 14 00 27 00 02 00 02 85 8D` | Observed. Inferred: DN `0x27` reads `0x0002`. |
+| DN read | `A0 00 17 0F 00 00 40 08 00 00 80 00 EF 00 14 F5 00 27 00 64 FE` → `A0 00 1A 11 … 14 00 27 00 02 00 02 85 8D` | Observed. The reply `14 00 27 00 02 00 02` is DN `0x27`, value `0x00`, maximum `0x02` (the AWSU52 showed `0000` before the write below made it `0001`). |
 | Other reply | `A0 00 1A 0C 00 08 00 00 40 00 EF 00 80 02 1B 21 7F 5B` | Observed, to the AWSU52; meaning unknown. A board at another address ignores it (VERBOSE). |
 | DN write | `A0 00 13 0E 00 00 40 08 00 00 80 00 EF 00 15 00 27 01 23 62` → `… A1 00 15 2F 4A` | Observed. Inferred: DN `0x27` written to `0x01`. |
 | Exit | `A0 00 12 0B 00 00 40 08 00 00 FE 00 EF 00 62 5B E5` ×3, then `A0 00 10 07 00 00 40 00 FE 00 62 FE 39` ×3 (`10/62`) | Observed. The master echoes `A0 00 10 07 00 08 00 00 FE 00 62 1E 43`; a wall head on another bus sends `A0 00 10 07 00 08 03 00 FE 00 62 03 8F`. |
@@ -311,10 +337,79 @@ The component never sends any of these frames. With `frame_format` `normal` or `
   `setting_mode_settle_time` (default 60 s). Re-entry during that time goes back into session.
 - **Failsafes:** 30 minutes in session without an exit marker, or 3 minutes after the exit marker
   without status, clear the guard with a WARN.
+- **Exit report:** a header remote's status after the session is the master's reply to its own `0x55`
+  temperature report, so at the exit marker the report resumes and one is sent at once; its reply is
+  the status that starts the settle timer. One more goes out after 20 s without a status. A board that
+  sends no regular report (an air-handler board that isn't a header remote) sends nothing.
 - **While active:** no monitor queries (pending ones wait); monitor replies are dropped and nothing
-  counts toward the A2 back-off; the regular `0x55` temperature report is held; Home Assistant commands
+  counts toward the A2 back-off; the regular `0x55` temperature report is held until the exit marker; Home Assistant commands
   are dropped with a WARN and the entity is set back to the unit's state.
 - **`A3` reply at any time:** nothing is published or counted, and monitor polling pauses for 60 s.
+
+### AWSU52 frames the log names
+
+The component labels these AWSU52 (`0x40`) frames at DEBUG; nothing depends on them. **Observed** is
+a capture, **inferred** is our reading.
+
+| Frame | Name in the log | Notes |
+|---|---|---|
+| `11/4C` `A0 00 11 10 00 00 40 08 00 00 4C <b1> <b2> <setpoint> 00 55 55 <x> <x> 55` | `Remote command: full state` | Observed. Setpoint is raw / 2 − 35 °C (`7F` = 28.5, `6A` = 18.0). `b1 b2` are logged raw: `09 12` normal, `11 15` with Silent mode (indoor unit) on and the status fan field `44`→`A4`, `11 12` with it off. The two `<x>` bytes are leftover buffer bytes: they equal the CRC of the preceding 19-byte monitor reply (`18 44`, `26 BF`, `D6 08` seen) and are `00 00` when there was none. They carry no meaning, the decoder ignores them, and any frame this component builds in this format must send `00 00`. |
+| `11/54 <function> <value> 00 00 00` | `Remote command: function` | Observed, see [Function frames](#function-frames-1154). `04` night operation, `01` energy saving, `10` soft cooling, any other `function 0xNN`. |
+| `11/07 C2 <percent>` | `Remote command: energy saving percent` | Observed: `50` = 80 %, `4B` = 75 %, `4C` = 76 %. Starts a session. |
+| `11/24 03 61 00 27` | `Remote command: clock-related, undecoded` | Observed when the clock sync was toggled. Starts a session. Meaning inferred from the menu item only. |
+| Head bus, master `A0 00 1C 0D 00 08 03 00 FE 00 49 08 03 <x> E9 00 00` | VERBOSE `STATUS ignored (marker 0x49 != 0x81)` with `<x>` | Observed: `<x>` was `43` at 15:10:09 and `00` at 15:18:44. Not a status (marker `49`); meaning unknown. Was a DEBUG line. |
+| `00 FE 10 02 80 8A E6` (classic, master) | VERBOSE `PING/ALIVE (classic frame on an HM bus)` | Observed after a re-init. Was a DEBUG line. |
+
+Which actions start a session (the units re-initialise and come back off) and which don't:
+
+| Starts a session / re-init | Doesn't |
+|---|---|
+| Entering the field service menu | Energy saving on/off |
+| Changing the energy-saving percentage | Soft cooling on/off |
+| Toggling the clock sync | Night operation on/off |
+| Writing a DN setting | Silent mode (indoor unit) |
+| | Power, setpoint, mode, fan |
+
+**Night operation timer.** The AWSU52 sends `54 04 20` only when its clock crosses the window's start
+time and `54 04 00` at the end. Saving a window that already contains the current time sends nothing.
+With a 24-hour window (start = end) it re-sent `54 04 20` every minute, each one ACKed.
+
+**Open question: the AWSU52 "POWER" bar display** (10 bars). The candidate is the reply to its `E8`
+query (`40:00:15:06:08:E8:00:01:00:9E`), whose data changed `00` → `0F` while heating. Unconfirmed.
+
+### Function frames (`11/54`)
+
+Captured 2026-12-20 from the RBC-AWSU52 on the air-handler bus. Opcode1 `0x11`, opcode2 `0x54`, data
+`<function> <value> 00 00 00`; the master ACKs with `A1 … 54`. Wire frames with CRC-16 (all start
+`A0 00 11 0C 00 00 40 08 00 00 54`):
+
+| Function | Function byte | On | Off |
+|---|---|---|---|
+| Night operation | `04` | `04 20 00 00 00 70 9C` | `04 00 00 00 00 FF CF` |
+| Energy saving | `01` | `01 01 00 00 00 C5 20` | `01 00 00 00 00 D9 9B` |
+| Soft cooling | `10` | `10 80 00 00 00 4B F1` | `10 00 00 00 00 66 9F` |
+
+ACK: `A0 00 18 09 00 08 00 00 40 00 A1 00 54 66 C3`. None of them starts a session or stops the units.
+With a 24-hour night-operation schedule the AWSU52 re-sent `54 04 20` every minute, each ACKed.
+
+The board builds the frame like its power command (opcode2 `0x41`), with opcode2 `0x54` and that data.
+It sends classic framing on both `normal` and `hm`, so for night operation on from remote `0x41` to
+master `0x00` the wire bytes are `41 00 11 07 08 54 04 20 00 00 00 2F`. Compared with the AWSU52's
+`A0 00 11 0C 00 00 40 08 00 00 54 04 20 00 00 00 70 9C`: the source is the board's address, not
+`0x40`; the command-mode byte `08` sits before opcode2 instead of in the HM header; there is no
+`A0 00` wrapper, no pad byte and no CRC-16, only the XOR checksum. The data bytes are identical.
+The reader's canonical form of the AWSU52's frame is `54 00 04 20 00 00 00`: opcode2, the pad, then
+function and value; in classic framing the bytes are `08 54 04 20 …`.
+
+**Read-back, air-handler layout only.** The master's status carries `… 6A 00 55 55 <A> 00 00 <B> 76 6E …`
+(`0x1C`, from the target temperature on; `0x58` has two bytes more before `55 55`). `<A>` is `40`
+normal and `41` with energy saving on (bit 0), in both `0x1C` and `0x58`. `<B>` goes `00`→`40` with
+soft cooling on (`0x1C`, 15:10:47 → `00` at 15:11:04); its position in `0x58` is unverified, so only
+`0x1C` is read. The wall head's status (`81 35 44 00 00 67 00 50 00 …`) has no `55 55` block and
+nothing is read from it. Night operation has no read-back.
+
+**Energy-saving percentage** is `A0 00 11 09 00 00 40 08 00 00 07 C2 <percent>` (`50` = 80 %, `4B` = 75 %,
+`4C` = 76 %). Sending it starts a session and restarts the system, so the board only reads it.
 
 ### Auto-detection
 

@@ -111,6 +111,15 @@ CONF_UNCOMMANDED_OFF_WINDOW = "uncommanded_off_window"
 CONF_SETTING_MODE_HINT = "setting_mode_hint"
 CONF_SETTING_MODE_HINT_STATUS = "setting_mode_hint_status"
 CONF_READ_ONLY = "read_only"
+CONF_FUNCTIONS = "functions"
+CONF_NIGHT_OPERATION = "night_operation"
+CONF_ENERGY_SAVING = "energy_saving"
+CONF_SOFT_COOLING = "soft_cooling"
+CONF_ENERGY_SAVING_PERCENT = "energy_saving_percent"
+CONF_RESEND_INTERVAL = "resend_interval"
+FUNCTION_INDEX = {CONF_NIGHT_OPERATION: 0, CONF_ENERGY_SAVING: 1, CONF_SOFT_COOLING: 2}
+
+
 CONF_PING = "ping"
 
 # Estia-specific sensors
@@ -221,6 +230,9 @@ ToshibaAbVentSwitch =  toshiba_ab_ns.class_(
 ToshibaAbMonitorScanButton = toshiba_ab_ns.class_("ToshibaAbMonitorScanButton", button.Button)
 ToshibaAbRestorePowerSwitch = toshiba_ab_ns.class_(
     "ToshibaAbRestorePowerSwitch", switch.Switch, cg.Component
+)
+ToshibaAbFunctionSwitch = toshiba_ab_ns.class_(
+    "ToshibaAbFunctionSwitch", switch.Switch, cg.Component
 )
 ToshibaAbReadOnlySwitch = toshiba_ab_ns.class_(
     "ToshibaAbReadOnlySwitch", switch.Switch, cg.Component
@@ -396,6 +408,15 @@ def _validate_wall_mounted_louvre(config):
         raise cv.Invalid("zone2_climate requires frame_format: a0")
     if CONF_CURVE_SHIFT in config and config[CONF_FRAME_FORMAT] != "estia":
         raise cv.Invalid("curve_shift requires frame_format: estia (first-generation R410A)")
+    if config[CONF_FRAME_FORMAT] == "hm":
+        for item in config.get(CONF_SENSORS, []):
+            if item[CONF_ADDRESS] == 0xFF:
+                raise cv.Invalid(
+                    "sensors: address 0xFF can't be polled: on a u-series VRF monitor code 0xFF is a command that "
+                    "clears the outdoor unit's check code (the error is cleared and the display counts down)"
+                )
+    if CONF_FUNCTIONS in config and config[CONF_FRAME_FORMAT] not in ("auto", "n", "normal", "tcc-link", "hm"):
+        raise cv.Invalid("functions requires a Normal or HM bus (frame_format: auto, normal or hm)")
     if CONF_SILENT_MODE in config and config[CONF_FRAME_FORMAT] != "estia":
         raise cv.Invalid("silent_mode requires frame_format: estia (first-generation R410A)")
     if (CONF_FAULT_CODE in config or CONF_FAULT_ACTIVE in config) and config[CONF_FRAME_FORMAT] != "estia":
@@ -429,12 +450,38 @@ def _monitor_scan_schema(value):
                 cv.Range(min=cv.TimePeriod(seconds=2), max=cv.TimePeriod(seconds=60)),
             ),
             cv.Optional(CONF_FIRST_CODE, default=0x00): cv.hex_uint8_t,
-            cv.Optional(CONF_LAST_CODE, default=0xFF): cv.hex_uint8_t,
+            # 0xFF clears the outdoor unit's check code: skipped even if asked for.
+            cv.Optional(CONF_LAST_CODE, default=0xFE): cv.hex_uint8_t,
         }
     )(value)
     if value[CONF_FIRST_CODE] > value[CONF_LAST_CODE]:
         raise cv.Invalid("first_code must not exceed last_code")
     return value
+
+
+def _function_switch(extra=None):
+    # No restore: a restored "on" would be written to the unit at boot.
+    schema = switch.switch_schema(ToshibaAbFunctionSwitch, default_restore_mode="DISABLED")
+    if extra:
+        schema = schema.extend(extra)
+    return cv.maybe_simple_value(schema, key=CONF_NAME)
+
+
+FUNCTIONS_SCHEMA = cv.Schema(
+    {
+        cv.Optional(CONF_NIGHT_OPERATION): _function_switch(
+            {cv.Optional(CONF_RESEND_INTERVAL): cv.positive_time_period_milliseconds}
+        ),
+        cv.Optional(CONF_ENERGY_SAVING): _function_switch(),
+        cv.Optional(CONF_SOFT_COOLING): _function_switch(),
+        # Read-only: the percentage is set on the wired remote (it restarts the system).
+        cv.Optional(CONF_ENERGY_SAVING_PERCENT): sensor.sensor_schema(
+            unit_of_measurement="%",
+            accuracy_decimals=0,
+            state_class=STATE_CLASS_MEASUREMENT,
+        ),
+    }
+)
 
 
 CONFIG_SCHEMA = cv.All(
@@ -727,6 +774,7 @@ CONFIG_SCHEMA = cv.All(
         # Another board's setting_mode, mirrored (e.g. packet_transport), and its provider status.
         cv.Optional(CONF_SETTING_MODE_HINT): cv.use_id(binary_sensor.BinarySensor),
         cv.Optional(CONF_SETTING_MODE_HINT_STATUS): cv.use_id(binary_sensor.BinarySensor),
+        cv.Optional(CONF_FUNCTIONS): FUNCTIONS_SCHEMA,
         cv.Optional(CONF_READ_ONLY, default=False): cv.boolean,
         cv.Optional(CONF_PING, default=True): cv.boolean,
         cv.Optional(CONF_SENSORS, default=[]): cv.ensure_list(SENSOR_ITEM_SCHEMA),
@@ -1071,7 +1119,7 @@ async def to_code(config):
         if CONF_PROGRESS in scan:
             progress = await text_sensor.new_text_sensor(scan[CONF_PROGRESS])
             cg.add(var.set_monitor_scan_progress(progress))
-        if (scan[CONF_FIRST_CODE], scan[CONF_LAST_CODE]) != (0x00, 0xFF):
+        if (scan[CONF_FIRST_CODE], scan[CONF_LAST_CODE]) != (0x00, 0xFE):
             cg.add(var.set_monitor_scan_range(scan[CONF_FIRST_CODE], scan[CONF_LAST_CODE]))
         if (scan[CONF_REPLY_TIMEOUT].total_milliseconds, scan[CONF_SPACING].total_milliseconds) != (5000, 2000):
             cg.add(var.set_monitor_scan_timing(
@@ -1101,6 +1149,20 @@ async def to_code(config):
     if CONF_PING in config:
         cg.add(var.set_ping_enabled(config[CONF_PING]))
     
+    if CONF_FUNCTIONS in config:
+        cg.add_define("USE_TOSHIBA_AB_FUNCTIONS")
+        functions = config[CONF_FUNCTIONS]
+        for key, index in FUNCTION_INDEX.items():
+            if key in functions:
+                sw = await switch.new_switch(functions[key], var, index)
+                cg.add(var.set_function_switch(index, sw))
+        if CONF_RESEND_INTERVAL in functions.get(CONF_NIGHT_OPERATION, {}):
+            cg.add(var.set_night_operation_resend_interval(
+                functions[CONF_NIGHT_OPERATION][CONF_RESEND_INTERVAL].total_milliseconds))
+        if CONF_ENERGY_SAVING_PERCENT in functions:
+            sens = await sensor.new_sensor(functions[CONF_ENERGY_SAVING_PERCENT])
+            cg.add(var.set_energy_saving_percent_sensor(sens))
+
     if CONF_FILTER_ALERT in config:
         sens = await binary_sensor.new_binary_sensor(config[CONF_FILTER_ALERT])
         cg.add(var.set_filter_alert_sensor(sens))

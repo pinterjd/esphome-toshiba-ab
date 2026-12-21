@@ -377,7 +377,7 @@ is skipped.
 ### Scan every monitor code (Normal and HM)
 
 To find out which monitor codes your system answers, add a `monitor_scan:` block. Pressing its
-button asks for codes `0x00`–`0xFF` once each, with the board's ordinary monitor query, and logs
+button asks for codes `0x00`–`0xFE` once each, with the board's ordinary monitor query, and logs
 one line per code (tag `tcc_link.scan`, INFO):
 
 ```text
@@ -400,7 +400,7 @@ SCAN done answered=41 a2=180 a3=0 timeout=35 other=0 elapsed=612s
 | `progress` | none | Text sensor: `0x3A/0xFF`, `done: 41 answered`, `aborted: setting mode`, `refused: …`. |
 | `reply_timeout` | `5s` | Wait for one reply (1–60 s). |
 | `spacing` | `2s` | Minimum gap between queries (2–60 s). |
-| `first_code` / `last_code` | `0x00` / `0xFF` | Range to scan. |
+| `first_code` / `last_code` | `0x00` / `0xFE` | Range to scan. Code `0xFF` clears the outdoor unit's check code, so it is never queried: it logs `SCAN code=0xFF result=skipped`. |
 
 ```yaml
 climate:
@@ -434,11 +434,15 @@ as ÷10, and the code's name from `docs/frame_formats.md`, and prints a summary.
 ### Field-setting sessions (u-series VRF)
 
 Opening the field menu of an RBC-AWSU52 wired remote (to change DN settings) stops every indoor
-unit in the system, and they come back off. While a session runs, monitor replies are garbage. With
+unit in the system, and they come back off. Changing the energy-saving percentage or toggling the clock
+sync starts a session too, but stopped only the air handler in the captures. Energy saving, soft cooling,
+night operation and Silent mode don't start one. While a session runs, monitor replies are garbage. With
 `frame_format: normal` or `hm`, the component detects the session from the bus
 ([frame details](docs/frame_formats.md#field-setting-sessions-rbc-awsu52-field-menu)) and holds its
 monitor queries, its regular temperature report and Home Assistant commands until the units have
-settled. It never sends setting frames itself.
+settled. It never sends setting frames itself. At the exit marker the regular temperature report
+resumes and one is sent at once, because a header remote's first status after a session is the
+master's reply to it (one more goes out after 20 s without a status).
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -523,6 +527,40 @@ Tested with `esphome config` on ESPHome 2026.11.0. packet_transport resends ever
 each `update_interval` (15 s by default) as well as on change, so the 60 s staleness limit allows
 three missed updates. The consumer needs no `encryption:` of its own, and the provider needs no
 `ping_pong_enable`.
+
+### Function switches (night operation, energy saving, soft cooling)
+
+With `frame_format: normal` or `hm`, an optional `functions:` block adds the switches the RBC-AWSU52
+wired remote has in its function menu. Each is optional and creates a Home Assistant switch. They are
+sent as `11/54` frames, like the power command; none of them starts a field-setting session or stops
+the units ([frame details](docs/frame_formats.md#function-frames-1154)). Without the block nothing
+changes.
+
+```yaml
+climate:
+  - platform: toshiba_ab
+    functions:
+      night_operation:
+        name: Night Operation
+        resend_interval: 5min     # re-send "on" while the switch is on; default: never
+      energy_saving: Energy Saving
+      soft_cooling: Soft Cooling
+      energy_saving_percent:      # read-only sensor, see below
+        name: Energy Saving Percent
+```
+
+The switches follow every `11/54` frame on the bus, from any remote, ACKed or not. Where the status
+reads back the setting, the status wins: on an air handler's status (`55 55 <energy saving> 00 00
+<soft cooling> 76 6E`) energy saving is read from `0x1C` and `0x58`, and soft cooling from `0x1C`. A
+wall head's status has no such block, so there the switches follow frames and your own commands only.
+Night operation has no read-back anywhere: its switch shows what was last sent or seen. A command that
+is not acknowledged puts the switch back. While a setting session runs, switch commands are dropped
+with a warning, like Home Assistant's. The switches don't restore their state at boot (a restored "on"
+would be sent to the unit); they show unknown until a frame or a command.
+
+`energy_saving_percent` only shows the percentage set on the wired remote (`11/07 C2 <percent>`). The
+board can't set it: changing it starts a session and restarts the system. It is unknown until the
+first such frame, and restored from flash after a reboot.
 
 ### Recommended settings for Toshiba Carrier u-series VRF (UL)
 

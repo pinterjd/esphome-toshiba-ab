@@ -10,6 +10,9 @@
 #ifdef USE_TOSHIBA_AB_MONITOR_SCAN
 #include "esphome/components/button/button.h"
 #endif
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+#include "esphome/core/preferences.h"
+#endif
 #include <algorithm>
 #include <array>
 #include <bitset>
@@ -191,6 +194,9 @@ const uint8_t OPCODE2_SENSOR_ROOM_TEMP = 0x81;
 const uint8_t TEMPERATURE_DATA_MASK = 0xFF; // Changed from 0b11111110 to keep the .5 degrees precision
 const float TEMPERATURE_CONVERSION_RATIO = 2.0;
 const float TEMPERATURE_CONVERSION_OFFSET = 35.0;
+
+// RBC-AWSU52 frames the log names (no behaviour depends on them).
+enum class RemoteCommandKind : uint8_t { OTHER = 0, FULL_STATE, FUNCTION, ENERGY_SAVING_PERCENT, CLOCK };
 
 const uint8_t EMPTY_DATA = 0x00;
 
@@ -503,8 +509,8 @@ inline MonitorScale hm_monitor_generic_scale(uint8_t id) {
 }
 
 // Default scale of an HM monitor code, from the u-series (UL) service manual.
-// Codes 0x02-0x1A were read on a u-series VRF; 0x62-0x6D, 0xB5 and 0xB6 are
-// from the manual only. Unknown codes are raw.
+// Codes 0x02-0x1A and 0x62-0xBB (see docs/frame_formats.md) were read on a
+// u-series VRF. Unknown codes are raw.
 inline MonitorScale hm_monitor_default_scale(uint8_t id) {
   switch (id) {
     case 0x02:  // TA, indoor suction air
@@ -532,6 +538,14 @@ inline MonitorScale hm_monitor_default_scale(uint8_t id) {
       return MonitorScale::MUL10;
     case 0xB6:  // integrated energy, Wh x1/100
       return MonitorScale::MUL100;
+    // Read on a u-series VRF, no scaling defined (use `scale:` to change):
+    case 0x6F:  // outdoor unit capacity, tons x10 (`scale: div10` gives tons)
+    case 0xB0:  // heat/cool recovery control, 0 normal, 1 recovery
+    case 0xB8:  // termination resistor setting: indoor address, 9999 none
+    case 0xB9:  // communications protocol, 0 TCC-LINK, 1 TU2C-LINK
+    case 0xBA:  // U line speed, 0 9600 bps, 1 19200 bps
+    case 0xBB:  // demand control, 0 off, 1 on
+      return MonitorScale::RAW;
     default:
       return MonitorScale::RAW;
   }
@@ -563,6 +577,10 @@ inline float hm_sensor_value(uint8_t id, uint16_t raw, MonitorUnit unit) {
 static constexpr uint8_t MONITOR_BACKOFF_MISSES = 3;
 static constexpr uint32_t MONITOR_BACKOFF_INTERVAL_MS = 30UL * 60UL * 1000UL;
 static constexpr uint32_t MONITOR_QUERY_SPACING_MS = 2000;
+// On an HM u-series bus, selecting monitor code 0xFF on the AWSU52 clears the
+// outdoor unit's check code (the display counts down and the error is gone):
+// it is a command, and is never queried.
+static constexpr uint8_t MONITOR_CODE_CLEAR_CHECK_CODE = 0xFF;
 
 // monitor_scan: one query per code, none closer than MONITOR_QUERY_SPACING_MS.
 static constexpr uint32_t MONITOR_SCAN_REPLY_TIMEOUT_MS = 5000;
@@ -744,6 +762,10 @@ inline size_t format_raw_log_line(char *out, size_t out_size, const RawLogEvent 
   out[pos] = '\0';
   return pos;
 }
+
+// Names an AWSU52 11/xx frame for the log and writes the decoded fields into
+// `detail`. Returns OTHER (and an empty `detail`) for any other frame.
+RemoteCommandKind describe_remote_command(const DataFrame *frame, char *detail, size_t size);
 
 struct DataFrameReader {
   // Reads a data frame byte by byte, accumulating bytes until a complete frame is received
@@ -1634,6 +1656,14 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void start_monitor_scan();
   void stop_monitor_scan();
 #endif
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+  // Function switches and the energy-saving percentage (functions.cpp).
+  // Index: 0 night operation, 1 energy saving, 2 soft cooling.
+  void set_function_switch(uint8_t index, switch_::Switch *sw) { function_switch_[index] = sw; }
+  void set_night_operation_resend_interval(uint32_t ms) { night_resend_ms_ = ms; }
+  void set_energy_saving_percent_sensor(sensor::Sensor *sensor) { energy_saving_percent_sensor_ = sensor; }
+  void write_function(uint8_t index, bool on);
+#endif
   // Hint from another board's setting_mode; status is the provider's
   // packet_transport status sensor (optional).
   void set_setting_mode_hint(binary_sensor::BinarySensor *hint);
@@ -1843,6 +1873,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   uint32_t setting_guard_since_ms_{0};
   uint32_t setting_guard_phase_ms_{0};
   uint32_t setting_guard_cleared_ms_{0};
+  bool exit_report_retry_{false};  // one more report if no status follows the exit marker
   uint32_t setting_mode_settle_ms_{60000};
   uint32_t monitor_busy_since_ms_{0};
   binary_sensor::BinarySensor *setting_mode_binary_sensor_{nullptr};
@@ -1870,7 +1901,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
     uint8_t end{0};        // 0 running or never run, 1 done, 2 aborted, 3 refused
     const char *abort_reason{nullptr};  // string literal
     uint8_t first{0x00};
-    uint8_t last{0xFF};
+    uint8_t last{0xFE};  // 0xFF is a command (clears the check code) and is skipped
     uint8_t code{0};
     uint16_t answered{0}, a2{0}, a3{0}, timeouts{0}, other{0};
     uint32_t started_ms{0};
@@ -1912,6 +1943,23 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   uint32_t commanded_off_ms_{0};  // last 0x41 power-off on the bus or from HA
   uint32_t uncommanded_off_window_ms_{20UL * 60UL * 1000UL};
   switch_::Switch *restore_power_switch_{nullptr};
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+  void functions_setup_();
+  void functions_tick_(uint32_t now);
+  void function_frame_seen_(const DataFrame *frame);
+  void function_status_seen_(const DataFrame *frame);
+  void function_set_(uint8_t index, bool on);
+  void function_command_failed_(const DataFrame &frame);
+  switch_::Switch *function_switch_[3]{nullptr, nullptr, nullptr};
+  bool function_known_[3]{false, false, false};
+  bool function_on_[3]{false, false, false};
+  bool function_prev_known_[3]{false, false, false};  // before the last command, for a failed ACK
+  bool function_prev_on_[3]{false, false, false};
+  uint32_t night_resend_ms_{0};
+  uint32_t night_on_ms_{0};  // last night-operation "on" seen on the bus or sent
+  sensor::Sensor *energy_saving_percent_sensor_{nullptr};
+  ESPPreferenceObject energy_saving_percent_pref_;
+#endif
   // setting_mode_hint: a mirror of another board's setting_mode.
   binary_sensor::BinarySensor *setting_mode_hint_{nullptr};
   binary_sensor::BinarySensor *setting_mode_hint_status_{nullptr};
@@ -2293,6 +2341,18 @@ class ToshibaAbEstiaSilentModeSwitch : public switch_::Switch, public Component 
   void write_state(bool state) override;
   ToshibaAbClimate *climate_;
 };
+
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+class ToshibaAbFunctionSwitch : public switch_::Switch, public Component {
+ public:
+  ToshibaAbFunctionSwitch(ToshibaAbClimate *climate, uint8_t index) : climate_(climate), index_(index) {}
+
+ protected:
+  void write_state(bool state) override { this->climate_->write_function(this->index_, state); }
+  ToshibaAbClimate *climate_;
+  uint8_t index_;
+};
+#endif
 
 class ToshibaAbRestorePowerSwitch : public switch_::Switch, public Component {
  public:

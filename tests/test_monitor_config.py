@@ -106,6 +106,9 @@ with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
     source = generate(temp, 12, {"frame_format": "hm", "monitor_scan": {
         "button": {"name": "Scan"}, "first_code": 0x10, "last_code": 0x7F, "reply_timeout": "8s", "spacing": "3s"}})
     assert source.count("ToshibaAbMonitorScanButton(") == 1 and "set_monitor_scan_progress" not in source
+    assert "set_monitor_scan_range" not in generate(temp, 17, {"frame_format": "hm", "monitor_scan": {"button": "Scan"}})
+    assert "set_monitor_scan_range(0x00, 0xFF)" in generate(
+        temp, 18, {"frame_format": "hm", "monitor_scan": {"button": "Scan", "last_code": 0xFF}})
     assert "set_monitor_scan_range(0x10, 0x7F)" in source and "set_monitor_scan_timing(8000, 3000)" in source
     # Invalid: spacing under the 2 s monitor spacing, first_code above last_code, no button.
     for bad in ({"button": "Scan", "spacing": "1s"}, {"button": "Scan", "first_code": 0x20, "last_code": 0x10},
@@ -115,4 +118,37 @@ with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
         except subprocess.CalledProcessError:
             continue
         raise AssertionError(f"monitor_scan accepted {bad}")
+    # functions: absent emits nothing (no define, no setters); present builds
+    # the switches, the resend interval and the percentage sensor.
+    source = generate(temp, 20, {"frame_format": "hm"})
+    assert "set_function_switch" not in source and "set_energy_saving_percent" not in source
+    assert "USE_TOSHIBA_AB_FUNCTIONS" not in (temp / "build-20/src/esphome/core/defines.h").read_text()
+    source = generate(temp, 21, {"frame_format": "hm", "functions": {
+        "night_operation": {"name": "Night", "resend_interval": "5min"},
+        "energy_saving": "Saving", "soft_cooling": {"name": "Soft"},
+        "energy_saving_percent": {"name": "Percent"}}})
+    assert "USE_TOSHIBA_AB_FUNCTIONS" in (temp / "build-21/src/esphome/core/defines.h").read_text()
+    assert source.count("set_function_switch(") == 3
+    assert "set_function_switch(0," in source and "set_function_switch(1," in source and "set_function_switch(2," in source
+    assert "set_night_operation_resend_interval(300000)" in source
+    assert "set_energy_saving_percent_sensor(" in source
+    # One switch only; no resend interval unless asked.
+    source = generate(temp, 22, {"frame_format": "normal", "functions": {"soft_cooling": "Soft"}})
+    assert source.count("set_function_switch(") == 1 and "set_night_operation_resend_interval" not in source
+    # Only Normal and HM buses.
+    for fmt in ("a0", "estia", "tu2c"):
+        try:
+            generate(temp, 23, {"frame_format": fmt, "functions": {"soft_cooling": "Soft"}})
+        except subprocess.CalledProcessError:
+            continue
+        raise AssertionError(f"functions accepted on {fmt}")
+    # Monitor code 0xFF clears the outdoor unit's check code: not a sensor on HM.
+    try:
+        generate(temp, 24, {"frame_format": "hm", "sensors": [item(0xFF)]})
+    except subprocess.CalledProcessError:
+        pass
+    else:
+        raise AssertionError("sensors: 0xFF accepted on hm")
+    generate(temp, 25, {"frame_format": "normal", "sensors": [item(0xFF)]})  # other formats unchanged
+    generate(temp, 26, {"frame_format": "hm", "sensors": [item(0xFE)]})
 print("Monitor configuration checks passed")
