@@ -37,8 +37,8 @@ bool ToshibaAbClimate::clamp_setpoint_(uint8_t power, uint8_t mode, float *targe
     hi = (std::isnan(this->limit_max_[0]) || std::isnan(this->limit_max_[1]))
              ? NAN
              : std::fmax(this->limit_max_[0], this->limit_max_[1]);
-    lo_name = "the lower of cool_min_temperature and heat_min_temperature";
-    hi_name = "the higher of cool_max_temperature and heat_max_temperature";
+    lo_name = "the lower of cool/heat_min_temperature";
+    hi_name = "the higher of cool/heat_max_temperature";
   } else {
     return false;
   }
@@ -89,8 +89,8 @@ void ToshibaAbClimate::limits_tick_(uint32_t now) {
   const char *which = nullptr;
   if (!this->clamp_setpoint_(s.power, s.mode, &limited, &which))
     return;
-  ESP_LOGI(TAG, "Unit reports setpoint %.1f °C %s %s for mode %s; correcting to %.1f °C", s.target_temp,
-           limited > s.target_temp ? "below" : "above", which, limit_mode_name(s.mode), limited);
+  ESP_LOGI(TAG, "Unit reports setpoint %.1f °C %s %s %.1f °C for mode %s; correcting to %.1f °C", s.target_temp,
+           limited > s.target_temp ? "below" : "above", which, limited, limit_mode_name(s.mode), limited);
   TccState new_state{tcc_state};
   new_state.target_temp = limited;
   const size_t sent = this->send_new_state(&new_state);

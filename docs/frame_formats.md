@@ -411,6 +411,97 @@ nothing is read from it. Night operation has no read-back.
 **Energy-saving percentage** is `A0 00 11 09 00 00 40 08 00 00 07 C2 <percent>` (`50` = 80 %, `4B` = 75 %,
 `4C` = 76 %). Sending it starts a session and restarts the system, so the board only reads it.
 
+### Behaviour observed on a running system (2026-12-20)
+
+System: MCY-MUB0488HS2P-UL outdoor unit, an air handler (`0x00`) and wall heads, outdoor DN `027` = 0,
+which the AWSU52 shows as night-operation level 1. **Observed** means read from the bus or the
+log; **inferred** is our reading. Everything here is dated 2026-12-20; times are local.
+
+#### Night operation (quiet)
+
+- **Observed, cooling at about 50 °F outside, setpoints 15.5 °C:** with quiet on, the compressor held
+  45.8 rps (`68`, raw `0x01CA`) for about 40 minutes at 2.1–2.2 kW. Quiet went off at 22:51:17. The
+  compressor was at 53.9 rps at 22:51:35 and 59.6 rps at 22:53:35, at 2.8 kW.
+- **Observed, heating:** with quiet on the compressor dropped to 26–28 rps from a higher speed, with
+  the air handler set to about 84 °F.
+- **Inferred:** quiet caps the compressor speed, and the cap depends on the mode: about 26–28 rps in
+  heating and about 45.8 rps in cooling here. Whether it also depends on the outdoor temperature is
+  unknown.
+
+#### Mode conflict on the air handler bus
+
+Observed 21:44–22:04 with two other heads heating:
+
+- **Observed:** the air handler and the wall head, both set to COOL, showed status flag `04`. It is in
+  the flags byte of the `0x58` status, next to the pre-heat bit `02` and the filter alert `80`; the
+  component does not decode `04`.
+- **Observed:** the system kept heating. Both conflicted units' coils went hot (TCJ up to 117–121 °F)
+  with their fans stopped while the compressor ran (head fan 0 rpm; about 1100 rpm when the
+  compressor was off). Pd reached 427 psig.
+- **Observed:** the flags cleared when the other heads changed mode, and the system reversed after a
+  3-minute stop.
+- **Inferred:** the outdoor unit runs one mode for the whole system, and an indoor unit that asks for
+  the other one is held with its fan off and flag `04` instead of cooling. Its open valve then passes
+  hot refrigerant through a coil that has no airflow, which would explain the high Pd.
+
+#### Cooling reference values
+
+**Observed**, 22:15–22:26, outdoor air (TO) 49–50 °F, quiet on:
+
+| Reading | Value |
+|---|---|
+| Compressor | 45.8 rps (quiet on), 9.9–10.2 A |
+| `B5` | 2110–2180 W; 10 W at idle |
+| Pd / Ps | about 313 / 111–114 psig |
+| TE | 92–97 °F |
+| TCJ | air handler 43–45 °F, head 47 °F |
+| TS1 / TL1 | 43–45 / 92 °F |
+| TD | 122–135 °F |
+
+**Saturation, R-454B.** This system uses R-454B, not R-410A, and R-454B has about 2.5 °F of glide
+(2.4–2.7 °F over this pressure range), so saturation temperature depends on the side: use the dew
+point for superheat and the bubble point for subcooling. Computed (CoolProp, R32/R1234yf 68.9/31.1 %
+by mass):
+
+| Pressure | Dew point | Bubble point |
+|---|---|---|
+| 112 psig (Ps, 111–114 psig = 41.7–43.0 °F dew) | **42.1 °F** | 39.5 °F |
+| 313 psig (Pd) | 104.9 °F | **102.2 °F** |
+| 427 psig (Pd, 22:04) | 127.7 °F | 125.3 °F |
+
+Inferred from the cooling values above (assuming TS1 is the suction line and TL1 the liquid line):
+suction superheat about 1–3 °F (TS1 43–45 °F against 42.1 °F dew at 112 psig) and subcooling about
+10 °F (TL1 92 °F against 102.2 °F bubble at 313 psig). R-410A tables give different, wrong numbers
+for these readings.
+
+#### Defrost and hot start
+
+Both set the pre-heat flag `02` in the status flags byte (the component's `preheating`).
+
+- **Observed, defrost:** about 6 minutes, set on all units together, mid-run. Seen 08:30:12–08:36:17
+  and 02:09–02:15 on the air handler.
+- **Observed, hot start:** under a minute, right after a compressor start with cold coils. Seen
+  09:58:36–09:59:14.
+
+#### Setpoints outside the AWSU52's range
+
+**Observed:** the units accept a setpoint from a remote outside the AWSU52's 64–84 °F range and act
+on it: both the air handler and the wall head took 15.5 °C in COOL from Home Assistant and cooled
+toward it, and at 21:46:53 the head took 10.0 °C in COOL. The indoor unit does not clamp it, so the
+board can: see [Setpoint limits per mode](../README.md#setpoint-limits-per-mode).
+
+#### Refrigerant and compressor
+
+**Reported by the system's owner on 2026-12-20, not read from the bus:** MCY-MUB0488HS2P-UL uses R-454B.
+The compressor service part is 43T41620 (twin rotary, 3.75 kW); its displacement is not yet known.
+Any saturation, superheat or subcooling figure must use R-454B properties (dew point for superheat,
+bubble point for subcooling).
+
+#### Codes being watched
+
+`0E`, `0F`, `BD`, `BE`, `CF`, `E1`, `E2`, `ED` and `FB` (answered by the scan, meaning unknown) are
+polled every 10 minutes on this system, since 2026-12-20, to see whether they change.
+
 ### Auto-detection
 
 Yes. In `auto` mode the component confirms `hm` when it sees a valid HM-shaped
