@@ -3640,6 +3640,12 @@ void ToshibaAbClimate::loop() {
           this->last_unconfirmed_command_.reset();
           this->last_unconfirmed_command_attempts_ = 0;
           this->last_unconfirmed_command_sent_ms_ = 0;
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+        } else if (this->function_stale_(*this->last_unconfirmed_command_)) {
+          this->last_unconfirmed_command_.reset();  // undone by another remote since
+          this->last_unconfirmed_command_attempts_ = 0;
+          this->last_unconfirmed_command_sent_ms_ = 0;
+#endif
         } else {
           frame_to_send = this->last_unconfirmed_command_.value();
           this->last_unconfirmed_command_attempts_++;
@@ -3689,7 +3695,13 @@ void ToshibaAbClimate::loop() {
     } else if (!frame_to_send.has_value() && !this->last_unconfirmed_command_.has_value() && !this->write_queue_.empty()) {
       frame_to_send = this->write_queue_.front();
       this->write_queue_.pop();
-      if (this->should_track_command_ack_(frame_to_send.value())) {
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+      if (this->function_stale_(*frame_to_send))
+        frame_to_send.reset();
+#endif
+      if (!frame_to_send.has_value()) {
+        // dropped: nothing to track
+      } else if (this->should_track_command_ack_(frame_to_send.value())) {
         this->last_unconfirmed_command_ = frame_to_send.value();
         this->last_unconfirmed_command_attempts_ = 1;
         this->last_unconfirmed_command_sent_ms_ = now;

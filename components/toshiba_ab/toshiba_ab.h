@@ -1598,6 +1598,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void function_status_seen_(const DataFrame *frame);
   void function_set_(uint8_t index, bool on);
   void function_command_failed_(const DataFrame &frame);
+  bool function_stale_(const DataFrame &frame) const;
   switch_::Switch *function_switch_[3]{nullptr, nullptr, nullptr};
   bool function_known_[3]{false, false, false};
   bool function_on_[3]{false, false, false};

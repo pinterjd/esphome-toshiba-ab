@@ -536,6 +536,11 @@ is not acknowledged puts the switch back. While a setting session runs, switch c
 with a warning, like Home Assistant's. The switches don't restore their state at boot (a restored "on"
 would be sent to the unit); they show unknown until a frame or a command.
 
+Another remote's change is final: an OFF from the AWSU52 turns the switch off and publishes it, and
+the `resend_interval` stops until you turn the switch on again. A re-send that is already queued, or
+waiting for its ACK, is dropped. An ON seen from another remote restarts the interval. The board logs
+the change at DEBUG (`Night operation set OFF by remote 0x40; re-send stopped`).
+
 `energy_saving_percent` only shows the percentage set on the wired remote (`11/07 C2 <percent>`). The
 board can't set it: changing it starts a session and restarts the system. It is unknown until the
 first such frame, and restored from flash after a reboot.

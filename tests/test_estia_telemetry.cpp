@@ -4513,6 +4513,135 @@ static void function_checks() {
     assert(none.unit.write_queue_.empty());
   }
   {
+    // Replay of 2026-12-20: night operation on from HA with resend_interval
+    // 5min, each re-send ACKed (22:04 ... 22:49); at 22:51:17 the AWSU52 (0x40)
+    // sends night operation off and the master ACKs it. No further `54 04 20`
+    // may go out until HA turns the switch on again.
+    RecordingUart uart;
+    Fn f;
+    setup(f, 300000);
+    f.unit.set_uart_parent(&uart);
+    auto drive = [&]() {  // one TX slot on a quiet bus after a master keep-alive
+      f.unit.last_received_frame_millis_ = millis() - 1000;
+      f.unit.last_sent_frame_millis_ = millis() - 1000;
+      f.unit.last_master_keepalive_ms_ = millis() - 6000;
+      f.unit.loop();
+    };
+    auto board_ack = [&]() {  // the master's ACK of the board's 0x54 command
+      const auto ack = hm_wire_frame(hm_wrap(hex_bytes("A0 00 18 09 00 08 00 00 41 00 A1 00 54")));
+      assert(f.unit.receive_data_frame(&ack));
+      assert(!f.unit.last_unconfirmed_command_.has_value());
+    };
+    auto expect_night_on_sent = [&]() {
+      assert(uart.transmitted > 0 && f.unit.write_queue_.empty());
+      const auto &w = uart.writes.back();  // A0 00 ... 54 04 20 ...
+      const std::vector<uint8_t> tail{0x54, 0x04, 0x20};
+      assert(std::search(w.begin(), w.end(), tail.begin(), tail.end()) != w.end());
+      uart.transmitted = 0;
+      uart.writes.clear();
+    };
+    f.night.control(true);
+    drive();
+    expect_night_on_sent();
+    board_ack();
+    for (int i = 0; i < 3; i++) {  // 22:04, 22:09, 22:14
+      f.unit.functions_tick_(f.unit.night_on_ms_ + 300000);
+      drive();
+      expect_night_on_sent();
+      board_ack();
+      assert(f.night.state);
+    }
+    const std::string off_frame = std::string(prefix) + " 04 00 00 00 00 FF CF";
+    assert(feed(f.unit, off_frame.c_str()));
+    assert(feed(f.unit, "A0 00 18 09 00 08 00 00 40 00 A1 00 54 66 C3"));  // the master's ACK
+    assert(f.unit.function_known_[0] && !f.unit.function_on_[0] && !f.night.state);
+    // 22:54:15 and every 5 minutes after: nothing goes out.
+    const uint32_t from = millis();
+    for (uint32_t step = 1; step <= 12; step++) {
+      f.unit.functions_tick_(from + step * 300000);
+      drive();
+      assert(f.unit.write_queue_.empty() && uart.transmitted == 0 && !f.unit.last_unconfirmed_command_.has_value());
+    }
+    assert(!f.night.state);
+    // HA turns it on again: sent, and the re-send resumes.
+    f.night.control(true);
+    assert(f.night.state);
+    drive();
+    expect_night_on_sent();
+    board_ack();
+    f.unit.functions_tick_(f.unit.night_on_ms_ + 300000);
+    drive();
+    expect_night_on_sent();
+  }
+  {
+    // A re-send already queued, or sent and awaiting its ACK, when another
+    // remote turns night operation off is dropped, not sent or retried.
+    RecordingUart uart;
+    Fn f;
+    setup(f, 300000);
+    f.unit.set_uart_parent(&uart);
+    auto drive = [&]() {
+      f.unit.last_received_frame_millis_ = millis() - 1000;
+      f.unit.last_sent_frame_millis_ = millis() - 1000;
+      f.unit.last_master_keepalive_ms_ = millis() - 6000;
+      f.unit.loop();
+    };
+    const std::string off_frame = std::string(prefix) + " 04 00 00 00 00 FF CF";
+    f.night.control(true);
+    drive();
+    f.unit.last_unconfirmed_command_.reset();
+    uart.transmitted = 0;
+    // Queued but not yet on the wire.
+    f.unit.functions_tick_(f.unit.night_on_ms_ + 300000);
+    assert(f.unit.write_queue_.size() == 1);
+    assert(feed(f.unit, off_frame.c_str()));
+    drive();
+    assert(f.unit.write_queue_.empty() && uart.transmitted == 0 && !f.unit.last_unconfirmed_command_.has_value());
+    // On the wire, not yet ACKed: no retry after the ACK timeout.
+    f.night.control(true);
+    drive();
+    assert(f.unit.last_unconfirmed_command_.has_value() && uart.transmitted > 0);
+    uart.transmitted = 0;
+    assert(feed(f.unit, off_frame.c_str()));
+    f.unit.last_unconfirmed_command_sent_ms_ = millis() - 1000;
+    drive();
+    assert(uart.transmitted == 0 && !f.unit.last_unconfirmed_command_.has_value() && !f.night.state);
+    // An OFF is never dropped, and an ON for another function is untouched.
+    f.saving.control(false);
+    f.unit.function_on_[0] = f.unit.function_known_[0] = true;
+    f.night.control(false);
+    assert(f.unit.write_queue_.size() == 2);
+    drive();
+    assert(uart.transmitted > 0);
+  }
+  {
+    // Another remote's ON or OFF sets the switch and publishes it, for all
+    // three functions; only night operation has a re-send timer.
+    Fn f;
+    setup(f, 300000);
+    unsigned publications = 0;
+    f.night.add_on_state_callback([&](bool) { ++publications; });
+    f.night.control(true);
+    sent(f.unit);
+    publications = 0;
+    f.unit.night_on_ms_ = millis() - 200000;
+    const uint32_t before = f.unit.night_on_ms_;
+    assert(feed(f.unit, (std::string(prefix) + " 04 20 00 00 00 70 9C").c_str()));  // ON seen
+    assert(f.night.state && f.unit.night_on_ms_ > before);  // re-send timer restarted
+    assert(feed(f.unit, (std::string(prefix) + " 04 00 00 00 00 FF CF").c_str()));
+    assert(!f.night.state && publications == 1);  // ON was already shown
+    for (uint8_t i = 1; i < 3; i++) {
+      auto &sw = i == 1 ? f.saving : f.soft;
+      const auto &on = captures[i * 2], &off = captures[i * 2 + 1];
+      assert(feed(f.unit, (std::string(prefix) + " " + on.data + " " + on.crc).c_str()));
+      assert(sw.state && f.unit.function_on_[i] && f.unit.function_known_[i]);
+      assert(feed(f.unit, (std::string(prefix) + " " + off.data + " " + off.crc).c_str()));
+      assert(!sw.state && !f.unit.function_on_[i]);
+      f.unit.functions_tick_(millis() + 3600000);
+      assert(f.unit.write_queue_.empty());
+    }
+  }
+  {
     // Energy-saving percentage: read-only, published when seen, restored.
     Fn f;
     setup(f);

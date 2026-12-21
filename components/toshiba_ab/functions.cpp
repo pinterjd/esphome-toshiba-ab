@@ -121,6 +121,12 @@ void ToshibaAbClimate::function_frame_seen_(const DataFrame *frame) {
     if (index < 0 || this->function_switch_[index] == nullptr)
       return;
     const bool on = frame->data[3] != 0;
+    // A foreign frame (the board's own is swallowed as an echo) that changes
+    // a switch is the new truth: any re-send still queued or retrying with
+    // the old value is dropped by function_stale_() when it comes up.
+    if (frame->source != this->remote_address_ && (!this->function_known_[index] || this->function_on_[index] != on))
+      ESP_LOGD(TAG, "%c%s set %s by remote 0x%02X%s", FUNCTIONS[index].name[0] & ~0x20, FUNCTIONS[index].name + 1,
+               on ? "ON" : "OFF", frame->source, index == 0 && !on ? "; re-send stopped" : "");
     this->function_on_[index] = on;
     this->function_known_[index] = true;
     this->function_switch_[index]->publish_state(on);
@@ -136,6 +142,17 @@ void ToshibaAbClimate::function_frame_seen_(const DataFrame *frame) {
     }
     this->energy_saving_percent_sensor_->publish_state(percent);
   }
+}
+
+// A function-on frame that would undo a state seen since it was queued: the
+// night operation re-send (or an ACK retry of it) behind another remote's OFF.
+// Off frames are never dropped.
+bool ToshibaAbClimate::function_stale_(const DataFrame &frame) const {
+  if (frame.opcode1 != OPCODE_PARAMETER || frame.data_length < 4 || frame.data[1] != OPCODE2_SAVE || frame.data[3] == 0)
+    return false;
+  const int index = function_index(frame.data[2]);
+  return index >= 0 && this->function_switch_[index] != nullptr && this->function_known_[index] &&
+         !this->function_on_[index];
 }
 
 // Status read-back wins over what was tracked. Air-handler layout only: the
