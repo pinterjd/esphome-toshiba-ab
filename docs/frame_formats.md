@@ -323,9 +323,9 @@ session with its own sequence, see [Energy-saving percentage](#energy-saving-per
 | Enter | `A0 00 12 0C 00 00 40 08 00 00 FE 00 EF 00 61 00 82 D3` ×3, then the same with `64` (`12/61`, `12/64`) | Observed, to the master. Inferred: session setup. |
 | Waiting | `A0 00 17 0F 00 00 40 08 00 01 37 00 EF 00 14 F5 00 00 00 03 7A` | Observed, about 20 s, no replies. The byte before opcode2 is `01` (normally `00`) and opcode2 counts down `37`→`31`. The reader drops that byte, so the component recognises the frame by its `EF 00 14 F5` tail with an opcode2 other than `80`. |
 | Confirm | `A0 00 13 0C 00 00 40 08 00 00 80 00 EF 00 64 01 6F AB` → `A0 00 1A 0D 00 08 00 00 40 00 EF 00 80 00 A1 00 64 4D 44` | Observed. |
-| DN read | `A0 00 17 0F 00 00 40 08 00 00 80 00 EF 00 14 F5 00 27 00 64 FE` → `A0 00 1A 11 … 14 00 27 00 02 00 02 85 8D` | Observed. The reply `14 00 27 00 02 00 02` is DN `0x27`, value `0x00`, maximum `0x02` (the AWSU52 showed `0000` before the write below made it `0001`). This `14 F5` form is what the wired remote uses inside a field setting session; `F1`/`F2` work without one, see [Reading DN codes](#reading-dn-field-setting-codes-without-a-setting-session). |
+| DN read | `A0 00 17 0F 00 00 40 08 00 00 80 00 EF 00 14 F5 00 27 00 64 FE` → `A0 00 1A 11 … 14 00 27 00 02 00 02 85 8D` | Observed. The reply `14 00 27 00 02 00 02` is O.DN `027` (night operation level), value `0x00`, maximum `0x02`. It is not indoor DN `27`: the frames use the outdoor `EF` path, and the maximum of 2 matches O.DN `027`, while indoor DN `27` has a maximum of 1 on this system (the AWSU52 showed `0000` before the write below made it `0001`). This `14 F5` form is what the wired remote uses inside a field setting session; `F1`/`F2` work without one, see [Reading DN codes](#reading-dn-field-setting-codes-without-a-setting-session). `14 F5` has only been captured for an outdoor code. |
 | Other reply | `A0 00 1A 0C 00 08 00 00 40 00 EF 00 80 02 1B 21 7F 5B` | Observed, to the AWSU52; meaning unknown. A board at another address ignores it (VERBOSE). |
-| DN write | `A0 00 13 0E 00 00 40 08 00 00 80 00 EF 00 15 00 27 01 23 62` → `… A1 00 15 2F 4A` | Observed. Inferred: DN `0x27` written to `0x01`. |
+| DN write | `A0 00 13 0E 00 00 40 08 00 00 80 00 EF 00 15 00 27 01 23 62` → `… A1 00 15 2F 4A` | Observed. Inferred: O.DN `027` (night operation level, not indoor DN `27`) written to `0x01`. |
 | Exit | `A0 00 12 0B 00 00 40 08 00 00 FE 00 EF 00 62 5B E5` ×3, then `A0 00 10 07 00 00 40 00 FE 00 62 FE 39` ×3 (`10/62`) | Observed. The master echoes `A0 00 10 07 00 08 00 00 FE 00 62 1E 43`; a wall head on another bus sends `A0 00 10 07 00 08 03 00 FE 00 62 03 8F`. |
 | Re-init | Master `A0 00 95 0B 00 08 00 00 F0 96 84 9C E7 00 10 59 BC`, `A0 00 98 …`; classic `00 FE 10 02 80 8A E6`; AWSU52 `40 F0 15 02 00 0D AA` and its re-sync queries | Observed, 15–35 s after the exit echo, then normal status. Units come back **off**; mode and setpoint survive. A wall head's louvre reset from 7 to 5. |
 | During | Monitor replies `… 2C FF E1` for TA and TCJ on both units; `… A3 00 2C` after exit | Observed. Inferred: `FF E1` is a "no data" value, not −31 °F; `A3` means busy, see [Reply codes](#reply-codes-in-18-frames). |
@@ -514,7 +514,7 @@ A0 00 18 09 00 08 00 00 41 00 A2 00 07 E2 FD
 #### Codes confirmed by reading them
 
 The values are captured; the meanings are from the named public manuals. "Both manuals" means the
-MMK-UB service manual and the MMD-UB installation and owner's manual (IOM).
+MMK-UB service manual and the MMD-UB installation, operation and maintenance manual (IOM).
 
 | Code | Meaning | Read here | Public source |
 |---|---|---|---|

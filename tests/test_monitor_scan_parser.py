@@ -20,7 +20,7 @@ SYNTHETIC = """\
 [11:00:00][I][tcc_link.scan:10]: SCAN start first=0x00 last=0xFF reply_timeout=5000ms spacing=2000ms
 [11:00:02][I][tcc_link.scan:11]: SCAN code=0x00 result=a2 ms=121
 2026-12-20T11:00:04Z [I][tcc_link.scan:11]: SCAN code=0x02 result=ok raw=0x0048 ms=118
-Dec 20 11:00:06 truenas esphome: \x1b[0;32m[I][tcc_link.scan:11]: SCAN code=0x19 result=ok raw=0x002B ms=118\x1b[0m
+Dec 20 11:00:06 loghost esphome: \x1b[0;32m[I][tcc_link.scan:11]: SCAN code=0x19 result=ok raw=0x002B ms=118\x1b[0m
 [11:00:08][I][tcc_link.scan:11]: SCAN code=0x2F result=timeout ms=5000
 [11:00:20][I][tcc_link.scan:11]: SCAN code=0x70 result=a3 ms=130 retried=1
 [11:00:22][I][tcc_link.scan:11]: SCAN code=0x41 result=other ms=125 frame=EF:00:80:00:5A:00:01

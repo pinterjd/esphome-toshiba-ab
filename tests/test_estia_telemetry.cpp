@@ -4771,7 +4771,7 @@ static void monitor_scan_checks() {
       else if (n % 3 == 1)
         std::snprintf(buf, sizeof(buf), "2026-12-20T12:%02u:%02uZ \x1b[0;32m[12:00:00][I][tcc_link.scan:99]: ", n / 60 % 60, n % 60);
       else
-        std::snprintf(buf, sizeof(buf), "Dec 20 12:%02u:%02u truenas esphome: [I][tcc_link.scan:99]: ", n / 60 % 60, n % 60);
+        std::snprintf(buf, sizeof(buf), "Dec 20 12:%02u:%02u loghost esphome: [I][tcc_link.scan:99]: ", n / 60 % 60, n % 60);
       dressed += buf + line + (n % 3 == 1 ? "\x1b[0m\n" : "\n");
       ++n;
     }
