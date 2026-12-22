@@ -5422,7 +5422,8 @@ static void function_checks() {
     f.unit.night_on_ms_ = millis() - 200000;
     const uint32_t before = f.unit.night_on_ms_;
     assert(feed(f.unit, (std::string(prefix) + " 04 20 00 00 00 70 9C").c_str()));  // ON seen
-    assert(f.night.state && f.unit.night_on_ms_ > before);  // re-send timer restarted
+    // Unsigned difference: on a freshly booted runner `before` has wrapped below zero.
+    assert(f.night.state && f.unit.night_on_ms_ - before >= 200000u);  // re-send timer restarted
     assert(feed(f.unit, (std::string(prefix) + " 04 00 00 00 00 FF CF").c_str()));
     assert(!f.night.state && publications == 1);  // ON was already shown
     for (uint8_t i = 1; i < 3; i++) {
