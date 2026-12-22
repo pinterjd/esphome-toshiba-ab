@@ -5777,6 +5777,56 @@ static void hm_check_code_checks() {
   }
 }
 
+// The unit's own power-on after a power cut is a command, not a parameter report.
+static void master_parameter_checks() {
+  const auto heating = [](TestEstia &unit) {
+    hm_monitor_setup(unit);
+    unit.set_master_address(0x00);
+    unit.set_remote_address(0x41);
+    unit.tcc_state.power = 1;
+    unit.tcc_state.mode = MODE_HEAT;
+    unit.tcc_state.target_temp = 22.0f;
+    unit.mode = climate::CLIMATE_MODE_HEAT;
+    unit.target_temperature = 22.0f;
+  };
+  const auto unchanged = [](TestEstia &unit, unsigned publications) {
+    assert(unit.tcc_state.power == 1 && unit.tcc_state.mode == MODE_HEAT && unit.tcc_state.target_temp == 22.0f);
+    assert(unit.mode == climate::CLIMATE_MODE_HEAT && unit.target_temperature == 22.0f && publications == 0);
+    assert(unit.write_queue_.empty() && unit.raw_write_queue_.empty() && !unit.last_unconfirmed_command_.has_value());
+  };
+  // The captured frame, then too-short ones: nothing is read past their end.
+  const std::vector<std::vector<uint8_t>> ignored = {
+      hex_bytes("A0 00 11 08 00 08 00 08 00 00 41 03 72 07"),
+      hm_wrap(hex_bytes("A0 00 11 08 00 08 00 08 00 00 41 02")),
+      hm_wrap(hex_bytes("A0 00 11 07 00 08 00 08 00 00 41")),
+  };
+  for (const auto &wire : ignored) {
+    TestEstia unit;
+    heating(unit);
+    unsigned publications = 0;
+    unit.add_on_state_callback([&](climate::Climate &) { ++publications; });
+    const auto f = hm_wire_frame(wire);
+    assert(f.validate_hm_crc16() && f.source == 0x00 && f.dest == 0x00 && f.data_length < 4);
+    assert(unit.receive_data_frame(&f));
+    unchanged(unit, publications);
+  }
+  // A parameter report still sets the state.
+  {
+    TestEstia unit;
+    heating(unit);
+    unit.tcc_state.power = 0;
+    unit.mode = climate::CLIMATE_MODE_OFF;
+    DataFrame f{};
+    f.source = 0x00; f.dest = 0x52; f.opcode1 = OPCODE_PARAMETER; f.data_length = 4;
+    const uint8_t data[] = {0x80, 0x86, 0x24, 0x01};
+    std::copy(std::begin(data), std::end(data), f.data);
+    f.data[4] = f.calculate_crc();
+    assert(unit.receive_data_frame(&f));
+    assert(unit.tcc_state.power == 1 && unit.mode != climate::CLIMATE_MODE_OFF);
+    assert(unit.write_queue_.empty());
+  }
+}
+
 int main() {
   zone_mode_capability_checks();
   new (&App) Application();
@@ -5827,6 +5877,7 @@ int main() {
   monitor_scan_checks();
   contact_during_scan_checks();
   hm_check_code_checks();
+  master_parameter_checks();
   TestEstia unit;
   unit.set_frame_format(FrameFormat::A0);
   ToshibaAbEstiaZoneClimate z1(&unit), z2(&unit, 2);

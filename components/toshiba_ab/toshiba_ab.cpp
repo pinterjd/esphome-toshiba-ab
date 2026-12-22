@@ -2696,6 +2696,19 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
           this->log_master_query_(frame);
           break;
         case OPCODE_PARAMETER:
+          // The unit sends itself a power-on after a power cut (11 41 03,
+          // HM and classic payloads both three bytes). A command, not a
+          // report: the next status brings the real state.
+          if (frame->data_length == 3 && frame->dest == frame->source &&
+              frame->data[frame->is_hm_wrapped() ? 0 : 1] == OPCODE2_SET_POWER && frame->data[2] == 0x03) {
+            log_data_frame("MASTER power-on command to itself", frame);
+            break;
+          }
+          // A report is read up to data[3].
+          if (frame->data_length < 4) {
+            log_data_frame("MASTER 0x11 too short for a parameter report, ignored", frame);
+            break;
+          }
           // master reporting it's state
           // e.g. 01:52:11:04:80:86:A1:05:E4
           /*

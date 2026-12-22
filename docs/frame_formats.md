@@ -676,7 +676,7 @@ configured master whose unit byte matches, and uses the `58` marker after a boot
 
 - After the power came back, the ducted unit sent itself a power-on:
   `A0 00 11 08 00 08 00 08 00 00 41 03 72 07`. **Inferred:** its auto restart setting. The component
-  currently misreads this frame as a parameter report, and shows the unit off until the next status.
+  logs it and leaves the climate state to the next status.
 - The wired remote's power-up sequence ends in the same queries as after a session. No new ones were
   seen.
 
