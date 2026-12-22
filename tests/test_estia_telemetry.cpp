@@ -5030,13 +5030,46 @@ static void awsu52_decode_checks() {
            RemoteCommandKind::FUNCTION);
     assert(std::string(d) == c.expected);
   }
-  // Energy-saving percentage and the clock frame.
+  // Energy-saving percentage.
   assert(decode("A0 00 11 09 00 00 40 08 00 00 07 C2 50", d, sizeof(d)) == RemoteCommandKind::ENERGY_SAVING_PERCENT);
   assert(std::string(d) == "80 %");
   assert(decode("A0 00 11 09 00 00 40 08 00 00 07 C2 4B", d, sizeof(d)) == RemoteCommandKind::ENERGY_SAVING_PERCENT);
   assert(std::string(d) == "75 %");
-  assert(decode("A0 00 11 0B 00 00 40 08 00 00 24 03 61 00 27", d, sizeof(d)) == RemoteCommandKind::CLOCK);
-  assert(decode("A0 00 11 0B 00 00 40 08 00 00 24 03 61 00 28", d, sizeof(d)) == RemoteCommandKind::OTHER);
+  // Full AWSU52 wire frames, CRC included: power, power consumption reset, filter hours read.
+  {
+    const auto wire = [](const char *text) {
+      const auto f = hm_wire_frame(hex_bytes(text));
+      assert(f.validate_hm_crc16());
+      return f;
+    };
+    const auto on = wire("A0 00 11 08 00 00 40 08 00 00 41 03 AE 3A");
+    const auto off = wire("A0 00 11 08 00 00 40 08 00 00 41 02 BF B3");
+    const auto reset = wire("A0 00 11 0A 00 00 40 08 00 00 24 03 61 00 27 BA");
+    const auto hours = wire("A0 00 15 0B 00 00 40 08 00 00 E8 00 01 00 9E E8 27");
+    assert(describe_remote_command(&on, d, sizeof(d)) == RemoteCommandKind::POWER_ON);
+    assert(describe_remote_command(&off, d, sizeof(d)) == RemoteCommandKind::POWER_OFF);
+    assert(describe_remote_command(&reset, d, sizeof(d)) == RemoteCommandKind::POWER_RESET);
+    assert(std::string(d) == "24 03 61 00");
+    assert(is_filter_hours_read(&hours, 0x08));
+    assert(!is_filter_hours_read(&on, 0x08) && !is_filter_hours_read(&reset, 0x08));
+    assert(describe_remote_command(&hours, d, sizeof(d)) == RemoteCommandKind::OTHER);
+  }
+  // The classic layouts (mode byte, then opcode2) still match.
+  {
+    const auto classic = [](uint8_t opcode1, const std::vector<uint8_t> &data) {
+      DataFrame f{};
+      f.source = 0x40; f.dest = 0x00; f.opcode1 = opcode1; f.data_length = data.size();
+      std::copy(data.begin(), data.end(), f.data);
+      return f;
+    };
+    const auto on = classic(OPCODE_PARAMETER, {0x08, 0x41, 0x03});
+    const auto off = classic(OPCODE_PARAMETER, {0x08, 0x41, 0x02});
+    const auto hours = classic(OPCODE_ERROR_HISTORY, {0x08, 0xE8, 0x00, 0x01, 0x00, 0x9E});
+    assert(describe_remote_command(&on, d, sizeof(d)) == RemoteCommandKind::POWER_ON);
+    assert(describe_remote_command(&off, d, sizeof(d)) == RemoteCommandKind::POWER_OFF);
+    assert(is_filter_hours_read(&hours, 0x08));
+  }
+  assert(decode("A0 00 11 0A 00 00 40 08 00 00 24 03 61 01", d, sizeof(d)) == RemoteCommandKind::OTHER);
   assert(std::string(d).empty());
   // A short buffer never overruns.
   char tiny[4];

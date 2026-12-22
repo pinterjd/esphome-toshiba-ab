@@ -467,7 +467,7 @@ void ToshibaAbClimate::handle_pending_command_ack_(const DataFrame *frame) {
 RemoteCommandKind describe_remote_command(const DataFrame *frame, char *detail, size_t size) {
   if (size > 0)
     detail[0] = '\0';
-  if (frame->opcode1 != OPCODE_PARAMETER || frame->data_length < 4)
+  if (frame->opcode1 != OPCODE_PARAMETER || frame->data_length < 3)
     return RemoteCommandKind::OTHER;
   // Canonical HM frames read <opcode2> <pad> <payload ...>, classic ones
   // <mode> <opcode2> <payload ...>: the payload starts at data[2] either way.
@@ -484,7 +484,7 @@ RemoteCommandKind describe_remote_command(const DataFrame *frame, char *detail, 
              static_cast<float>(p[2]) / TEMPERATURE_CONVERSION_RATIO - TEMPERATURE_CONVERSION_OFFSET);
     return RemoteCommandKind::FULL_STATE;
   }
-  if (opcode2 == OPCODE2_SAVE) {
+  if (opcode2 == OPCODE2_SAVE && n >= 2) {
     const char *name = p[0] == 0x04 ? "night operation" : p[0] == 0x01 ? "energy saving"
                        : p[0] == 0x10 ? "soft cooling" : nullptr;
     const uint8_t on_value = p[0] == 0x04 ? 0x20 : p[0] == 0x01 ? 0x01 : 0x80;
@@ -501,15 +501,26 @@ RemoteCommandKind describe_remote_command(const DataFrame *frame, char *detail, 
       snprintf(detail, size, "function 0x%02X %s", p[0], value);
     return RemoteCommandKind::FUNCTION;
   }
-  if (opcode2 == 0x07 && p[0] == 0xC2) {
+  if (opcode2 == 0x07 && n >= 2 && p[0] == 0xC2) {
     snprintf(detail, size, "%u %%", static_cast<unsigned>(p[1]));
     return RemoteCommandKind::ENERGY_SAVING_PERCENT;
   }
-  if (opcode2 == 0x24 && n >= 4 && p[0] == 0x03 && p[1] == 0x61 && p[2] == 0x00 && p[3] == 0x27) {
-    snprintf(detail, size, "24 03 61 00 27");
-    return RemoteCommandKind::CLOCK;
+  if (opcode2 == 0x41 && n == 1 && (p[0] == 0x02 || p[0] == 0x03))
+    return p[0] == 0x03 ? RemoteCommandKind::POWER_ON : RemoteCommandKind::POWER_OFF;
+  if (opcode2 == 0x24 && n == 3 && p[0] == 0x03 && p[1] == 0x61 && p[2] == 0x00) {
+    snprintf(detail, size, "24 03 61 00");
+    return RemoteCommandKind::POWER_RESET;
   }
   return RemoteCommandKind::OTHER;
+}
+
+bool is_filter_hours_read(const DataFrame *frame, uint8_t command_mode_read) {
+  // HM-converted: E8 00 00 01 00 9E. Classic: <mode> E8 00 01 00 9E.
+  if (frame->opcode1 != OPCODE_ERROR_HISTORY || frame->data_length < 6)
+    return false;
+  const bool e8 = frame->is_hm_wrapped() ? frame->data[0] == 0xE8
+                                         : frame->data[0] == command_mode_read && frame->data[1] == 0xE8;
+  return e8 && frame->data[3] == 0x01 && frame->data[5] == 0x9E;
 }
 
 void log_data_frame(const std::string &msg, const struct DataFrame *frame, size_t length = 0) {
@@ -2821,13 +2832,7 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
         }
       
       // Remote 40:00:15:06:08:E8:00:01:00:9E:2C that is sent every minute, the master responds with an hourly counter (time on?)
-      } else if (frame->opcode1 == OPCODE_ERROR_HISTORY &&      // 0x15 envelope
-                frame->data_length >= 6 &&
-                frame->data[0] == this->command_mode_read_ &&
-                frame->data[1] == 0xE8 &&
-                frame->data[3] == 0x01 &&                 
-                frame->data[5] == 0x9E) {                       
-                
+      } else if (is_filter_hours_read(frame, this->command_mode_read_)) {
         log_data_frame("Remote Timer Read", frame);
 
       } else if (frame->opcode1 == OPCODE_PARAMETER &&
@@ -2844,13 +2849,13 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
         } else if (kind == RemoteCommandKind::ENERGY_SAVING_PERCENT) {
           log_data_frame("Remote command: energy saving percent", frame);
           ESP_LOGD(TAG, "  energy saving percent: %s", detail);
-        } else if (kind == RemoteCommandKind::CLOCK) {
-          log_data_frame("Remote command: clock-related, undecoded", frame);
+        } else if (kind == RemoteCommandKind::POWER_RESET) {
+          log_data_frame("Remote command: power consumption reset (inferred)", frame);
         } else if (frame->data[1] == 0x4C) {
           log_data_frame("Remote command: fan/mode/temp change", frame);
-        } else if (frame->data[1] == 0x41 && frame->data[2] == 0x02) {
+        } else if (kind == RemoteCommandKind::POWER_OFF) {
           log_data_frame("Remote command: power off", frame);
-        } else if (frame->data[1] == 0x41 && frame->data[2] == 0x03) {
+        } else if (kind == RemoteCommandKind::POWER_ON) {
           log_data_frame("Remote command: power on", frame);
         } else {
           log_data_frame("Remote command", frame);

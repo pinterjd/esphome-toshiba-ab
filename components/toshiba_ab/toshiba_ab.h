@@ -196,7 +196,15 @@ const float TEMPERATURE_CONVERSION_RATIO = 2.0;
 const float TEMPERATURE_CONVERSION_OFFSET = 35.0;
 
 // RBC-AWSU52 frames the log names (no behaviour depends on them).
-enum class RemoteCommandKind : uint8_t { OTHER = 0, FULL_STATE, FUNCTION, ENERGY_SAVING_PERCENT, CLOCK };
+enum class RemoteCommandKind : uint8_t {
+  OTHER = 0,
+  FULL_STATE,
+  FUNCTION,
+  ENERGY_SAVING_PERCENT,
+  POWER_ON,
+  POWER_OFF,
+  POWER_RESET,  // power consumption reset (inferred)
+};
 
 const uint8_t EMPTY_DATA = 0x00;
 
@@ -766,6 +774,8 @@ inline size_t format_raw_log_line(char *out, size_t out_size, const RawLogEvent 
 // Names an AWSU52 11/xx frame for the log and writes the decoded fields into
 // `detail`. Returns OTHER (and an empty `detail`) for any other frame.
 RemoteCommandKind describe_remote_command(const DataFrame *frame, char *detail, size_t size);
+// The remote's `15 .. E8 00 01 00 9E` read (filter hours), for the log.
+bool is_filter_hours_read(const DataFrame *frame, uint8_t command_mode_read);
 
 struct DataFrameReader {
   // Reads a data frame byte by byte, accumulating bytes until a complete frame is received
