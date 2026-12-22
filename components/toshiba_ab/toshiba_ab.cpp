@@ -1545,6 +1545,12 @@ void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
 
   const uint8_t prev_id = this->last_sensor_query_id_;  // remember for logging
 
+  // Leave any monitor query outstanding: its own reply is still to come.
+  if (this->is_hm_dn_reply_(frame)) {
+    ESP_LOGV(TAG, "0x1A DN read reply (query 0x%02X still pending)", prev_id);
+    return;
+  }
+
   // Only accept replies from the indoor/master unit
   if (frame->source != this->master_address_) {
     ESP_LOGW(TAG, "0x1A from 0x%02X ignored (expected master=0x%02X), last_id=0x%02X",

@@ -110,6 +110,9 @@ Target-range checks replay a classic 0x58 with target byte 0x5A and verify the
 climate entity publishes 10.0 °C. Normal/HM accept 5–35 °C targets; TU2C keeps
 16–29 °C.
 
+An outdoor DN read's wrapped reply (status `0x14`) arriving with a monitor query outstanding, during ordinary
+polling and during a scan, leaves the query pending and the real reply is still taken.
+
 Monitor-scan checks (`monitor_scan:`, built into the host tree by `tests/estia_host.yaml` and run with a
 simulated clock) replay a scan over an air-handler bus with every kind of answer (value, A2, A3 then a
 value, A3 twice, no reply, a reply that arrives after its timeout, and an unrecognised status) and a

@@ -2142,6 +2142,13 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   bool accept_intake_air_(float value, uint16_t raw);
   bool accept_polled_value_(PolledSensor &ps, float value, uint16_t raw, bool sentinel);
   bool process_hm_sensor_value_(const DataFrame *frame, uint8_t prev_id);
+  // HM: a wrapped 0x1A with status 0x14 answers an outdoor DN (field setting) read, sent as a raw frame. It
+  // is never the reply to a monitor query.
+  bool is_hm_dn_reply_(const DataFrame *frame) const {
+    return frame->is_hm_wrapped() && frame->data_length >= 8 && frame->data[0] == 0xEF && frame->data[1] == 0x00 &&
+           frame->data[2] == 0x00 && frame->data[3] == this->command_mode_write_ && frame->data[4] == 0x00 &&
+           frame->data[5] == 0x14;
+  }
   void note_sensor_not_available_(uint8_t id);
   // Sensor IDs whose "not available" (A2) reply has been logged once.
   bool always_report_temperature_{false};

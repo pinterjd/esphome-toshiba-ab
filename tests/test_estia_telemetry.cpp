@@ -3263,6 +3263,32 @@ static void hm_monitor_answer(TestEstia &unit, uint8_t id, const DataFrame &repl
   assert(!unit.sensor_query_outstanding_ && unit.last_sensor_query_id_ == 0xFF);
 }
 
+static void hm_dn_reply_checks() {
+  // An outdoor DN read's reply (status 0x14) arriving while a monitor query is
+  // outstanding is not its answer: the query stays pending, and the real reply
+  // is still taken.
+  {
+    TestEstia unit;
+    unit.set_frame_format(FrameFormat::HM);
+    unit.set_monitor_temperature_unit(uint8_t(MonitorUnit::FAHRENHEIT));
+    unit.set_monitor_code_table_vrf(true);
+    unit.set_master_address(0x00);
+    unit.set_remote_address(0x41);
+    sensor::Sensor ta;
+    unit.add_polled_sensor(0x02, 1.0f, 0, &ta);
+    unit.last_sensor_query_id_ = 0x02;
+    unit.sensor_query_outstanding_ = true;
+    const auto dn = hm_wire_frame(hm_wrap({0xA0, 0x00, 0x1A, 0x11, 0x00, 0x08, 0x00, 0x00, 0x41, 0x00, 0xEF, 0x00, 0x80,
+                                           0x00, 0x14, 0x00, 0x19, 0x01, 0x03, 0x00, 0x00}));
+    assert(dn.is_hm_wrapped() && dn.validate_hm_crc16() && unit.is_hm_dn_reply_(&dn));
+    assert(unit.receive_data_frame(&dn));
+    assert(!ta.has_state());
+    assert(unit.sensor_query_outstanding_ && unit.last_sensor_query_id_ == 0x02);
+    hm_monitor_answer(unit, 0x02, hm_monitor_reply(0x00, 0x41, 0x0048));
+    near(ta.state, 22.222f);
+  }
+}
+
 // HM service-monitor codes (air handler 0x00, board 0x41), scales and back-off.
 static void hm_monitor_checks() {
   // Default scale by code, from tonight's captures.
@@ -4373,7 +4399,10 @@ static void monitor_scan_checks() {
     sim.behaviour = [](Sim &s, uint8_t code, unsigned attempt, uint32_t t) {
       const uint8_t m = 0x00, b = 0x41;
       switch (code) {
-        case 0x00: s.reply_at(t + 118, hm_value(m, b, 0x002B)); break;
+        case 0x00:  // an outdoor DN read's reply first: not this code's answer
+          s.reply_at(t + 60, hm_status_reply(m, b, {0x14, 0x00, 0x19, 0x01, 0x03, 0x00, 0x00}));
+          s.reply_at(t + 118, hm_value(m, b, 0x002B));
+          break;
         case 0x01: case 0x02: case 0x03: s.reply_at(t + 121, hm_a2(m, b)); break;
         case 0x04: s.reply_at(t + 130, attempt == 1 ? hm_a3(m, b) : hm_value(m, b, 0x0048)); break;
         case 0x05: s.reply_at(t + 130, hm_a3(m, b)); break;
@@ -5501,6 +5530,7 @@ int main() {
   intake_air_temperature_checks();
   hm_mixed_framing_status_checks();
   hm_sensor_reply_checks();
+  hm_dn_reply_checks();
   initial_binary_sensor_checks();
   hm_status_extras_checks();
   regular_temperature_checks();

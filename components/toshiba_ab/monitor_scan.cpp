@@ -207,6 +207,10 @@ __attribute__((noinline)) bool ToshibaAbClimate::monitor_scan_reply_(const DataF
     ESP_LOGV(SCAN_TAG, "0x1A not for this board ignored during scan");
     return true;
   }
+  if (this->is_hm_dn_reply_(frame)) {
+    ESP_LOGV(SCAN_TAG, "0x1A DN read reply ignored during scan");
+    return true;
+  }
   if (!s.awaiting) {
     ESP_LOGV(SCAN_TAG, "Late or unsolicited 0x1A reply dropped (next query is code 0x%02X)", s.code);
     return true;
