@@ -412,9 +412,11 @@ climate:
       progress: Monitor Scan Progress
 ```
 
-While a scan runs the board sends nothing but its scan queries: regular monitor polling, room
-temperature reports, keep-alives and commands from Home Assistant are all held (a command from
-Home Assistant is dropped, with a warning). Scan replies are not published to any sensor and do not
+While a scan runs the board sends its scan queries and, between them, its usual room temperature
+report and keep-alive: without the report a u-series head raises E03 after about three minutes. TA
+can't be polled during a scan, so the report keeps using the last reading from before it. Regular
+monitor polling, `report_sensor_temp` frames and commands from Home Assistant are held (a command
+from Home Assistant is dropped, with a warning). Scan replies are not published to any sensor and do not
 count toward the A2 back-off. The scan aborts, and does not resume, if a field-setting session
 starts, if `read_only` is turned on or if the bus format changes; it will not start while one of
 those applies, while another scan runs or before the board is registered. A reply that arrives
@@ -601,9 +603,28 @@ waiting for its ACK, is dropped. An ON seen from another remote restarts the int
 the change at DEBUG (`Night operation set OFF by remote 0x40; re-send stopped`).
 
 `energy_saving_percent` only shows the percentage set on the wired remote (`11/07 C2 <percent>`). The
-board can't set it: changing it starts a session, after which the indoor unit re-initialises and reports
-power off (in the captures only that indoor unit stopped). It is unknown until the
-first such frame, and restored from flash after a reboot.
+component doesn't offer setting it. It is unknown until the first such frame, and restored from flash
+after a reboot.
+
+### Check codes (HM)
+
+With `frame_format: hm`, two optional entities show the indoor unit's check code. Neither is created by
+default, and both only listen: the board never asks for the code or clears a fault.
+
+```yaml
+climate:
+  - platform: toshiba_ab
+    frame_format: hm
+    fault_code:
+      name: "Check Code"     # e.g. E04, or None
+    fault_active:
+      name: "Fault"
+```
+
+Both stay unknown after a boot until the unit says something. If a fault is already present, `fault_active`
+turns on and `fault_code` shows `Unknown` until the unit sends the code. An unrecognised code is shown as
+`0xNN`. `remote_error` has never matched HM frames; use `fault_code` there. See
+[check codes](docs/frame_formats.md#check-codes) for the frames.
 
 ### Recommended settings for Toshiba Carrier u-series VRF (UL)
 

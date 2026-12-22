@@ -316,6 +316,10 @@ payload of a `0x1A` addressed to the board (classic framing: `80 EF 80 00 <st> <
 `<st>` is `2C` (value), `A2` (not available) or `A3` (busy). A reply to a code that timed out is
 dropped, since replies do not echo the code.
 
+The board's regular `55` temperature report and `15/0C` query keep going between the scan's queries,
+because a head raises E03 without the report (see [Check codes](#check-codes)). Their replies are `1C`/`58`
+status and `18` ACK frames, so they can't be taken for a scan reply.
+
 To send messages, the firmware just uses the normal TCC-Link format and the frames are accepted by the master.
 
 ### Field-setting sessions (RBC-AWSU52 field menu)
@@ -387,7 +391,6 @@ nothing depends on the names. **Observed** is a capture, **inferred** is our rea
 | `17 … 80 00 EF 00 E8 00 00 00 47` | — | Observed 2026-12-22, sent once on opening the Monitor screen. The reply was `… E8 00 00 00 43` while the screen showed 49 °F outdoors. Inferred: the outdoor temperature; the scaling is unknown from one sample. |
 | `15/08`, `15/0B` | — | Observed 2026-12-22, Model information screen: indoor model name and serial. Both were blank on this air handler: 16 × `20` and 16 × `FF`, each followed by `07 D0`. The outdoor versions use `17 … 80 00 EF 00 08` and `… 0B` and return ASCII. |
 | `10/62` to `0xF2` ×3 | — | Observed 2026-12-22, on changing the AWSU52's header/follower setting. The master then sent the `15/08` probe (see [Remote address selection](#remote-address-selection)). |
-| Head bus, master `A0 00 1C 0D 00 08 03 00 FE 00 49 08 03 <x> E9 00 00` | VERBOSE `STATUS ignored (marker 0x49 != 0x81)` with `<x>` | Observed: `<x>` was `43` at 15:10:09 and `00` at 15:18:44. Not a status (marker `49`); meaning unknown. Was a DEBUG line. |
 | `00 FE 10 02 80 8A E6` (classic, master) | VERBOSE `PING/ALIVE (classic frame on an HM bus)` | Observed after a re-init. Was a DEBUG line. |
 
 Which actions start a session (the stopped units re-initialise and come back off) and which don't:
@@ -511,8 +514,9 @@ A0 00 18 09 00 08 00 00 41 00 A1 00 07 0D 99   # reply to each
 - **Observed:** the unit stayed on in heat throughout, with no `95`/`98` re-initialisation, up to the
   end of the log 85 s after the last write.
 - **Inferred:** a unit stops because of the wired remote's session, not because of the write.
-- **Limits:** tested only for DN `C2`, on one ducted unit, with energy saving off. Whether a value
-  survives a power cut, and whether other codes take effect without a re-initialisation, is untested.
+- **Observed 2026-12-22:** a `C2` value written by the board survived a power cut of the indoor units.
+- **Limits:** tested only for DN `C2`, on one ducted unit, with energy saving off. Whether other codes
+  take effect without a re-initialisation is untested.
 - **Inferred:** DN values are kept in non-volatile memory, so they shouldn't be written from a
   repeating automation.
 
@@ -622,6 +626,59 @@ MMK-UB service manual and the MMD-UB installation, operation and maintenance man
 
 The frames are captured. `A2` and `A3` have the same meaning as the status byte in `1A` monitor
 replies; reading `A3` as busy is inferred.
+
+### Check codes
+
+**Captured** 2026-12-22 on the ducted air handler (master `0x00`) and the wall head (master `0x03`).
+The indoor unit broadcasts its check code when a fault starts, and again with `00` when it clears:
+
+```text
+A0 00 1C 0D 00 08 00 00 FE 00 49 08 00 44 E9 00 00 75 95   # air handler, E04 starts, 14:15:47
+A0 00 1C 0D 00 08 00 00 FE 00 49 08 00 00 E9 00 00 11 CE   # cleared, 14:16:43
+A0 00 1C 0D 00 08 03 00 FE 00 49 08 03 43 E9 00 00 C1 CB   # wall head, E03 starts, 00:28:39
+A0 00 1C 0D 00 08 03 00 FE 00 49 08 03 00 E9 00 00 F2 B1   # cleared, 00:37:14
+```
+
+- **Layout:** `49 08 <unit> <code> E9 00 00`, where `<unit>` is the master's address. In the
+  component's converted form the code is `data[4]`.
+- **Encoding:** top three bits = letter, low five bits = number. `0x44` = E04 is confirmed by the wired
+  remote's display. E, F, H, L and P have the same bases as the first-generation Estia table. C = `0x20`
+  and J = `0xA0` are inferred.
+- **The wired remote also asks for it.** During the fault the header remote sent
+  `A0 00 55 07 00 00 40 08 00 00 49 8C 64` every 5 s, and the unit answered
+  `A0 00 58 0D 00 08 00 00 FE 00 49 08 00 44 E9 00 00 C6 9E`.
+- **Every normal `58` status carries a fault marker:** the byte after `E9` is `FF` while a fault is
+  present and `00` otherwise. Seen on both units and both faults:
+
+```text
+A0 00 58 21 00 08 00 00 FE 00 81 35 44 00 00 6A 75 E9 FF 55 55 40 00 00 00 76 6E 55 00 00 FF 00 00 01 00 00 00 87 85   # E04
+03 FE 58 1C 80 81 35 44 01 00 67 77 E9 FF 50 00 00 00 00 00 76 6E 00 00 00 FF 00 00 00 00 00 00 79                     # E03, classic framing
+03 FE 58 1C 80 81 35 44 00 00 67 77 E9 00 50 00 00 00 00 00 76 6E 00 00 00 00 00 00 00 00 00 00 78                     # cleared
+```
+
+- **Status flag `01`** (the flags byte with pre-heat `02` and mode conflict `04`) was set during all
+  four E03 faults on the head, in `1C` and `58`, and in none of about 13,800 other status frames,
+  including during the E04 on the air handler. Whether it means E03 or any fault on a wall head is
+  unknown. The component does not decode it.
+- **E03 comes from the temperature report alone.** Four faults came 176–179 s after the last `55`
+  temperature report. In one, the board had sent an ACKed `15/0C` 27 s before the fault and every 30 s
+  before that. In another, the `55` alone cleared it. So `15/0C` and monitor queries don't count as
+  contact. A monitor scan that held the `55` caused one of the faults.
+- **Inferred:** a unit probably stops heating during E03. A head heating at about 1,100 rpm was at idle
+  fan speed 15 s after the fault cleared, and back to 945 rpm a minute later.
+
+With `frame_format: hm`, the `fault_code` and `fault_active` options publish these, listening only: the
+component never sends the `55/49` request and never clears a fault. It reads `49` frames from its
+configured master whose unit byte matches, and uses the `58` marker after a boot or a missed clear.
+`remote_error` has never matched HM frames, so use `fault_code` on `hm`.
+
+### Power-up (captured 2026-12-22)
+
+- After the power came back, the ducted unit sent itself a power-on:
+  `A0 00 11 08 00 08 00 08 00 00 41 03 72 07`. **Inferred:** its auto restart setting. The component
+  currently misreads this frame as a parameter report, and shows the unit off until the next status.
+- The wired remote's power-up sequence ends in the same queries as after a session. No new ones were
+  seen.
 
 ### Room temperature in the `58` status
 
