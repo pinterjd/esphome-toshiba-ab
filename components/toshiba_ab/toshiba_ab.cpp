@@ -2065,8 +2065,13 @@ void ToshibaAbClimate::dump_config() {
   }
   ESP_LOGCONFIG(TAG, "  Polled sensors configured: %zu", this->polled_sensors_.size());
   ESP_LOGCONFIG(TAG, "  Connected sensor: %s", this->connected_binary_sensor_ ? "yes" : "no");
-  LOG_TEXT_SENSOR("  ", "Fault code", this->fault_code_text_sensor_);
-  LOG_BINARY_SENSOR("  ", "Fault active", this->fault_active_binary_sensor_);
+  if (this->is_estia_first_gen()) {
+    LOG_TEXT_SENSOR("  ", "Pump fault code", this->fault_code_text_sensor_);
+    LOG_BINARY_SENSOR("  ", "Pump fault active", this->fault_active_binary_sensor_);
+  } else {
+    LOG_TEXT_SENSOR("  ", "Check code", this->fault_code_text_sensor_);
+    LOG_BINARY_SENSOR("  ", "Check code active", this->fault_active_binary_sensor_);
+  }
   ESP_LOGCONFIG(TAG, "  Failed CRCs sensor: %s", this->failed_crcs_sensor_ ? "yes" : "no");
   LOG_SENSOR("  ", "Noise Rate", this->noise_rate_sensor_);
   LOG_SENSOR("  ", "CRC Failure Rate", this->crc_failures_5min_sensor_);
