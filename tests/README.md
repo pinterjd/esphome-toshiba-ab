@@ -113,6 +113,9 @@ climate entity publishes 10.0 °C. Normal/HM accept 5–35 °C targets; TU2C kee
 An outdoor DN read's wrapped reply (status `0x14`) arriving with a monitor query outstanding, during ordinary
 polling and during a scan, leaves the query pending and the real reply is still taken.
 
+A wired remote's HM-wrapped ping (captured, no mode byte) lists the remote in the bus inventory and changes
+no address.
+
 Monitor-scan checks (`monitor_scan:`, built into the host tree by `tests/estia_host.yaml` and run with a
 simulated clock) replay a scan over an air-handler bus with every kind of answer (value, A2, A3 then a
 value, A3 twice, no reply, a reply that arrives after its timeout, and an unrecognised status) and a

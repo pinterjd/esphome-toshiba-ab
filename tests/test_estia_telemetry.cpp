@@ -3289,6 +3289,24 @@ static void hm_dn_reply_checks() {
   }
 }
 
+// The wired AWSU52's 30 s ping on the air handler bus (captured 2026-12-21), HM-wrapped: it has no mode byte,
+// and it is how the remote is listed in the bus inventory.
+static void hm_remote_ping_checks() {
+  TestEstia unit;
+  unit.set_frame_format(FrameFormat::HM);
+  unit.set_master_address(0x00);
+  unit.set_remote_address(0x41);
+  text_sensor::TextSensor remotes;
+  unit.set_remote_addresses_text_sensor(&remotes);
+  unit.boot_millis_ = millis();  // inside the discovery period
+  const auto f = hm_wire_frame(hex_bytes("A0 00 15 0C 00 00 40 08 00 00 0C 81 00 00 48 00 49 E8"));
+  assert(f.is_hm_wrapped() && f.validate_hm_crc16());
+  assert(unit.receive_data_frame(&f));
+  assert(unit.discovered_remotes_.test(0x40) && unit.discovered_remotes_.count() == 1);
+  assert(remotes.state == "0x40");
+  assert(unit.master_address_ == 0x00 && unit.remote_address_ == 0x41);
+}
+
 // HM service-monitor codes (air handler 0x00, board 0x41), scales and back-off.
 static void hm_monitor_checks() {
   // Default scale by code, from tonight's captures.
@@ -5531,6 +5549,7 @@ int main() {
   hm_mixed_framing_status_checks();
   hm_sensor_reply_checks();
   hm_dn_reply_checks();
+  hm_remote_ping_checks();
   initial_binary_sensor_checks();
   hm_status_extras_checks();
   regular_temperature_checks();

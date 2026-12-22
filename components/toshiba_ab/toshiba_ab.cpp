@@ -2801,10 +2801,13 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
         }
 
       // Remote PING sent every 30s: 40 00 15 07 08 0C 81 00 00 48 00 ..
+      // HM-wrapped, it has no mode byte: opcode2, the reader's pad byte, then
+      // the same 0x81 (A0 00 15 0C 00 00 40 08 00 00 0C 81 00 00 48 00 ..).
       } else if (frame->opcode1 == OPCODE_ERROR_HISTORY &&      // 0x15 envelope
                 frame->data_length >= 3 &&
-                frame->data[0] == this->command_mode_read_ &&
-                frame->data[1] == OPCODE2_PING_PONG &&         // 0x0C
+                (frame->is_hm_wrapped()
+                     ? frame->data[0] == OPCODE2_PING_PONG
+                     : frame->data[0] == this->command_mode_read_ && frame->data[1] == OPCODE2_PING_PONG) &&  // 0x0C
                 frame->data[2] == OPCODE2_READ_STATUS) {       // 0x81
         log_data_frame("Remote PING", frame);
         this->record_discovered_address_(frame->source, true);
