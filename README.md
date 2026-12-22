@@ -433,10 +433,12 @@ as ÷10, and the code's name from `docs/frame_formats.md`, and prints a summary.
 
 ### Field-setting sessions (u-series VRF)
 
-Opening the field menu of an RBC-AWSU52 wired remote (to change DN settings) stops every indoor
-unit in the system, and they come back off. Changing the energy-saving percentage or toggling the clock
-sync starts a session too, but stopped only the air handler in the captures. Energy saving, soft cooling,
-night operation and Silent mode don't start one. While a session runs, monitor replies are garbage. With
+The full DN setting session of an RBC-AWSU52 wired remote (`12/61`, `12/64`) stops every indoor unit
+in the system, and they come back off. Opening the field menu alone doesn't. Changing the energy-saving
+percentage starts a session too, but stopped only the air handler in the captures. A session was also
+captured on 2026-12-20 while clock sync was being toggled, but turning it off on 2026-12-22 sent
+nothing. Energy saving, soft cooling, night operation and Silent mode don't start one. While a session
+runs, monitor replies are garbage. With
 `frame_format: normal` or `hm`, the component detects the session from the bus
 ([frame details](docs/frame_formats.md#field-setting-sessions-rbc-awsu52-field-menu)) and holds its
 monitor queries, its regular temperature report and Home Assistant commands until the units have

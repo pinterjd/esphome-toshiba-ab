@@ -332,7 +332,7 @@ The table below is the wired remote's full **DN setting** session (`12/61`, `12/
 
 | Phase | Frame (wire) | Meaning |
 |---|---|---|
-| Enter | `A0 00 10 08 00 00 40 00 FE 00 61 00 10 FC` ×3 (`10/61`, to `0xFE`) | Observed. The AWSU52 starts a session; the lighter sessions below send it too. In the full DN setting session (with `12/61` and `12/64`) every indoor unit in the system stops within a second, including units on other buses. The lighter sessions stop only the indoor unit the remote is wired to. The energy-saving percentage session (15:07–15:10) and the one captured while clock sync was being toggled (15:14) stopped the air handler only: the wall head's status still showed power on (`35 44` at 15:10:09 and 15:18:44). |
+| Enter | `A0 00 10 08 00 00 40 00 FE 00 61 00 10 FC` ×3 (`10/61`, to `0xFE`) | Observed. The AWSU52 starts a session; the lighter sessions below send it too. In the full DN setting session (with `12/61` and `12/64`) every indoor unit in the system stops within a second, including units on other buses. The lighter sessions are narrower, see the table of actions below. The energy-saving percentage session (15:07–15:10) and the one captured while clock sync was being toggled (15:14) stopped the air handler only: the wall head's status still showed power on (`35 44` at 15:10:09 and 15:18:44). |
 | Enter | `A0 00 12 0C 00 00 40 08 00 00 FE 00 EF 00 61 00 82 D3` ×3, then the same with `64` (`12/61`, `12/64`) | Observed, to the master. Inferred: session setup. |
 | Waiting | `A0 00 17 0F 00 00 40 08 00 01 37 00 EF 00 14 F5 00 00 00 03 7A` | Observed, about 20 s, no replies. The byte before opcode2 is `01` (normally `00`) and opcode2 counts down `37`→`31`. The reader drops that byte, so the component recognises the frame by its `EF 00 14 F5` tail with an opcode2 other than `80`. |
 | Confirm | `A0 00 13 0C 00 00 40 08 00 00 80 00 EF 00 64 01 6F AB` → `A0 00 1A 0D 00 08 00 00 40 00 EF 00 80 00 A1 00 64 4D 44` | Observed. |
@@ -394,14 +394,19 @@ Which actions start a session (the stopped units re-initialise and come back off
 | Session: stops every indoor unit | Session: stops only the wired indoor unit | No session |
 |---|---|---|
 | Full DN setting session (`12/61`, `12/64`) | Energy-saving percentage change | Energy saving on/off |
-| | Easy DN menu Set/Fix | Soft cooling on/off |
-| | Unit address setting | Night operation on/off |
-| | Power consumption data reset | Silent mode (indoor unit) |
+| | Easy DN menu Set/Fix (inferred) | Soft cooling on/off |
+| | Unit address setting (inferred) | Night operation on/off |
+| | Power consumption data reset (inferred) | Silent mode (indoor unit) |
 | | Captured while clock sync was toggled (2026-12-20) | Power, setpoint, mode, fan |
 
-**Observed:** in the Easy DN, unit address and power consumption reset sessions, two other heads with no
-controller to restart them stayed on throughout. Opening the field service menu alone doesn't stop the
-other units.
+- **Observed:** in the Easy DN, unit address and power consumption reset sessions, two other heads with
+  no controller to restart them stayed on throughout. The air handler, which the remote is wired to, was
+  already off.
+- **Inferred:** those three sessions stop only the wired indoor unit. They end in the same
+  re-initialisation (`95`, `98`) as the energy-saving percentage session, where that was observed.
+- **Observed:** opening the field service menu alone doesn't stop the other units.
+- Every captured full DN setting session was for the outdoor unit's settings. Whether choosing
+  "Indoor unit" stops everything is untested.
 
 **Observed 2026-12-22, menus that send nothing on the bus:** timers and schedule, return back, setpoint
 range limits, clock, clock sync (turning it off), room name, language, display settings and alarm
