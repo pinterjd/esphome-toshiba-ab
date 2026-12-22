@@ -262,7 +262,7 @@ is what the scan read at the outdoor unit and the remaining codes, air handler /
 | `6B` | Compressor inverter heat sink TH | °F ×1 | 76 | 72 |
 | `6D` | Fan inverter heat sink | °F ×1 | 67 | 63 |
 | `6F` | Outdoor unit capacity | tons ×10 (raw by default; `scale: div10` gives tons) | 4.0 | 4.0 |
-| `B0` | Heat/cool recovery control | 0 normal, 1 recovery | 0 | 0 |
+| `B0` | Heat/cool recovery control | 0 normal, 10 heating recovery, 1 cooling recovery | 0 | 0 |
 | `B5` | Instantaneous power | W ×1/10 (`mul10`): value = raw × 10 W | 2180 W | 2920 W |
 | `B6` | Integrated energy | Wh ×1/100 (`mul100`): value = raw × 100 Wh | 0 | 1200 Wh |
 | `B8` | Termination resistor setting | indoor address, 9999 = none | 1 | 1 |
@@ -278,13 +278,26 @@ carries HM frames: they are not this bus's protocol. `6F`, `B0`, `B8`, `B9`, `BA
 Answered, but not in the manual, so their meaning is unknown and the component has no entity for
 them (air handler / wall head): `0E` 2/2, `0F` 7/7, `BD` 0/0, `BE` 2/2, `CF` 20/20, `E1` 20/20, `E2` 0/0,
 `ED` 0/`A2`, `FB` 2000/1400. Full scans two days apart read identical values for these nine codes
-(captured), so they are probably settings, not live readings (inferred).
+(captured). Polled since 2026-12-20, `E1` read 21 once in about 155 readings and otherwise 20; the
+other eight never changed (observed). So most are probably settings, not live readings (inferred).
 
-`B0` (heat/cool recovery control in the MCY-MUB installation manual) was 0 in every read except one
-(captured): `000A` in heating at about 26–28 rps, and 0 again 21 s later. The meaning of 10 is unknown.
+**`B0`, heat/cool recovery control.** The MCY-MUB0368HS2P-UL series service manual lists 0 = normal,
+10 = heating recovery control and 1 = cooling recovery control. It says this recovery clears liquid
+refrigerant from the indoor units, that it also runs when a defrost ends, and gives an interval of
+about 4 hours.
+
+- **Observed 2026-12-22, polled every minute for about 12 hours in heating:** 20 periods reading 10,
+  mostly 4–5 minutes each, usually 22–42 minutes apart, so far more often than the manual's interval.
+  Sixteen began within about a minute of a compressor start and three came 4–5 minutes after a defrost
+  began.
+- **Observed:** while it read 10, the coil of a wall head that was switched off for most of that time
+  was usually above 100 °F.
+- **Inferred:** this recovery is why indoor units that aren't calling for heat, or are off, still get
+  hot refrigerant.
 
 The manual lists `00` and `01` (room temperature for control / from the remote), `F3` (filter hours),
-`F9` (TSA) and `FA` (TOA), but all of them answered `A2` on both buses.
+`F9` (TSA) and `FA` (TOA), but all of them answered `A2` on both buses. The filter hours can be read
+another way, see [AWSU52 frames](#awsu52-frames-the-log-names).
 
 **Code `FF` is a command.** On the AWSU52, selecting monitor code `FF` clears the outdoor unit's check
 code: the display counts `0005` → `0000` at 5 s intervals and the error is cleared at `0000`
@@ -313,13 +326,13 @@ is the form after the HM wrapper is removed. In the canonical tail the board rea
 the bytes after the pad. **Observed** means the frame was captured. **Inferred** means its meaning
 is our reading of the capture.
 
-Two different sessions were captured. The table below is the wired remote's **field setting menu**
-session (`12/61`, `12/64` and `13/80 … 64 01`). The **energy-saving percentage change** is a separate
-session with its own sequence, see [Energy-saving percentage](#energy-saving-percentage-indoor-dn-c2).
+The table below is the wired remote's full **DN setting** session (`12/61`, `12/64` and
+`13/80 … 64 01`). The lighter sessions have their own sequences, see
+[Energy-saving percentage](#energy-saving-percentage-indoor-dn-c2) and [Easy DN menu](#easy-dn-menu).
 
 | Phase | Frame (wire) | Meaning |
 |---|---|---|
-| Enter | `A0 00 10 08 00 00 40 00 FE 00 61 00 10 FC` ×3 (`10/61`, to `0xFE`) | Observed. The AWSU52 opens the field menu. In the DN session every indoor unit in the system stops within a second, including units on other buses. The energy-saving percentage session (15:07–15:10) and the clock-sync session (15:14) stopped the air handler only: the wall head's status still showed power on (`35 44` at 15:10:09 and 15:18:44). |
+| Enter | `A0 00 10 08 00 00 40 00 FE 00 61 00 10 FC` ×3 (`10/61`, to `0xFE`) | Observed. The AWSU52 starts a session; the lighter sessions below send it too. In the full DN setting session (with `12/61` and `12/64`) every indoor unit in the system stops within a second, including units on other buses. The lighter sessions stop only the indoor unit the remote is wired to. The energy-saving percentage session (15:07–15:10) and the one captured while clock sync was being toggled (15:14) stopped the air handler only: the wall head's status still showed power on (`35 44` at 15:10:09 and 15:18:44). |
 | Enter | `A0 00 12 0C 00 00 40 08 00 00 FE 00 EF 00 61 00 82 D3` ×3, then the same with `64` (`12/61`, `12/64`) | Observed, to the master. Inferred: session setup. |
 | Waiting | `A0 00 17 0F 00 00 40 08 00 01 37 00 EF 00 14 F5 00 00 00 03 7A` | Observed, about 20 s, no replies. The byte before opcode2 is `01` (normally `00`) and opcode2 counts down `37`→`31`. The reader drops that byte, so the component recognises the frame by its `EF 00 14 F5` tail with an opcode2 other than `80`. |
 | Confirm | `A0 00 13 0C 00 00 40 08 00 00 80 00 EF 00 64 01 6F AB` → `A0 00 1A 0D 00 08 00 00 40 00 EF 00 80 00 A1 00 64 4D 44` | Observed. |
@@ -356,8 +369,8 @@ The component never sends any of these frames. With `frame_format` `normal` or `
 
 ### AWSU52 frames the log names
 
-The component labels these AWSU52 (`0x40`) frames at DEBUG; nothing depends on them. **Observed** is
-a capture, **inferred** is our reading.
+AWSU52 (`0x40`) frames, with the name the component logs at DEBUG (`—` where it has no specific one);
+nothing depends on the names. **Observed** is a capture, **inferred** is our reading.
 
 | Frame | Name in the log | Notes |
 |---|---|---|
@@ -365,27 +378,63 @@ a capture, **inferred** is our reading.
 | `11/54 <function> <value> 00 00 00` | `Remote command: function` | Observed, see [Function frames](#function-frames-1154). `04` night operation, `01` energy saving, `10` soft cooling, any other `function 0xNN`. |
 | `11/07 C2 <percent>` | `Remote command: energy saving percent` | Observed: `50` = 80 %, `4B` = 75 %, `4C` = 76 %. Writes indoor DN `C2`, see [Energy-saving percentage](#energy-saving-percentage-indoor-dn-c2). Starts a session. |
 | `15/0A` | — | Captured: sent by the AWSU52 at re-initialisation. Undecoded. Reply data: `0A 00 0F 0E 80 6A 80 6A 80 6A 80 6A 04 56 00 08 00 00 00 00 00 03`. |
-| `15/07` | — | Direct read of one indoor DN, sent at re-initialisation, see [Direct read](#direct-read-1507). |
-| `11/24 03 61 00 27` | `Remote command: clock-related, undecoded` | Observed when the clock sync was toggled. Starts a session. Meaning inferred from the menu item only. |
+| `15/07` | — | Direct read of one indoor DN, sent at re-initialisation and by the Easy DN menu, see [Direct read](#direct-read-1507). |
+| `11/24 03 61 00` `A0 00 11 0A 00 00 40 08 00 00 24 03 61 00 27 BA` | `Remote command` | Observed, ACKed `A1 00 24`: 2026-12-20 while clock sync was being toggled, and 2026-12-22 when the power consumption data was reset on the AWSU52. Turning clock sync off on 2026-12-22 sent no frame. Inferred, unconfirmed: the power consumption reset. The component's `clock-related` label expects `24 03 61 00 27`, but `27` is the first CRC byte, so the label does not match this frame. |
+| `11/41 02`, `11/41 03` | `Remote command` | Observed 2026-12-22: power off and on. |
+| `10/4B` `A0 00 10 07 00 00 40 00 FE 00 4B 42 FA` ×3 | — | Observed 2026-12-22, to `0xFE`: filter sign reset. |
+| `15 … E8 00 01 00 9E` | — | Observed 2026-12-22. The reply is a 16-bit count of the indoor fan's running hours since the last filter reset: 1024 when the AWSU52 showed 1476 of 2500 hours remaining, and 0 five seconds after the reset. |
+| `17 … 80 00 EF 00 E8 00 00 00 47` | — | Observed 2026-12-22, sent once on opening the Monitor screen. The reply was `… E8 00 00 00 43` while the screen showed 49 °F outdoors. Inferred: the outdoor temperature; the scaling is unknown from one sample. |
+| `15/08`, `15/0B` | — | Observed 2026-12-22, Model information screen: indoor model name and serial. Both were blank on this air handler: 16 × `20` and 16 × `FF`, each followed by `07 D0`. The outdoor versions use `17 … 80 00 EF 00 08` and `… 0B` and return ASCII. |
+| `10/62` to `0xF2` ×3 | — | Observed 2026-12-22, on changing the AWSU52's header/follower setting. The master then sent the `15/08` probe (see [Remote address selection](#remote-address-selection)). |
 | Head bus, master `A0 00 1C 0D 00 08 03 00 FE 00 49 08 03 <x> E9 00 00` | VERBOSE `STATUS ignored (marker 0x49 != 0x81)` with `<x>` | Observed: `<x>` was `43` at 15:10:09 and `00` at 15:18:44. Not a status (marker `49`); meaning unknown. Was a DEBUG line. |
 | `00 FE 10 02 80 8A E6` (classic, master) | VERBOSE `PING/ALIVE (classic frame on an HM bus)` | Observed after a re-init. Was a DEBUG line. |
 
-Which actions start a session (the units re-initialise and come back off) and which don't:
+Which actions start a session (the stopped units re-initialise and come back off) and which don't:
 
-| Starts a session / re-init | Doesn't |
+| Session: stops every indoor unit | Session: stops only the wired indoor unit | No session |
+|---|---|---|
+| Full DN setting session (`12/61`, `12/64`) | Energy-saving percentage change | Energy saving on/off |
+| | Easy DN menu Set/Fix | Soft cooling on/off |
+| | Unit address setting | Night operation on/off |
+| | Power consumption data reset | Silent mode (indoor unit) |
+| | Captured while clock sync was toggled (2026-12-20) | Power, setpoint, mode, fan |
+
+**Observed:** in the Easy DN, unit address and power consumption reset sessions, two other heads with no
+controller to restart them stayed on throughout. Opening the field service menu alone doesn't stop the
+other units.
+
+**Observed 2026-12-22, menus that send nothing on the bus:** timers and schedule, return back, setpoint
+range limits, clock, clock sync (turning it off), room name, language, display settings and alarm
+history. **Inferred:** the AWSU52 stores its alarm history itself.
+
+#### Easy DN menu
+
+**Captured 2026-12-22.** Opening the AWSU52's Easy DN menu reads its codes with `15/07`. Set/Fix then
+writes every item, changed or not, inside a session: `10/61` ×3, the writes,
+`12 … 80 00 EF 00 62` ×3, `10/62` ×3, the master's `10/62` echo, then re-initialisation.
+
+The menu names are from the RBC-AWSU52 installation manual:
+
+| Menu item | Indoor DN |
 |---|---|
-| Entering the field service menu | Energy saving on/off |
-| Changing the energy-saving percentage | Soft cooling on/off |
-| Toggling the clock sync | Night operation on/off |
-| Writing a DN setting | Silent mode (indoor unit) |
-| | Power, setpoint, mode, fan |
+| High-ceiling adjustment; external static pressure | `5D` (the ducted air handler refuses it) |
+| Filter sign timer | `01` |
+| Heating temperature shift | `06` |
+| TA sensor | `32` |
+| Automatic restart | `28` |
+| Temperature unit | `33` |
+| Set temperature range (1 °C / 0.5 °C) | `7A` |
+| Individual ventilation | `31` |
+| Occupancy sensor | `B5` |
+| Vertical louver range | `0145` (inferred) |
+| Auto mode setting | `77` |
 
 **Night operation timer.** The AWSU52 sends `54 04 20` only when its clock crosses the window's start
 time and `54 04 00` at the end. Saving a window that already contains the current time sends nothing.
 With a 24-hour window (start = end) it re-sent `54 04 20` every minute, each one ACKed.
 
-**Open question: the AWSU52 "POWER" bar display** (10 bars). The candidate is the reply to its `E8`
-query (`40:00:15:06:08:E8:00:01:00:9E`), whose data changed `00` → `0F` while heating. Unconfirmed.
+**Open question: the AWSU52 "POWER" bar display** (10 bars). The `E8 … 9E` query is not it: its reply is
+the filter hours count above. The `E8 … 94` query is still undecoded.
 
 ### Function frames (`11/54`)
 
@@ -439,8 +488,10 @@ the outdoor unit as a percentage, from 50 to 100, set to 75 at the factory.
 `10/62` ×3, then the indoor unit re-initialises (`95`, `98`) and reports power off. In these captures
 only that indoor unit stopped.
 
-**A DN write has only been seen from the wired remote, inside a session.** This component does not
-write DN codes. Whether `11/07` writes other codes, or works without a session, is untested.
+**`11/07 <dn> <value>` writes other DN codes too (captured 2026-12-22):** the AWSU52 wrote DN `7A` = 0
+and a direct read returned 0; it wrote 1 and a read returned 1. DN writes have only been seen from the
+wired remote, inside a session. This component does not write DN codes. Whether `11/07` works without
+a session is untested.
 
 ### Reading DN (field setting) codes without a setting session
 
@@ -486,6 +537,8 @@ A0 00 18 0E 00 08 00 00 41 00 14 00 01 02 05 00 00 00 C5 17
 - After the last outdoor code (`010F`) it returns O.DN `001`.
 - So start at DN `0001` and stop when the returned code isn't higher than the one requested.
 - Stepping through every reference from `0x000` to `0x3FF` found no code the chain missed.
+- **Observed:** a full scan after the 2026-12-22 menu changes matched the previous day's on all 210
+  indoor and 133 outdoor entries.
 - Result on this system: 210 indoor codes on the air handler and 220 on the head, both ending at
   `0x0531`; the outdoor list ends at `0x010F`. At one request about every 2 s, that takes about
   7 minutes per indoor unit and 4.5 minutes for the outdoor unit.
@@ -510,6 +563,10 @@ A0 00 18 09 00 08 00 00 41 00 A2 00 07 E2 FD
 ```
 
 **Inferred:** direct reads only cover codes up to `00FF`.
+
+**Captured 2026-12-22, 16-bit forms:** read `15/15 00 <dn16>` and write `11/15 <dn16> <value>`. They have
+only been seen for DN `0145`, which the air handler doesn't have, so both were refused (`A2 00 15`).
+The format of a successful reply is unknown.
 
 #### Codes confirmed by reading them
 
@@ -552,18 +609,17 @@ for the extra step is unknown. Not checked in cooling.
 
 System: MCY-MUB0488HS2P-UL outdoor unit, an air handler (`0x00`) and wall heads, outdoor DN `027` = 0,
 which the AWSU52 shows as night-operation level 1. **Observed** means read from the bus or the
-log; **inferred** is our reading. Everything here is dated 2026-12-20; times are local.
+log; **inferred** is our reading. Everything here is dated 2026-12-20 unless it gives another date; times are local.
 
 #### Night operation (quiet)
 
 - **Observed, cooling at about 50 °F outside, setpoints 15.5 °C:** with quiet on, the compressor held
   45.8 rps (`68`, raw `0x01CA`) for about 40 minutes at 2.1–2.2 kW. Quiet went off at 22:51:17. The
   compressor was at 53.9 rps at 22:51:35 and 59.6 rps at 22:53:35, at 2.8 kW.
-- **Observed, heating:** with quiet on the compressor dropped to 26–28 rps from a higher speed, with
-  the air handler set to about 84 °F.
-- **Inferred:** quiet caps the compressor speed, and the cap depends on the mode: about 26–28 rps in
-  heating and about 45.8 rps in cooling here. Whether it also depends on the outdoor temperature is
-  unknown.
+- **Observed 2026-12-21 and 2026-12-22, heating at 32–54 °F outside, with night operation on throughout**
+  (the board re-sent it every 5 minutes): ordinary starts often reached about 32 rps and sometimes
+  47–52.5 rps, with and without a defrost before them.
+- So what quiet limits in heating is unknown.
 
 #### Mode conflict on the air handler bus
 
@@ -637,7 +693,8 @@ bubble point for subcooling).
 #### Codes being watched
 
 `0E`, `0F`, `BD`, `BE`, `CF`, `E1`, `E2`, `ED` and `FB` (answered by the scan, meaning unknown) are
-polled every 10 minutes on this system, since 2026-12-20, to see whether they change.
+polled every 10 minutes on this system, since 2026-12-20, to see whether they change. So far only `E1`
+has, once (see [Monitor codes](#monitor-codes-u-series-vrf-ul-models)).
 
 ### Auto-detection
 
