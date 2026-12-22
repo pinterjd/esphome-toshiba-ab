@@ -599,7 +599,8 @@ waiting for its ACK, is dropped. An ON seen from another remote restarts the int
 the change at DEBUG (`Night operation set OFF by remote 0x40; re-send stopped`).
 
 `energy_saving_percent` only shows the percentage set on the wired remote (`11/07 C2 <percent>`). The
-board can't set it: changing it starts a session and restarts the system. It is unknown until the
+board can't set it: changing it starts a session, after which the indoor unit re-initialises and reports
+power off (in the captures only that indoor unit stopped). It is unknown until the
 first such frame, and restored from flash after a reboot.
 
 ### Recommended settings for Toshiba Carrier u-series VRF (UL)

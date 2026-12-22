@@ -277,7 +277,11 @@ carries HM frames: they are not this bus's protocol. `6F`, `B0`, `B8`, `B9`, `BA
 
 Answered, but not in the manual, so their meaning is unknown and the component has no entity for
 them (air handler / wall head): `0E` 2/2, `0F` 7/7, `BD` 0/0, `BE` 2/2, `CF` 20/20, `E1` 20/20, `E2` 0/0,
-`ED` 0/`A2`, `FB` 2000/1400.
+`ED` 0/`A2`, `FB` 2000/1400. Full scans two days apart read identical values for these nine codes
+(captured), so they are probably settings, not live readings (inferred).
+
+`B0` (heat/cool recovery control in the MCY-MUB installation manual) was 0 in every read except one
+(captured): `000A` in heating at about 26–28 rps, and 0 again 21 s later. The meaning of 10 is unknown.
 
 The manual lists `00` and `01` (room temperature for control / from the remote), `F3` (filter hours),
 `F9` (TSA) and `FA` (TOA), but all of them answered `A2` on both buses.
@@ -309,18 +313,22 @@ is the form after the HM wrapper is removed. In the canonical tail the board rea
 the bytes after the pad. **Observed** means the frame was captured. **Inferred** means its meaning
 is our reading of the capture.
 
+Two different sessions were captured. The table below is the wired remote's **field setting menu**
+session (`12/61`, `12/64` and `13/80 … 64 01`). The **energy-saving percentage change** is a separate
+session with its own sequence, see [Energy-saving percentage](#energy-saving-percentage-indoor-dn-c2).
+
 | Phase | Frame (wire) | Meaning |
 |---|---|---|
 | Enter | `A0 00 10 08 00 00 40 00 FE 00 61 00 10 FC` ×3 (`10/61`, to `0xFE`) | Observed. The AWSU52 opens the field menu. In the DN session every indoor unit in the system stops within a second, including units on other buses. The energy-saving percentage session (15:07–15:10) and the clock-sync session (15:14) stopped the air handler only: the wall head's status still showed power on (`35 44` at 15:10:09 and 15:18:44). |
 | Enter | `A0 00 12 0C 00 00 40 08 00 00 FE 00 EF 00 61 00 82 D3` ×3, then the same with `64` (`12/61`, `12/64`) | Observed, to the master. Inferred: session setup. |
 | Waiting | `A0 00 17 0F 00 00 40 08 00 01 37 00 EF 00 14 F5 00 00 00 03 7A` | Observed, about 20 s, no replies. The byte before opcode2 is `01` (normally `00`) and opcode2 counts down `37`→`31`. The reader drops that byte, so the component recognises the frame by its `EF 00 14 F5` tail with an opcode2 other than `80`. |
 | Confirm | `A0 00 13 0C 00 00 40 08 00 00 80 00 EF 00 64 01 6F AB` → `A0 00 1A 0D 00 08 00 00 40 00 EF 00 80 00 A1 00 64 4D 44` | Observed. |
-| DN read | `A0 00 17 0F 00 00 40 08 00 00 80 00 EF 00 14 F5 00 27 00 64 FE` → `A0 00 1A 11 … 14 00 27 00 02 00 02 85 8D` | Observed. The reply `14 00 27 00 02 00 02` is DN `0x27`, value `0x00`, maximum `0x02` (the AWSU52 showed `0000` before the write below made it `0001`). |
+| DN read | `A0 00 17 0F 00 00 40 08 00 00 80 00 EF 00 14 F5 00 27 00 64 FE` → `A0 00 1A 11 … 14 00 27 00 02 00 02 85 8D` | Observed. The reply `14 00 27 00 02 00 02` is DN `0x27`, value `0x00`, maximum `0x02` (the AWSU52 showed `0000` before the write below made it `0001`). This `14 F5` form is what the wired remote uses inside a field setting session; `F1`/`F2` work without one, see [Reading DN codes](#reading-dn-field-setting-codes-without-a-setting-session). |
 | Other reply | `A0 00 1A 0C 00 08 00 00 40 00 EF 00 80 02 1B 21 7F 5B` | Observed, to the AWSU52; meaning unknown. A board at another address ignores it (VERBOSE). |
 | DN write | `A0 00 13 0E 00 00 40 08 00 00 80 00 EF 00 15 00 27 01 23 62` → `… A1 00 15 2F 4A` | Observed. Inferred: DN `0x27` written to `0x01`. |
 | Exit | `A0 00 12 0B 00 00 40 08 00 00 FE 00 EF 00 62 5B E5` ×3, then `A0 00 10 07 00 00 40 00 FE 00 62 FE 39` ×3 (`10/62`) | Observed. The master echoes `A0 00 10 07 00 08 00 00 FE 00 62 1E 43`; a wall head on another bus sends `A0 00 10 07 00 08 03 00 FE 00 62 03 8F`. |
 | Re-init | Master `A0 00 95 0B 00 08 00 00 F0 96 84 9C E7 00 10 59 BC`, `A0 00 98 …`; classic `00 FE 10 02 80 8A E6`; AWSU52 `40 F0 15 02 00 0D AA` and its re-sync queries | Observed, 15–35 s after the exit echo, then normal status. Units come back **off**; mode and setpoint survive. A wall head's louvre reset from 7 to 5. |
-| During | Monitor replies `… 2C FF E1` for TA and TCJ on both units; `… A3 00 2C` after exit | Observed. Inferred: `FF E1` is a "no data" value, not −31 °F; `A3` means busy. |
+| During | Monitor replies `… 2C FF E1` for TA and TCJ on both units; `… A3 00 2C` after exit | Observed. Inferred: `FF E1` is a "no data" value, not −31 °F; `A3` means busy, see [Reply codes](#reply-codes-in-18-frames). |
 
 A wall-head bus never sees the enter frames: there the session shows only as the head stopping and,
 at exit, the master's `10/62` echo and `95`/`98`. The `12`, `13` and `17` frames were only seen
@@ -355,7 +363,9 @@ a capture, **inferred** is our reading.
 |---|---|---|
 | `11/4C` `A0 00 11 10 00 00 40 08 00 00 4C <b1> <b2> <setpoint> 00 55 55 <x> <x> 55` | `Remote command: full state` | Observed. Setpoint is raw / 2 − 35 °C (`7F` = 28.5, `6A` = 18.0). `b1 b2` are logged raw: `09 12` normal, `11 15` with Silent mode (indoor unit) on and the status fan field `44`→`A4`, `11 12` with it off. The two `<x>` bytes are leftover buffer bytes: they equal the CRC of the preceding 19-byte monitor reply (`18 44`, `26 BF`, `D6 08` seen) and are `00 00` when there was none. They carry no meaning, the decoder ignores them, and any frame this component builds in this format must send `00 00`. |
 | `11/54 <function> <value> 00 00 00` | `Remote command: function` | Observed, see [Function frames](#function-frames-1154). `04` night operation, `01` energy saving, `10` soft cooling, any other `function 0xNN`. |
-| `11/07 C2 <percent>` | `Remote command: energy saving percent` | Observed: `50` = 80 %, `4B` = 75 %, `4C` = 76 %. Starts a session. |
+| `11/07 C2 <percent>` | `Remote command: energy saving percent` | Observed: `50` = 80 %, `4B` = 75 %, `4C` = 76 %. Writes indoor DN `C2`, see [Energy-saving percentage](#energy-saving-percentage-indoor-dn-c2). Starts a session. |
+| `15/0A` | — | Captured: sent by the AWSU52 at re-initialisation. Undecoded. Reply data: `0A 00 0F 0E 80 6A 80 6A 80 6A 80 6A 04 56 00 08 00 00 00 00 00 03`. |
+| `15/07` | — | Direct read of one indoor DN, sent at re-initialisation, see [Direct read](#direct-read-1507). |
 | `11/24 03 61 00 27` | `Remote command: clock-related, undecoded` | Observed when the clock sync was toggled. Starts a session. Meaning inferred from the menu item only. |
 | Head bus, master `A0 00 1C 0D 00 08 03 00 FE 00 49 08 03 <x> E9 00 00` | VERBOSE `STATUS ignored (marker 0x49 != 0x81)` with `<x>` | Observed: `<x>` was `43` at 15:10:09 and `00` at 15:18:44. Not a status (marker `49`); meaning unknown. Was a DEBUG line. |
 | `00 FE 10 02 80 8A E6` (classic, master) | VERBOSE `PING/ALIVE (classic frame on an HM bus)` | Observed after a re-init. Was a DEBUG line. |
@@ -408,8 +418,135 @@ soft cooling on (`0x1C`, 15:10:47 → `00` at 15:11:04); its position in `0x58` 
 `0x1C` is read. The wall head's status (`81 35 44 00 00 67 00 50 00 …`) has no `55 55` block and
 nothing is read from it. Night operation has no read-back.
 
-**Energy-saving percentage** is `A0 00 11 09 00 00 40 08 00 00 07 C2 <percent>` (`50` = 80 %, `4B` = 75 %,
-`4C` = 76 %). Sending it starts a session and restarts the system, so the board only reads it.
+### Energy-saving percentage (indoor DN C2)
+
+The percentage set on the wired remote is indoor DN `C2`: `11/07 C2 <percent>` writes it (`50` = 80 %,
+`4B` = 75 %, `4C` = 76 %).
+
+**Captured**, with the board reading `C2` around each change and energy-saving operation off
+throughout: 75; remote set to 90, read 90; remote set to 75, read 75. The write for 90 % and its ACK:
+
+```text
+A0 00 11 09 00 00 40 08 00 00 07 C2 5A 4C 52
+A0 00 18 09 00 08 00 00 40 00 A1 00 07 06 DD
+```
+
+**From the Toshiba RAV-series service manual SVM-12004:** DN `C2` is the power-saving demand sent to
+the outdoor unit as a percentage, from 50 to 100, set to 75 at the factory.
+
+**Captured session order** of an energy-saving percentage change (not the field setting menu session):
+`10/61` ×3, `10/64` ×3, `11/64 01`, `11/07 C2 <percent>`, `12/62` ×3,
+`10/62` ×3, then the indoor unit re-initialises (`95`, `98`) and reports power off. In these captures
+only that indoor unit stopped.
+
+**A DN write has only been seen from the wired remote, inside a session.** This component does not
+write DN codes. Whether `11/07` writes other codes, or works without a session, is untested.
+
+### Reading DN (field setting) codes without a setting session
+
+**Captured** 2026-12-20 to 2026-12-22 on two u-series indoor units (ducted air handler MMD-UB0181,
+high-wall head MMK-UB0071) and their outdoor unit (MCY-MUB0488), unless marked otherwise. Reads need
+no setting session, and no unit stopped. Frames are wire bytes with CRC-16; the board is at `0x41`
+and the indoor unit at `0x00`.
+
+#### Browse request (`14`)
+
+- `F1` returns the next existing code after the reference; `F2` returns the previous one.
+- `F9`, which the wired remote also sends, returned a later code, so it isn't a direct read.
+- Reply fields: 16-bit DN, value, max, min. When min is greater than max as unsigned bytes, the range
+  is signed (e.g. `F6`–`0A` is −10 to 10).
+
+Indoor, "next after `0x0031`":
+
+```text
+A0 00 15 0B 00 00 41 08 00 00 14 F1 00 31 00 AE 8D
+A0 00 18 0E 00 08 00 00 41 00 14 00 32 01 01 00 00 00 61 9A     # DN 0032 = 1, max 1, min 0
+```
+
+Outdoor, through the indoor unit, "next after `0x0016`":
+
+```text
+A0 00 17 0F 00 00 41 08 00 00 80 00 EF 00 14 F1 00 16 00 BC C5
+A0 00 1A 11 00 08 00 00 41 00 EF 00 80 00 14 00 18 00 03 00 02 64 D1     # O.DN 018 = 0, max 3, min 0
+```
+
+#### Walking the whole list
+
+- `F1` from an existing code skips gaps to the next existing code (`0x0302` → `0x0400` → `0x0531` on
+  the air handler).
+- `F1` from a code that doesn't exist returns a fixed entry instead: indoor DN `0010`, outdoor O.DN
+  `001` (value 0, max 0, min 0). Indoor DN `0010` is also a real code, reached normally from `000F`.
+- After the last indoor code it wraps to DN `0001`:
+
+```text
+A0 00 15 0B 00 00 41 08 00 00 14 F1 05 31 00 97 30
+A0 00 18 0E 00 08 00 00 41 00 14 00 01 02 05 00 00 00 C5 17
+```
+
+- After the last outdoor code (`010F`) it returns O.DN `001`.
+- So start at DN `0001` and stop when the returned code isn't higher than the one requested.
+- Stepping through every reference from `0x000` to `0x3FF` found no code the chain missed.
+- Result on this system: 210 indoor codes on the air handler and 220 on the head, both ending at
+  `0x0531`; the outdoor list ends at `0x010F`. At one request about every 2 s, that takes about
+  7 minutes per indoor unit and 4.5 minutes for the outdoor unit.
+
+#### Direct read (`15/07`)
+
+Reads one indoor code. The wired remote (RBC-AWSU52) sends it when it re-initialises after a session.
+It also works from the board.
+
+```text
+A0 00 15 09 00 00 41 08 00 00 07 00 C2 6C 09
+A0 00 18 08 00 08 00 00 41 00 07 4B BB DF     # value 0x4B = 75
+```
+
+- The reply has only the value: no DN, max or min. Allow one request at a time.
+- It matched the browse read for `C2`, `32` and `06` on both units.
+- DN `016C` exists and can be browsed, but a direct read is refused on both units with `A2`:
+
+```text
+A0 00 15 09 00 00 41 08 00 00 07 01 6C 39 A5
+A0 00 18 09 00 08 00 00 41 00 A2 00 07 E2 FD
+```
+
+**Inferred:** direct reads only cover codes up to `00FF`.
+
+#### Codes confirmed by reading them
+
+The values are captured; the meanings are from the named public manuals. "Both manuals" means the
+MMK-UB service manual and the MMD-UB installation and owner's manual (IOM).
+
+| Code | Meaning | Read here | Public source |
+|---|---|---|---|
+| DN `06` | Heating temperature shift, °C | 0 air handler, 2 head | Both manuals |
+| DN `0D` | AUTO mode available (0) or not (1) | 1 on both | Both manuals |
+| DN `10` | Unit type | 29 air handler, 8 head | Both manuals |
+| DN `11` | Capacity code | 9 = 018, 1 = 007 (matches both nameplates) | MMK-UB service manual |
+| DN `13` | Indoor unit address | — | Both manuals |
+| DN `32` | Control sensor: 0 unit's own, 1 remote controller | 1 air handler, 0 head | Both manuals |
+| O.DN `003` | Outdoor type | 2 = MUB048 | MCY-MUB installation manual |
+| O.DN `008` | What units in the non-selected mode do: 0 stand by | 0 | MCY-MUB installation manual |
+| O.DN `018` | Mode priority: 0 heating, 1 cooling, 2 by number of units, 3 priority unit | 0 | MCY-MUB installation manual |
+| O.DN `027` | Night operation level: 0, 1, 2 = modes 1, 2, 3 | 0 | MCY-MUB installation manual |
+| O.DN `082` | Outdoor–indoor protocol: 3 = TU2C-Link | 3 | MCY-MUB installation manual |
+
+### Reply codes in `18` frames
+
+| Payload | Meaning |
+|---|---|
+| `A1 00 <op2>` | Accepted |
+| `A2 00 <op2>` | Refused / not available |
+| `A3 00 <op2>` | Busy / not ready. Seen for about a minute after a setting session |
+
+The frames are captured. `A2` and `A3` have the same meaning as the status byte in `1A` monitor
+replies; reading `A3` as busy is inferred.
+
+### Room temperature in the `58` status
+
+With DN `32` = 1 (the ducted air handler), the room temperature in the `58` status follows the header
+remote's `55` report, not the unit's own sensor. **Captured** in heating with the unit on: the status
+equalled the remote's previous report plus one raw step (0.5 °C) in 1718 of 1719 frames. The reason
+for the extra step is unknown. Not checked in cooling.
 
 ### Behaviour observed on a running system (2026-12-20)
 
