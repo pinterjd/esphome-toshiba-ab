@@ -2,7 +2,7 @@ name: Estia regression checks
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, boards]
 permissions:
   contents: read
 jobs:
