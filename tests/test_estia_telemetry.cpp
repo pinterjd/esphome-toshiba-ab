@@ -5004,21 +5004,43 @@ static void awsu52_decode_checks() {
     return describe_remote_command(&f, detail, size);
   };
   char d[64];
-  // Full state. The two bytes after 55 55 are leftovers, never part of the meaning.
-  const char *leftovers[] = {"00 00", "18 44", "26 BF", "D6 08"};
+  // Full state. The two bytes after the pair are leftovers, never part of the meaning.
+  const char *leftovers[] = {"00 00", "18 44", "26 BF", "D6 08", "55 55", "33 33", "E9 00"};
   for (const char *x : leftovers) {
     assert(decode(std::string("A0 00 11 10 00 00 40 08 00 00 4C 09 12 7F 00 55 55 ") + x + " 55", d, sizeof(d)) ==
            RemoteCommandKind::FULL_STATE);
-    assert(std::string(d) == "b1=09 b2=12 setpoint 28.5 °C");
+    assert(std::string(d) == "mode heat, setpoint 28.5 °C (changed), fan auto");
   }
-  assert(decode("A0 00 11 10 00 00 40 08 00 00 4C 11 15 6A 00 55 55 00 00 55", d, sizeof(d)) ==
+  // Captured wire frames, CRC included.
+  {
+    const struct { const char *wire; RemoteCommandKind kind; const char *detail; } captured[] = {
+        {"A0 00 11 10 00 00 40 08 00 00 4C 11 13 6A 00 55 55 00 00 55 C0 A4", RemoteCommandKind::FULL_STATE,
+         "mode heat, setpoint 18.0 °C, fan high (changed)"},
+        {"A0 00 11 10 00 00 40 08 00 00 4C 11 15 6A 00 55 55 55 55 55 CA 04", RemoteCommandKind::FULL_STATE,
+         "mode heat, setpoint 18.0 °C, fan low (changed)"},
+        {"A0 00 11 10 00 00 40 08 00 00 4C 13 14 6A 00 33 33 33 33 55 7A 05", RemoteCommandKind::FULL_STATE,
+         "mode fan, setpoint 18.0 °C, fan medium (changed)"},
+        {"A0 00 11 10 00 00 40 08 00 00 4C 09 12 6A 00 33 33 33 33 55 7C 10", RemoteCommandKind::FULL_STATE,
+         "mode heat, setpoint 18.0 °C (changed), fan auto"},
+        {"A0 00 11 08 00 00 40 08 00 00 42 03 84 52", RemoteCommandKind::MODE, "fan"},
+        {"A0 00 11 08 00 00 40 08 00 00 42 01 A7 40", RemoteCommandKind::MODE, "heat"},
+    };
+    for (const auto &c : captured) {
+      const auto f = hm_wire_frame(hex_bytes(c.wire));
+      assert(f.validate_hm_crc16());
+      assert(describe_remote_command(&f, d, sizeof(d)) == c.kind);
+      assert(std::string(d) == c.detail);
+    }
+  }
+  // Unknown mode and fan values are shown raw; the longest line still fits.
+  assert(decode("A0 00 11 10 00 00 40 08 00 00 4C 1E 60 7F 00 33 33 00 00 00", d, sizeof(d)) ==
          RemoteCommandKind::FULL_STATE);
-  assert(std::string(d) == "b1=11 b2=15 setpoint 18.0 °C");  // Silent mode on
-  assert(decode("A0 00 11 10 00 00 40 08 00 00 4C 11 12 6A 00 55 55 00 00 55", d, sizeof(d)) ==
+  assert(std::string(d) == "mode 0x06, setpoint 28.5 °C (changed), fan 0x60 (changed)");
+  assert(decode("A0 00 11 10 00 00 40 08 00 00 4C 1D 14 7F 00 55 55 00 00 55", d, sizeof(d)) ==
          RemoteCommandKind::FULL_STATE);
-  assert(std::string(d) == "b1=11 b2=12 setpoint 18.0 °C");  // Silent mode off
-  // The board's own 4C command (33 33 tail) is not the AWSU52's full state.
-  assert(decode("A0 00 11 10 00 00 40 08 00 00 4C 05 60 7F 00 33 33 00 00 00", d, sizeof(d)) ==
+  assert(std::string(d) == "mode auto, setpoint 28.5 °C (changed), fan medium (changed)");
+  // Any other pair is not the full state.
+  assert(decode("A0 00 11 10 00 00 40 08 00 00 4C 11 13 6A 00 55 33 00 00 55", d, sizeof(d)) ==
          RemoteCommandKind::OTHER);
   // Functions.
   struct Case { const char *data; const char *expected; };

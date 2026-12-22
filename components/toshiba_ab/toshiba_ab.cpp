@@ -464,6 +464,16 @@ void ToshibaAbClimate::handle_pending_command_ack_(const DataFrame *frame) {
   }
 }
 
+// Mode codes of the AWSU52's commands; nullptr for any other value.
+static const char *remote_mode_name(uint8_t mode) {
+  return mode == MODE_HEAT       ? "heat"
+         : mode == MODE_COOL     ? "cool"
+         : mode == MODE_FAN_ONLY ? "fan"
+         : mode == MODE_DRY      ? "dry"
+         : mode == MODE_AUTO     ? "auto"
+                                 : nullptr;
+}
+
 RemoteCommandKind describe_remote_command(const DataFrame *frame, char *detail, size_t size) {
   if (size > 0)
     detail[0] = '\0';
@@ -474,15 +484,43 @@ RemoteCommandKind describe_remote_command(const DataFrame *frame, char *detail, 
   const uint8_t opcode2 = frame->is_hm_wrapped() ? frame->data[0] : frame->data[1];
   const uint8_t *p = frame->data + 2;
   const size_t n = frame->data_length - 2;
-  if (opcode2 == OPCODE2_SET_TEMP_WITH_FAN && n >= 9 && p[3] == 0x00 && p[4] == 0x55 && p[5] == 0x55) {
-    // Full state: 4C <b1> <b2> <setpoint> 00 55 55 <x> <x> 55. b1 and b2 are
-    // logged raw (09 12 normal, 11 15 Silent mode on, 11 12 off). The two <x>
-    // bytes are leftover buffer bytes of the AWSU52 (the CRC of the preceding
-    // 19-byte monitor reply, else 00 00) and mean nothing: they are ignored
-    // here, and any frame this component builds in this format must send 00 00.
-    snprintf(detail, size, "b1=%02X b2=%02X setpoint %.1f °C", p[0], p[1],
-             static_cast<float>(p[2]) / TEMPERATURE_CONVERSION_RATIO - TEMPERATURE_CONVERSION_OFFSET);
+  if (opcode2 == OPCODE2_SET_TEMP_WITH_FAN && n >= 9 && p[3] == 0x00 &&
+      ((p[4] == 0x55 && p[5] == 0x55) || (p[4] == 0x33 && p[5] == 0x33))) {
+    // Full state: 4C <b1> <b2> <setpoint> 00 <pair> <x> <x> 55, the pair 55 55
+    // or, in fan mode, 33 33. b1: mode in the low three bits, 0x08 setpoint
+    // changed, 0x10 fan changed. b2: 0x10 | fan code. The two <x> bytes are
+    // leftover buffer bytes of the AWSU52 (from a monitor reply's CRC or a
+    // status frame) and mean nothing: they are ignored here, and any frame
+    // this component builds in this format must send 00 00.
+    const char *mode = remote_mode_name(p[0] & MODE_MASK);
+    const uint8_t code = p[1] & 0x0F;
+    const char *fan = (p[1] & 0xF0) != 0x10 ? nullptr
+                      : code == 2           ? "auto"
+                      : code == 3           ? "high"
+                      : code == 4           ? "medium"
+                      : code == 5           ? "low"
+                                            : nullptr;
+    char mode_raw[10], fan_raw[10];
+    if (mode == nullptr) {
+      snprintf(mode_raw, sizeof(mode_raw), "0x%02X", p[0] & MODE_MASK);
+      mode = mode_raw;
+    }
+    if (fan == nullptr) {
+      snprintf(fan_raw, sizeof(fan_raw), "0x%02X", p[1]);
+      fan = fan_raw;
+    }
+    snprintf(detail, size, "mode %s, setpoint %.1f °C%s, fan %s%s", mode,
+             static_cast<float>(p[2]) / TEMPERATURE_CONVERSION_RATIO - TEMPERATURE_CONVERSION_OFFSET,
+             (p[0] & 0x08) ? " (changed)" : "", fan, (p[0] & 0x10) ? " (changed)" : "");
     return RemoteCommandKind::FULL_STATE;
+  }
+  if (opcode2 == 0x42 && n == 1) {
+    const char *mode = remote_mode_name(p[0]);
+    if (mode != nullptr)
+      snprintf(detail, size, "%s", mode);
+    else
+      snprintf(detail, size, "0x%02X", p[0]);
+    return RemoteCommandKind::MODE;
   }
   if (opcode2 == OPCODE2_SAVE && n >= 2) {
     const char *name = p[0] == 0x04 ? "night operation" : p[0] == 0x01 ? "energy saving"
@@ -2849,6 +2887,9 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
         } else if (kind == RemoteCommandKind::ENERGY_SAVING_PERCENT) {
           log_data_frame("Remote command: energy saving percent", frame);
           ESP_LOGD(TAG, "  energy saving percent: %s", detail);
+        } else if (kind == RemoteCommandKind::MODE) {
+          log_data_frame("Remote command: mode", frame);
+          ESP_LOGD(TAG, "  mode: %s", detail);
         } else if (kind == RemoteCommandKind::POWER_RESET) {
           log_data_frame("Remote command: power consumption reset (inferred)", frame);
         } else if (frame->data[1] == 0x4C) {

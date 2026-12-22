@@ -201,6 +201,7 @@ enum class RemoteCommandKind : uint8_t {
   FULL_STATE,
   FUNCTION,
   ENERGY_SAVING_PERCENT,
+  MODE,
   POWER_ON,
   POWER_OFF,
   POWER_RESET,  // power consumption reset (inferred)
