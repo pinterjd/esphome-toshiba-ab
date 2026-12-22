@@ -14,6 +14,9 @@ using namespace esphome;
 using namespace esphome::toshiba_ab;
 
 struct TestEstia : ToshibaAbClimate {
+  // setup() never runs here, so start every unit well past the boot grace period, whatever the host's
+  // uptime (millis() counts from host boot). Unsigned wrap keeps the differences right.
+  TestEstia() { this->boot_millis_ = millis() - 3600000u; }
   using ToshibaAbClimate::publish_estia_telemetry_;
   // The host runner enables access to internal queues to verify exact wire commands.
   std::vector<uint8_t> pop_command() {
