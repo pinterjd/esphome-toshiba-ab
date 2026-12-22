@@ -912,7 +912,7 @@ void ToshibaAbClimate::send_ping() { // Sends a PING command to the master unit,
 
   const uint8_t tail[] = { OPCODE2_READ_STATUS, 0x00, 0x00, 0x48, 0x00 };
   write_read_envelope(&cmd, this->remote_address_, this->master_address_, this->command_mode_read_, OPCODE2_PING_PONG, tail, sizeof(tail));
-  this->send_command(cmd);
+  this->send_contact_frame_(cmd);
 }
 
 void ToshibaAbClimate::send_read_block(uint8_t opcode2, uint16_t start, uint16_t length) {  //used to read a block of data from the master unit
@@ -1140,8 +1140,7 @@ void ToshibaAbClimate::send_regular_remote_temperature_() {
     auto valid = [lo, hi](float t) { return std::isfinite(t) && t >= lo && t <= hi; };
     if (sensor_reading && valid(this->ext_temp_sensor_->state)) {
       temperature = this->ext_temp_sensor_->state;
-    } else if (std::isfinite(this->intake_air_temperature_) &&
-               millis() - this->intake_air_good_ms_ < TA_LAST_GOOD_MAX_AGE_MS &&
+    } else if (std::isfinite(this->intake_air_temperature_) && this->intake_air_age_ms_() < TA_LAST_GOOD_MAX_AGE_MS &&
                valid(this->intake_air_temperature_ - 0.5f)) {
       temperature = this->intake_air_temperature_ - 0.5f;
     } else if (valid(this->target_temperature)) {
@@ -1178,7 +1177,21 @@ void ToshibaAbClimate::send_regular_remote_temperature_() {
     cmd.data[4] = 0x00;
     cmd.data[cmd.data_length] = cmd.calculate_crc();
   }
-  this->send_command(cmd);
+  this->send_contact_frame_(cmd);
+}
+
+// The board's regular contact with the unit: unlike everything else, it goes
+// on during a monitor scan, between the scan's queries. Without the 0x55
+// report a head raises E03 after about three minutes. Replies are 1C/58
+// status and 18 ACK frames, never the 0x1A a scan takes.
+void ToshibaAbClimate::send_contact_frame_(const DataFrame &command) {
+#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
+  this->scan_tx_ok_ = true;
+  this->send_command(command);
+  this->scan_tx_ok_ = false;
+#else
+  this->send_command(command);
+#endif
 }
 
 void ToshibaAbClimate::tu2c_remote_announce() {
@@ -2589,6 +2602,16 @@ void ToshibaAbClimate::update_estia_first_gen_fault_(uint8_t code) {
   else ESP_LOGW(TAG, "Pump fault: %s (raw 0x%02X)", value.c_str(), code);
   if (this->fault_code_text_sensor_) this->fault_code_text_sensor_->publish_state(value);
   if (this->fault_active_binary_sensor_) this->fault_active_binary_sensor_->publish_state(code != 0);
+}
+
+// A monitor scan owns every 0x1A reply, so TA can't be polled while it runs:
+// the last reading stays as old as it was when the scan began.
+uint32_t ToshibaAbClimate::intake_air_age_ms_() const {
+#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
+  if (this->scan_.active)
+    return this->scan_.ta_age_ms;
+#endif
+  return millis() - this->intake_air_good_ms_;
 }
 
 void ToshibaAbClimate::invalidate_estia_first_gen_fault_() {

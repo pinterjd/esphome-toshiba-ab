@@ -4441,14 +4441,13 @@ static void monitor_scan_checks() {
 
     // Regular polling is paused for the whole scan.
     assert(!unit.enqueue_sensor_query_(0x02) && !unit.enqueue_sensor_query_(0x08));
-    // Nothing but the scan's own queries leaves the board: HA commands, temperature reports, pings, raw frames.
+    // HA commands, external-sensor reports and raw frames stay held. The regular 0x55
+    // report and 15/0C query do not: see contact_during_scan_checks().
     {
       auto call = unit.make_call();
       call.set_target_temperature(24.0f);
       call.perform();
-      unit.send_regular_remote_temperature_();
       unit.send_remote_temp(21.0f);
-      unit.send_ping();
       assert(!unit.send_raw_frame_from_text("A0 00 15 0C"));
       assert(unit.write_queue_.empty() && unit.raw_write_queue_.empty());
     }
@@ -5582,6 +5581,57 @@ static void legacy_default_checks() {
   near(td.state, 180.0f);  // TD raw without the table
 }
 
+// A scan keeps the board's 0x55 report and 15/0C query going, and their
+// replies never count as scan replies.
+static void contact_during_scan_checks() {
+  using scan_test::Sim;
+  using scan_test::setup_air_handler;
+  using scan_test::hm_value;
+  TestEstia unit;
+  setup_air_handler(unit);
+  unit.always_report_temperature_ = true;  // this board is a follower, 0x41
+  unit.set_monitor_scan_range(0x00, 0x00);
+  unit.intake_air_temperature_ = 21.0f;
+  unit.intake_air_good_ms_ = millis() - (TA_LAST_GOOD_MAX_AGE_MS - 1000);  // about to expire
+  unit.target_temperature = 25.0f;
+  Sim sim(unit);
+  unit.start_monitor_scan();
+  while (sim.queries.empty()) sim.step();
+
+  const auto contact = [&]() {
+    unit.send_regular_remote_temperature_();
+    assert(unit.write_queue_.size() == 1);
+    const DataFrame report = unit.write_queue_.front();
+    unit.write_queue_.pop();
+    assert(report.opcode1 == OPCODE_TEMPERATURE && report.data[1] == 0x81);
+    unit.send_ping();
+    assert(unit.write_queue_.size() == 1);
+    assert(unit.write_queue_.front().opcode1 == OPCODE_ERROR_HISTORY);
+    unit.write_queue_.pop();
+    return report.data[3];
+  };
+  // TA - 0.5, although TA can't be polled during the scan and would have expired.
+  const uint32_t age = unit.scan_.ta_age_ms;
+  assert(age < TA_LAST_GOOD_MAX_AGE_MS);
+  unit.intake_air_good_ms_ -= 3600000;  // as if an hour passed
+  assert(contact() == 111);
+  assert(!unit.send_raw_frame_from_text("A0 00 15 0C"));  // the block is back on
+
+  // The unit's answers (the 15/0C ACK and a status) leave the scan's query waiting.
+  const auto ack = hm_wire_frame(hm_wrap(hex_bytes("A0 00 18 0B 00 08 00 00 41 00 0C 00 00 48 00")));
+  assert(unit.receive_data_frame(&ack));
+  const auto status = hm_wire_frame(hm_wrap(hex_bytes(
+      "A0 00 58 21 00 08 00 00 FE 00 81 35 44 00 00 6A 75 E9 00 55 55 40 00 00 00 76 6E 55 00 00 00 00 00 01 00 00 00")));
+  unit.receive_data_frame(&status);
+  assert(unit.scan_.awaiting && unit.scan_.answered == 0);
+  sim.reply_at(sim.now + 100, hm_value(0x00, 0x41, 0x002B));
+  sim.run(20000);
+  assert(unit.scan_.end == 1 && unit.scan_.answered == 1 && unit.scan_.other == 0);
+  assert(sim.has_prefix("SCAN code=0x00 result=ok raw=0x002B"));
+  // The TA is as old as it was when the scan began.
+  assert(millis() - unit.intake_air_good_ms_ - age < 1000);
+}
+
 // HM check codes: captured frames of a ducted unit (master 0x00) and a wall head (0x03).
 static void hm_check_code_checks() {
   const char *const E04 = "A0 00 1C 0D 00 08 00 00 FE 00 49 08 00 44 E9 00 00 75 95";
@@ -5775,6 +5825,7 @@ int main() {
   function_checks();
   legacy_default_checks();
   monitor_scan_checks();
+  contact_during_scan_checks();
   hm_check_code_checks();
   TestEstia unit;
   unit.set_frame_format(FrameFormat::A0);

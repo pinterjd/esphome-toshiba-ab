@@ -1867,6 +1867,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   bool observe_hm_check_code_(const DataFrame *frame);
   void observe_hm_check_marker_(const DataFrame *frame);
   void set_hm_check_code_(int16_t code);
+  void send_contact_frame_(const DataFrame &command);
+  uint32_t intake_air_age_ms_() const;
   void invalidate_estia_first_gen_fault_();
   DataFrame make_estia_first_gen_fault_query_() const;
   bool is_own_tx_echo_(const DataFrame *f) const; //used to filter echo after sending frame
@@ -1939,6 +1941,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
     uint32_t started_ms{0};
     uint32_t query_ms{0};
     uint32_t next_ms{0};
+    uint32_t ta_age_ms{0};  // age of the last TA at the start, held for the scan
     uint32_t reply_timeout_ms{MONITOR_SCAN_REPLY_TIMEOUT_MS};
     uint32_t spacing_ms{MONITOR_QUERY_SPACING_MS};
   } scan_;

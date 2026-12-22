@@ -1,6 +1,8 @@
 // Monitor-code scan: asks the unit for every monitor code once (Normal/HM)
 // and logs one parseable line per code. It uses the board's ordinary monitor
-// query (send_sensor_query) and sends nothing else while it runs. Replies do
+// query (send_sensor_query). The only other frames sent while it runs are the
+// board's regular 0x55 temperature report and 15/0C query
+// (send_contact_frame_), without which a head raises E03. Replies do
 // not echo the code, so a reply is credited to the code in flight only while
 // a query is outstanding; a late one is dropped.
 #include "toshiba_ab.h"
@@ -135,6 +137,7 @@ void ToshibaAbClimate::start_monitor_scan() {
   }
   const uint32_t now = scan_millis();
   MonitorScan &s = this->scan_;
+  s.ta_age_ms = this->intake_air_age_ms_();  // before s.active: the real age
   s.active = true;
   s.awaiting = false;
   s.retried = false;
@@ -169,6 +172,7 @@ void ToshibaAbClimate::monitor_scan_abort_(const char *reason) {
     return;
   const uint32_t now = scan_millis();
   s.active = false;
+  this->intake_air_good_ms_ = millis() - s.ta_age_ms;
   s.awaiting = false;
   s.end = 2;
   s.abort_reason = reason;
@@ -188,6 +192,7 @@ void ToshibaAbClimate::monitor_scan_finish_code_(uint32_t now) {
   this->last_sensor_query_id_ = 0xFF;
   if (s.code == s.last) {
     s.active = false;
+    this->intake_air_good_ms_ = millis() - s.ta_age_ms;
     s.end = 1;
     s.dirty = true;
     SCAN_LOGI("SCAN done answered=%u a2=%u a3=%u timeout=%u other=%u elapsed=%" PRIu32 "s", s.answered, s.a2, s.a3,
