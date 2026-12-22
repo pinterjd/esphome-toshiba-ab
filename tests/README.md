@@ -93,7 +93,7 @@ Initial binary-sensor checks verify that Filter Alert and Remote Error publish
 their first decoded value, including false, and that a 0x1C status (which does
 not carry the filter flag) publishes nothing.
 HM registration checks replay the master's ACKs of the board's 0x15/0x0C query
-(the bedroom head's classic reply to 0x40, the air handler's classic reply to
+(the wall head's classic reply to 0x40, the air handler's classic reply to
 0x41 and an HM-wrapped reply to 0x41) and verify they register the board and
 unblock commands after, but not during, the 40-second listen window. An HM ACK
 to the AWSU52 at 0x40, an ACK from another unit and the head's presence probe do
@@ -101,7 +101,7 @@ not register, and the probe causes no transmission. They also check that the
 end of the listen window sends one announce plus one query, that announcing
 stops once registered, that the 0x0D announce ACK still registers, and that an
 address collision with the AWSU52 still moves the board before its ACK arrives.
-Four-byte command ACK checks replay the bedroom head's 0x11 command and its
+Four-byte command ACK checks replay the wall head's 0x11 command and its
 captured `80 A1 00 4C` reply, and the HM-wrapped `A1 00 00 4C` form addressed to
 0x41: each completes the command after one attempt with no retries. The
 AWSU52's ACKs to 0x40, a different echoed opcode2 or a misplaced marker do not,

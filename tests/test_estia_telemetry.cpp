@@ -2988,7 +2988,7 @@ static void hm_registration_checks() {
     bool registers;
   };
   const Ack acks[] = {
-      // Bedroom: classic reply to the board's classic query.
+      // Wall head: classic reply to the board's classic query.
       {0x03, 0x40, hm_wire_frame(hex_bytes("03:40:18:08:80:0C:04:03:00:00:48:00:90")), true},
       // Air handler: classic reply to the board at 0x41.
       {0x00, 0x41, hm_wire_frame(hex_bytes("00:41:18:08:80:0C:84:03:00:00:48:00:12")), true},
@@ -3101,7 +3101,7 @@ static void four_byte_command_ack_checks() {
     const char *command;
   };
   const Case cases[] = {
-      // Bedroom head, setting 18 °C (Dec 15 capture).
+      // Wall head, setting 18 °C (Dec 15 capture).
       {0x03, 0x40, "40:03:11:0B:08:4C:09:2A:6A:00:55:55:00:00:00:54"},
       // Air handler, the same command from the board at 0x41.
       {0x00, 0x41, "41:00:11:0B:08:4C:09:2A:6A:00:55:55:00:00:00:56"},
@@ -3519,7 +3519,7 @@ const char *const AH_STATUS_OFF =
     "A0 00 1C 19 00 08 00 00 FE 00 81 34 40 00 00 6A 00 55 55 40 00 00 00 76 6E 55 00 01 00 59 60";
 const char *const AH_TA_GARBAGE = "A0 00 1A 0D 00 08 00 00 41 00 EF 00 80 00 2C FF E1 DF 4F";
 const char *const AH_A3 = "A0 00 1A 0D 00 08 00 00 41 00 EF 00 80 00 A3 00 2C 7B 4D";
-// Bedroom head bus: head 0x03, board 0x40.
+// Wall head bus: head 0x03, board 0x40.
 const char *const HEAD_EXIT_ECHO = "A0 00 10 07 00 08 03 00 FE 00 62 03 8F";
 const char *const HEAD_STATUS_OFF =
     "A0 00 1C 18 00 08 03 00 FE 00 81 34 40 00 00 67 00 50 00 00 00 00 00 76 6E 00 00 00 2D F5";
