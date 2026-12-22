@@ -5582,6 +5582,151 @@ static void legacy_default_checks() {
   near(td.state, 180.0f);  // TD raw without the table
 }
 
+// HM check codes: captured frames of a ducted unit (master 0x00) and a wall head (0x03).
+static void hm_check_code_checks() {
+  const char *const E04 = "A0 00 1C 0D 00 08 00 00 FE 00 49 08 00 44 E9 00 00 75 95";
+  const char *const E04_CLEAR = "A0 00 1C 0D 00 08 00 00 FE 00 49 08 00 00 E9 00 00 11 CE";
+  const char *const E03 = "A0 00 1C 0D 00 08 03 00 FE 00 49 08 03 43 E9 00 00 C1 CB";
+  const char *const E03_CLEAR = "A0 00 1C 0D 00 08 03 00 FE 00 49 08 03 00 E9 00 00 F2 B1";
+  const char *const ASKED_E04 = "A0 00 58 0D 00 08 00 00 FE 00 49 08 00 44 E9 00 00 C6 9E";
+  const char *const REQUEST = "A0 00 55 07 00 00 40 08 00 00 49 8C 64";
+  const char *const AH_58_FAULT =
+      "A0 00 58 21 00 08 00 00 FE 00 81 35 44 00 00 6A 75 E9 FF 55 55 40 00 00 00 76 6E 55 00 00 FF 00 00 01 00 00 00 "
+      "87 85";
+  const char *const HEAD_58_FAULT =
+      "03 FE 58 1C 80 81 35 44 01 00 67 77 E9 FF 50 00 00 00 00 00 76 6E 00 00 00 FF 00 00 00 00 00 00 79";
+  const char *const HEAD_58_CLEAR =
+      "03 FE 58 1C 80 81 35 44 00 00 67 77 E9 00 50 00 00 00 00 00 76 6E 00 00 00 00 00 00 00 00 00 00 78";
+
+  struct Board {
+    TestEstia unit;
+    text_sensor::TextSensor code;
+    binary_sensor::BinarySensor active;
+    std::vector<std::string> codes;
+    explicit Board(uint8_t master) {
+      hm_monitor_setup(unit);
+      unit.set_master_address(master);
+      unit.set_remote_address(master == 0 ? 0x41 : 0x40);
+      unit.set_fault_code_text_sensor(&code);
+      unit.set_fault_active_binary_sensor(&active);
+      unit.set_autoreset_errors(true);  // must never come into it
+      code.add_on_state_callback([this](const std::string &s) { codes.push_back(s); });
+    }
+    void feed(const char *wire) {
+      const bool hm = std::string(wire).rfind("A0 00", 0) == 0;
+      DataFrame f;
+      if (hm) {
+        f = hm_wire_frame(hex_bytes(wire));
+        assert(f.validate_hm_crc16());
+      } else {
+        DataFrameReader reader;
+        reader.set_frame_format(FrameFormat::HM);
+        for (const uint8_t byte : hex_bytes(wire)) reader.put(byte);
+        f = reader.frame;
+      }
+      unit.receive_data_frame(&f);
+      assert(unit.write_queue_.empty() && unit.raw_write_queue_.empty());  // listen only
+    }
+    bool shows(const char *text, bool on) const {
+      return code.has_state() && code.state == text && active.has_state() && active.state == on;
+    }
+  };
+
+  {
+    Board b(0x00);
+    assert(!b.code.has_state() && !b.active.has_state());  // unknown after boot
+    b.feed(E04);
+    assert(b.shows("E04", true));
+    b.feed(AH_58_FAULT);
+    b.feed(ASKED_E04);
+    b.feed(REQUEST);
+    assert(b.shows("E04", true) && b.codes.size() == 1);
+    b.feed(E04_CLEAR);
+    assert(b.shows("None", false));
+    b.feed(E03);  // the other unit's bus: not our master
+    assert(b.shows("None", false));
+  }
+  {
+    Board b(0x03);
+    b.feed(E03);
+    assert(b.shows("E03", true));
+    b.feed(HEAD_58_FAULT);
+    assert(b.shows("E03", true));
+    b.feed(E03_CLEAR);
+    assert(b.shows("None", false));
+    b.feed(HEAD_58_CLEAR);
+    assert(b.codes.size() == 2);
+  }
+  {
+    // A wrong unit byte, from our own master, is ignored.
+    Board b(0x00);
+    const auto wire = hm_wrap(hex_bytes("A0 00 1C 0D 00 08 00 00 FE 00 49 08 03 43 E9 00 00"));
+    const auto f = hm_wire_frame(wire);
+    assert(f.validate_hm_crc16() && f.source == 0x00 && f.data[3] == 0x03);
+    b.unit.receive_data_frame(&f);
+    assert(!b.code.has_state() && !b.active.has_state());
+  }
+  {
+    // Boot during a fault, classic 58: active, code unknown until a 49 frame.
+    Board b(0x03);
+    b.feed(HEAD_58_FAULT);
+    assert(b.shows("Unknown", true));
+    b.feed(E03);
+    assert(b.shows("E03", true));
+  }
+  {
+    // Boot during a fault, HM 58; then a missed clear frame.
+    Board b(0x00);
+    b.feed(AH_58_FAULT);
+    assert(b.shows("Unknown", true));
+    b.feed(E04);
+    assert(b.shows("E04", true));
+    Board head(0x03);
+    head.feed(E03);
+    head.feed(HEAD_58_CLEAR);
+    assert(head.shows("None", false));
+  }
+  {
+    // A clear marker is the first thing heard.
+    Board b(0x03);
+    b.feed(HEAD_58_CLEAR);
+    assert(b.shows("None", false));
+  }
+  {
+    // The marker is ignored in setting mode and while it settles.
+    Board b(0x03);
+    for (const auto state : {TestEstia::SettingGuard::IN_SESSION, TestEstia::SettingGuard::SETTLING}) {
+      b.unit.setting_guard_ = state;
+      b.feed(HEAD_58_FAULT);
+      assert(!b.code.has_state());
+    }
+  }
+  {
+    // Encoding: every letter, and patterns with no name.
+    const struct { uint8_t code; const char *text; } cases[] = {
+        {0x21, "C01"}, {0x44, "E04"}, {0x77, "F23"}, {0x81, "H01"}, {0xA2, "J02"}, {0xC9, "L09"},
+        {0xFF, "P31"}, {0x05, "0x05"}, {0x40, "0x40"}};
+    Board b(0x00);
+    for (const auto &c : cases) {
+      b.unit.set_hm_check_code_(c.code);
+      assert(b.shows(c.text, true));
+    }
+  }
+  {
+    // Estia keeps its own diagnostics: HM frames don't touch them.
+    TestEstia unit;
+    text_sensor::TextSensor code;
+    unit.set_frame_format(FrameFormat::ESTIA);
+    unit.set_master_address(0x00);
+    unit.set_fault_code_text_sensor(&code);
+    const auto f = hm_wire_frame(hex_bytes(E04));
+    unit.observe_hm_check_code_(&f);
+    const auto status = hm_wire_frame(hex_bytes(AH_58_FAULT));
+    unit.observe_hm_check_marker_(&status);
+    assert(!code.has_state());
+  }
+}
+
 int main() {
   zone_mode_capability_checks();
   new (&App) Application();
@@ -5630,6 +5775,7 @@ int main() {
   function_checks();
   legacy_default_checks();
   monitor_scan_checks();
+  hm_check_code_checks();
   TestEstia unit;
   unit.set_frame_format(FrameFormat::A0);
   ToshibaAbEstiaZoneClimate z1(&unit), z2(&unit, 2);

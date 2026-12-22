@@ -442,8 +442,8 @@ def _validate_wall_mounted_louvre(config):
         raise cv.Invalid("functions requires a Normal or HM bus (frame_format: auto, normal or hm)")
     if CONF_SILENT_MODE in config and config[CONF_FRAME_FORMAT] != "estia":
         raise cv.Invalid("silent_mode requires frame_format: estia (first-generation R410A)")
-    if (CONF_FAULT_CODE in config or CONF_FAULT_ACTIVE in config) and config[CONF_FRAME_FORMAT] != "estia":
-        raise cv.Invalid("fault_code and fault_active require frame_format: estia (first-generation R410A)")
+    if (CONF_FAULT_CODE in config or CONF_FAULT_ACTIVE in config) and config[CONF_FRAME_FORMAT] not in ("estia", "hm"):
+        raise cv.Invalid("fault_code and fault_active require frame_format: estia (first-generation R410A) or hm")
     return config
 
 

@@ -2052,8 +2052,8 @@ void ToshibaAbClimate::dump_config() {
   }
   ESP_LOGCONFIG(TAG, "  Polled sensors configured: %zu", this->polled_sensors_.size());
   ESP_LOGCONFIG(TAG, "  Connected sensor: %s", this->connected_binary_sensor_ ? "yes" : "no");
-  LOG_TEXT_SENSOR("  ", "Pump fault code", this->fault_code_text_sensor_);
-  LOG_BINARY_SENSOR("  ", "Pump fault active", this->fault_active_binary_sensor_);
+  LOG_TEXT_SENSOR("  ", "Fault code", this->fault_code_text_sensor_);
+  LOG_BINARY_SENSOR("  ", "Fault active", this->fault_active_binary_sensor_);
   ESP_LOGCONFIG(TAG, "  Failed CRCs sensor: %s", this->failed_crcs_sensor_ ? "yes" : "no");
   LOG_SENSOR("  ", "Noise Rate", this->noise_rate_sensor_);
   LOG_SENSOR("  ", "CRC Failure Rate", this->crc_failures_5min_sensor_);
@@ -2691,6 +2691,8 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
 
           break;
         case OPCODE_STATUS: {
+          if (this->observe_hm_check_code_(frame))
+            break;
           // sync power, mode, fan and target temp from the unit to the climate
           // component
           // Canonicalised HM frames carry the 0x81 marker at raw[4], while
@@ -2700,13 +2702,7 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
           // classic frame never passes the HM offset or the reverse.
           const uint8_t marker_offset = status_marker_offset(frame);
           if (frame->size() <= marker_offset || frame->raw[marker_offset] != 0x81) {
-            // A wall head's own bus also carries the master's 49 frame
-            // (... 49 08 03 <x> E9 00 00, <x> 43 and 00 seen): not a status.
-            if (frame->is_hm_wrapped() && frame->data_length >= 5 && frame->data[0] == 0x49) {
-              ESP_LOGV(TAG, "STATUS ignored (marker 0x49 != 0x81): head master frame, byte 0x%02X", frame->data[4]);
-            } else {
-              ESP_LOGV(TAG, "STATUS ignored (marker != 0x81): %s", frame_to_hex_string(frame).c_str());
-            }
+            ESP_LOGV(TAG, "STATUS ignored (marker != 0x81): %s", frame_to_hex_string(frame).c_str());
             break;
           }
 
@@ -2738,6 +2734,8 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
           break;
         }
         case OPCODE_EXTENDED_STATUS: {
+          if (this->observe_hm_check_code_(frame))
+            break;
           // sync power, mode, fan and target temp from the unit to the climate
           // component
           // See OPCODE_STATUS above: the marker offset follows the frame's
@@ -2751,6 +2749,7 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
           log_data_frame("EXTENDED STATUS", frame);
           this->decode_wall_mounted_louvre_(frame);
           this->decode_status_extras_(frame, true);
+          this->observe_hm_check_marker_(frame);
 #ifdef USE_TOSHIBA_AB_FUNCTIONS
           this->function_status_seen_(frame);
 #endif

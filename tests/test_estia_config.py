@@ -118,6 +118,15 @@ with tempfile.TemporaryDirectory(prefix="estia-config-", dir=work) as temp:
             assert source.count(f"set_{option}(") == (1 if framing == "estia" else 0)
         if framing == "estia":
             assert '"Toshiba Fault Code"' in source and '"Toshiba Fault Active"' in source
+        elif framing == "hm":
+            # Allowed, never created by default.
+            config["climate"][0]["fault_code"] = {"name": "Head Check Code", "id": "hm_check_code"}
+            config["climate"][0]["fault_active"] = {"name": "Head Fault", "id": "hm_fault"}
+            path.write_text(yaml.safe_dump(config))
+            subprocess.run([sys.executable, "-m", "esphome", "compile", "--only-generate", str(path)], check=True)
+            source = (build / "src/main.cpp").read_text()
+            assert "set_fault_code_text_sensor(hm_check_code)" in source
+            assert "set_fault_active_binary_sensor(hm_fault)" in source
         else:
             config["climate"][0]["fault_code"] = {"name": "Unsupported Fault"}
             path.write_text(yaml.safe_dump(config))

@@ -1862,6 +1862,11 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void update_remote_error_(bool active);
   void update_estia_demand_(uint8_t ai1, uint8_t ai2, uint8_t ai3);
   void update_estia_first_gen_fault_(uint8_t code);
+  // HM check codes (check_code.cpp).
+  static constexpr int16_t HM_CHECK_CODE_UNHEARD = -1, HM_CHECK_CODE_UNNAMED = 0x100;
+  bool observe_hm_check_code_(const DataFrame *frame);
+  void observe_hm_check_marker_(const DataFrame *frame);
+  void set_hm_check_code_(int16_t code);
   void invalidate_estia_first_gen_fault_();
   DataFrame make_estia_first_gen_fault_query_() const;
   bool is_own_tx_echo_(const DataFrame *f) const; //used to filter echo after sending frame
@@ -2128,6 +2133,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   text_sensor::TextSensor *fault_code_text_sensor_{nullptr};
   binary_sensor::BinarySensor *fault_active_binary_sensor_{nullptr};
   optional<uint8_t> estia_first_gen_fault_code_;
+  // UNHEARD after boot, 0 none, a code, or UNNAMED (marker set, code not heard).
+  int16_t hm_check_code_{HM_CHECK_CODE_UNHEARD};
   bool estia_first_gen_fault_refresh_pending_{true};
   bool estia_first_gen_master_online_{false};
   optional<bool> remote_error_active_;
