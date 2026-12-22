@@ -376,7 +376,7 @@ nothing depends on the names. **Observed** is a capture, **inferred** is our rea
 |---|---|---|
 | `11/4C` `A0 00 11 10 00 00 40 08 00 00 4C <b1> <b2> <setpoint> 00 55 55 <x> <x> 55` | `Remote command: full state` | Observed. Setpoint is raw / 2 − 35 °C (`7F` = 28.5, `6A` = 18.0). `b1 b2` are logged raw: `09 12` normal, `11 15` with Silent mode (indoor unit) on and the status fan field `44`→`A4`, `11 12` with it off. The two `<x>` bytes are leftover buffer bytes: they equal the CRC of the preceding 19-byte monitor reply (`18 44`, `26 BF`, `D6 08` seen) and are `00 00` when there was none. They carry no meaning, the decoder ignores them, and any frame this component builds in this format must send `00 00`. |
 | `11/54 <function> <value> 00 00 00` | `Remote command: function` | Observed, see [Function frames](#function-frames-1154). `04` night operation, `01` energy saving, `10` soft cooling, any other `function 0xNN`. |
-| `11/07 C2 <percent>` | `Remote command: energy saving percent` | Observed: `50` = 80 %, `4B` = 75 %, `4C` = 76 %. Writes indoor DN `C2`, see [Energy-saving percentage](#energy-saving-percentage-indoor-dn-c2). Starts a session. |
+| `11/07 C2 <percent>` | `Remote command: energy saving percent` | Observed: `50` = 80 %, `4B` = 75 %, `4C` = 76 %. Writes indoor DN `C2`, see [Energy-saving percentage](#energy-saving-percentage-indoor-dn-c2). The AWSU52 sends it inside a session. |
 | `15/0A` | — | Captured: sent by the AWSU52 at re-initialisation. Undecoded. Reply data: `0A 00 0F 0E 80 6A 80 6A 80 6A 80 6A 04 56 00 08 00 00 00 00 00 03`. |
 | `15/07` | — | Direct read of one indoor DN, sent at re-initialisation and by the Easy DN menu, see [Direct read](#direct-read-1507). |
 | `11/24 03 61 00` `A0 00 11 0A 00 00 40 08 00 00 24 03 61 00 27 BA` | `Remote command: power consumption reset (inferred)` | Observed, ACKed `A1 00 24`: 2026-12-20 while clock sync was being toggled, and 2026-12-22 when the power consumption data was reset on the AWSU52. Turning clock sync off on 2026-12-22 sent no frame. Inferred, unconfirmed: the power consumption reset. |
@@ -494,9 +494,28 @@ the outdoor unit as a percentage, from 50 to 100, set to 75 at the factory.
 only that indoor unit stopped.
 
 **`11/07 <dn> <value>` writes other DN codes too (captured 2026-12-22):** the AWSU52 wrote DN `7A` = 0
-and a direct read returned 0; it wrote 1 and a read returned 1. DN writes have only been seen from the
-wired remote, inside a session. This component does not write DN codes. Whether `11/07` works without
-a session is untested.
+and a direct read returned 0; it wrote 1 and a read returned 1.
+
+**A board can write an indoor DN outside a session (captured 2026-12-22, 14:08).** The ESPHome board,
+at `0x41` as a follower remote on the air handler's bus, sent these frames with the `send_raw_frame`
+action and read DN `C2` back with `15/07` about 3 s after each write:
+
+```text
+A0 00 11 09 00 00 41 08 00 00 07 C2 4B D2 8F   # write 75, read back 75
+A0 00 11 09 00 00 41 08 00 00 07 C2 50 7C DD   # write 80, read back 80
+A0 00 11 09 00 00 41 08 00 00 07 C2 4B D2 8F   # write 75, read back 75
+A0 00 18 09 00 08 00 00 41 00 A1 00 07 0D 99   # reply to each
+```
+
+- **Observed:** the unit stayed on in heat throughout, with no `95`/`98` re-initialisation, up to the
+  end of the log 85 s after the last write.
+- **Inferred:** a unit stops because of the wired remote's session, not because of the write.
+- **Limits:** tested only for DN `C2`, on one ducted unit, with energy saving off. Whether a value
+  survives a power cut, and whether other codes take effect without a re-initialisation, is untested.
+- **Inferred:** DN values are kept in non-volatile memory, so they shouldn't be written from a
+  repeating automation.
+
+This component has no DN write feature of its own.
 
 ### Reading DN (field setting) codes without a setting session
 
