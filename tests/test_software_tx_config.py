@@ -59,4 +59,20 @@ with tempfile.TemporaryDirectory(prefix="software-tx-config-", dir=work) as temp
             assert "set_hardware_uart_rx_pin(" in source
         if index == 2:
             assert "set_inverted(true)" in source
+    # The receive-error sensors need the hardware UART0 receive path.
+    for name, tx, rx, valid in [("hw", 12, 13, True), ("parent", 15, 13, False), ("soft", 4, 5, False)]:
+        path = temp / f"rx-errors-{name}.yaml"
+        path.write_text(yaml.safe_dump({
+            "esphome": {"name": "rx-error-test", "build_path": str(temp / f"build-{name}")},
+            "esp8266": {"board": "esp12e"}, "logger": {"baud_rate": 0},
+            "external_components": [{"source": {"type": "local", "path": str(root / "components")}}],
+            "uart": {"tx_pin": tx, "rx_pin": rx, "baud_rate": 2400, "parity": "EVEN"},
+            "climate": [{"platform": "toshiba_ab", "name": "UART test",
+                         "rx_error_events": {"name": "RX Error Events"},
+                         "rx_error_events_during_tx": {"name": "RX Error Events During TX"}}],
+        }))
+        result = subprocess.run([sys.executable, "-m", "esphome", "config", str(path)],
+                                capture_output=True, text=True)
+        assert (result.returncode == 0) == valid, result.stdout + result.stderr
+        assert valid or "needs ESP8266 hardware UART0 receive" in result.stdout + result.stderr
 print("Software TX configuration checks passed")

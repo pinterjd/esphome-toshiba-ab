@@ -1630,6 +1630,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void set_failed_crcs_sensor(sensor::Sensor *failed_crcs_sensor) { this->failed_crcs_sensor_ = failed_crcs_sensor; }
   void set_noise_rate_sensor(sensor::Sensor *sensor) { this->noise_rate_sensor_ = sensor; }
   void set_crc_failures_5min_sensor(sensor::Sensor *sensor) { this->crc_failures_5min_sensor_ = sensor; }
+  void set_rx_error_events_sensor(sensor::Sensor *sensor) { this->rx_error_events_sensor_ = sensor; }
+  void set_rx_error_events_tx_sensor(sensor::Sensor *sensor) { this->rx_error_events_tx_sensor_ = sensor; }
   void set_indoor_unit_count_text_sensor(text_sensor::TextSensor *sensor) { this->indoor_unit_count_text_sensor_ = sensor; }
   void set_indoor_units_text_sensor(text_sensor::TextSensor *sensor) { this->indoor_units_text_sensor_ = sensor; }
   void set_remote_count_text_sensor(text_sensor::TextSensor *sensor) { this->remote_count_text_sensor_ = sensor; }
@@ -1823,6 +1825,11 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   EspSoftwareSerial::UART *interruptible_tx_{nullptr};
 #endif
   void write_bus_frame_(const uint8_t *bytes, size_t size);
+  // Parity or framing error flagged by hardware UART0 since the last call.
+  // Errors between two calls count as one event. Virtual for the host tests.
+  virtual bool take_rx_error_();
+  void check_rx_error_(bool during_tx);
+  void publish_rx_error_events_();
 #if TOSHIBA_AB_RAW_LOG
   void flush_raw_log_();
   void raw_log_wait_byte_(uint8_t byte);
@@ -2070,6 +2077,10 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   sensor::Sensor *failed_crcs_sensor_{nullptr};
   sensor::Sensor *noise_rate_sensor_{nullptr};
   sensor::Sensor *crc_failures_5min_sensor_{nullptr};
+  sensor::Sensor *rx_error_events_sensor_{nullptr};
+  sensor::Sensor *rx_error_events_tx_sensor_{nullptr};
+  uint32_t rx_error_events_{0};
+  uint32_t rx_error_events_tx_{0};
   text_sensor::TextSensor *indoor_unit_count_text_sensor_{nullptr};
   text_sensor::TextSensor *indoor_units_text_sensor_{nullptr};
   text_sensor::TextSensor *remote_count_text_sensor_{nullptr};

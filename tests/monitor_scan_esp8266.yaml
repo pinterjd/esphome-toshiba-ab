@@ -25,6 +25,10 @@ climate:
     frame_format: hm
     master: 0x00
     remote: 0x41
+    rx_error_events:
+      name: RX Error Events
+    rx_error_events_during_tx:
+      name: RX Error Events During TX
     monitor_temperature_unit: fahrenheit
     monitor_code_table: vrf_u_series
     monitor_scan:

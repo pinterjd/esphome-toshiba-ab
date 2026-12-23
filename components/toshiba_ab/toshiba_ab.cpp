@@ -2075,6 +2075,8 @@ void ToshibaAbClimate::dump_config() {
   ESP_LOGCONFIG(TAG, "  Failed CRCs sensor: %s", this->failed_crcs_sensor_ ? "yes" : "no");
   LOG_SENSOR("  ", "Noise Rate", this->noise_rate_sensor_);
   LOG_SENSOR("  ", "CRC Failure Rate", this->crc_failures_5min_sensor_);
+  LOG_SENSOR("  ", "RX Error Events", this->rx_error_events_sensor_);
+  LOG_SENSOR("  ", "RX Error Events During TX", this->rx_error_events_tx_sensor_);
   ESP_LOGCONFIG(TAG, "  Reader diagnostics: enabled (30s updates)");
   ESP_LOGCONFIG(TAG, "  Filter alert sensor: %s", this->filter_alert_sensor_ ? "yes" : "no");
   LOG_SELECT("  ", "Wall-mounted louvre", this->wall_mounted_louvre_select_);
@@ -2166,8 +2168,11 @@ void ToshibaAbClimate::setup() {
     ESP_LOGCONFIG(TAG, "Hardware UART0 RX enabled on GPIO%u%s (%s parity)", this->hw_uart_rx_pin_,
                   this->hw_uart_rx_pin_ == 13 ? " (UART0 swapped RX)" : "",
                   this->hw_uart_parity_ == 1 ? "even" : (this->hw_uart_parity_ == 2 ? "odd" : "no"));
+    this->take_rx_error_();  // drop anything flagged while the pin was being set up
   }
 #endif
+  if (this->rx_error_events_sensor_ != nullptr || this->rx_error_events_tx_sensor_ != nullptr)
+    this->set_interval(60000, [this]() { this->publish_rx_error_events_(); });
 
   // Autonomous mode additionally needs TU2C registration.  Normal/HM
   // regular temperature reporting is selected by the header remote address
@@ -3861,7 +3866,30 @@ __attribute__((noinline)) void ToshibaAbClimate::raw_log_tx_(const uint8_t *byte
 }
 #endif
 
+bool ToshibaAbClimate::take_rx_error_() {
+#ifdef USE_ESP8266
+  // The core's UART0 handler sets this on a parity or framing error. It also
+  // tests the receive timeout, which the core leaves switched off.
+  return this->hw_uart_rx_enabled_ && s_bus_serial.hasRxError();
+#else
+  return false;
+#endif
+}
+
+void ToshibaAbClimate::check_rx_error_(bool during_tx) {
+  if (this->take_rx_error_())
+    (during_tx ? this->rx_error_events_tx_ : this->rx_error_events_)++;
+}
+
+void ToshibaAbClimate::publish_rx_error_events_() {
+  if (this->rx_error_events_sensor_ != nullptr)
+    this->rx_error_events_sensor_->publish_state(this->rx_error_events_);
+  if (this->rx_error_events_tx_sensor_ != nullptr)
+    this->rx_error_events_tx_sensor_->publish_state(this->rx_error_events_tx_);
+}
+
 void ToshibaAbClimate::write_bus_frame_(const uint8_t *bytes, size_t size) {
+  this->check_rx_error_(false);  // flagged before this transmission
 #ifdef USE_TOSHIBA_AB_INTERRUPTIBLE_TX
   if (this->interruptible_tx_ != nullptr) {
     this->interruptible_tx_->write(bytes, size);
@@ -3870,6 +3898,7 @@ void ToshibaAbClimate::write_bus_frame_(const uint8_t *bytes, size_t size) {
   {
     this->write_array(bytes, size);
   }
+  this->check_rx_error_(true);
   // Software TX is synchronous and may service SDK work between stop bits.
   // Measure the next bus quiet interval from the end of the actual frame.
   this->last_sent_frame_millis_ = millis();
@@ -3882,6 +3911,7 @@ void ToshibaAbClimate::write_bus_frame_(const uint8_t *bytes, size_t size) {
 }
 
 void ToshibaAbClimate::loop() {
+  this->check_rx_error_(false);
   this->update_estia_dn_();
   if (millis() - this->last_diagnostics_publish_ms_ >= 30000) this->publish_reader_diagnostics_();
 

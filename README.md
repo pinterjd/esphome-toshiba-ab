@@ -626,6 +626,25 @@ turns on and `fault_code` shows `Unknown` until the unit sends the code. An unre
 `0xNN`. `remote_error` has never matched HM frames; use `fault_code` there. See
 [check codes](docs/frame_formats.md#check-codes) for the frames.
 
+### Receive error events (ESP8266)
+
+With hardware UART0 receive (RX on GPIO13, or `hardware_uart_rx_pin`), the UART
+checks each received byte for parity and framing errors. Two optional diagnostic
+sensors count them:
+
+```yaml
+    rx_error_events:
+      name: RX Error Events
+    rx_error_events_during_tx:
+      name: RX Error Events During TX
+```
+
+They count **error events, not bytes**: the ESP8266 core keeps one flag, so
+several bad bytes close together count once, and parity and framing errors cannot
+be told apart. `rx_error_events_during_tx` counts events flagged while the board
+was transmitting (at most one per frame sent); `rx_error_events` counts the rest.
+Both are totals since boot, published once a minute.
+
 ### Recommended settings for Toshiba Carrier u-series VRF (UL)
 
 The defaults keep the component's original behaviour for other systems. On a u-series VRF (UL

@@ -52,6 +52,8 @@ CONF_READ_ONLY_SWITCH = "read_only_switch"
 CONF_FAILED_CRCS = "failed_crcs"
 CONF_NOISE_RATE = "noise_rate"
 CONF_CRC_FAILURES_5MIN = "crc_failures_5min"
+CONF_RX_ERROR_EVENTS = "rx_error_events"
+CONF_RX_ERROR_EVENTS_TX = "rx_error_events_during_tx"
 CONF_INDOOR_UNIT_COUNT = "indoor_unit_count"
 CONF_INDOOR_UNITS = "indoor_units"
 CONF_REMOTE_COUNT = "remote_count"
@@ -740,6 +742,14 @@ CONFIG_SCHEMA = cv.All(
             entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
             state_class=STATE_CLASS_MEASUREMENT,
         ),
+        **{
+            cv.Optional(key): sensor.sensor_schema(
+                accuracy_decimals=0,
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+                state_class=STATE_CLASS_TOTAL_INCREASING,
+            )
+            for key in (CONF_RX_ERROR_EVENTS, CONF_RX_ERROR_EVENTS_TX)
+        },
         cv.Optional(CONF_CRC_FAILURES_5MIN, default={"name": "Toshiba CRC Failures (5 min)"}): sensor.sensor_schema(
             unit_of_measurement="failures/5min",
             accuracy_decimals=0,
@@ -994,6 +1004,9 @@ def validate_uart(config):
                     }
                 return hub
             _uart_hub_config(config, detect_software_tx)
+    for key in (CONF_RX_ERROR_EVENTS, CONF_RX_ERROR_EVENTS_TX):
+        if key in config and not (CORE.is_esp8266 and CONF_HARDWARE_UART_RX_PIN in config):
+            raise cv.Invalid(f"{key} needs ESP8266 hardware UART0 receive (RX on GPIO13 or hardware_uart_rx_pin)")
     return config
 
 
@@ -1080,6 +1093,12 @@ async def to_code(config):
 
     noise_rate = await sensor.new_sensor(config[CONF_NOISE_RATE])
     cg.add(var.set_noise_rate_sensor(noise_rate))
+    if CONF_RX_ERROR_EVENTS in config:
+        sens = await sensor.new_sensor(config[CONF_RX_ERROR_EVENTS])
+        cg.add(var.set_rx_error_events_sensor(sens))
+    if CONF_RX_ERROR_EVENTS_TX in config:
+        sens = await sensor.new_sensor(config[CONF_RX_ERROR_EVENTS_TX])
+        cg.add(var.set_rx_error_events_tx_sensor(sens))
     crc_rate = await sensor.new_sensor(config[CONF_CRC_FAILURES_5MIN])
     cg.add(var.set_crc_failures_5min_sensor(crc_rate))
     indoor_count = await text_sensor.new_text_sensor(config[CONF_INDOOR_UNIT_COUNT])

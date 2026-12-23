@@ -31,6 +31,14 @@ struct TestEstia : ToshibaAbClimate {
     return command;
   }
   bool commands_empty() const { return raw_write_queue_.empty(); }
+  // Stands in for the UART's error flag: each call takes the next value.
+  std::deque<bool> rx_errors;
+  bool take_rx_error_() override {
+    if (rx_errors.empty()) return false;
+    const bool error = rx_errors.front();
+    rx_errors.pop_front();
+    return error;
+  }
 };
 
 static DataFrame frame(uint8_t type, uint16_t dtype, size_t payload_end) {
@@ -5827,6 +5835,31 @@ static void master_parameter_checks() {
   }
 }
 
+// Receive errors flagged while we transmit are counted apart from the rest.
+static void rx_error_checks() {
+  TestEstia unit;
+  RecordingUart uart;
+  unit.set_uart_parent(&uart);
+  sensor::Sensor received, during_tx;
+  unit.set_rx_error_events_sensor(&received);
+  unit.set_rx_error_events_tx_sensor(&during_tx);
+  const uint8_t bytes[] = {0x00};
+  const auto send = [&](bool before, bool during) {
+    unit.rx_errors = {before, during};
+    unit.write_bus_frame_(bytes, sizeof(bytes));
+    assert(unit.rx_errors.empty());
+  };
+  send(false, false);
+  send(true, false);
+  send(false, true);
+  send(true, true);
+  unit.rx_errors = {true};
+  unit.check_rx_error_(false);
+  assert(!received.has_state() && !during_tx.has_state());  // only the one-minute timer publishes
+  unit.publish_rx_error_events_();
+  assert(received.state == 3 && during_tx.state == 2);
+}
+
 int main() {
   zone_mode_capability_checks();
   new (&App) Application();
@@ -5878,6 +5911,7 @@ int main() {
   contact_during_scan_checks();
   hm_check_code_checks();
   master_parameter_checks();
+  rx_error_checks();
   TestEstia unit;
   unit.set_frame_format(FrameFormat::A0);
   ToshibaAbEstiaZoneClimate z1(&unit), z2(&unit, 2);
