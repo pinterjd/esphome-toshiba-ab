@@ -5860,6 +5860,78 @@ static void rx_error_checks() {
   assert(received.state == 3 && during_tx.state == 2);
 }
 
+// Each frame sent should be heard back; only the ones that are not get counted.
+static void tx_echo_checks() {
+  TestEstia unit;
+  RecordingUart uart;
+  unit.set_uart_parent(&uart);
+  unit.set_frame_format(FrameFormat::HM);
+  unit.set_read_only(true);  // nothing but the frames written below
+  unit.can_read_packet = true;
+  sensor::Sensor mismatches;
+
+  const auto classic = hex_bytes("40 03 17 08 08 80 EF 00 2C 08 00 03 1C");
+  const auto wrapped = hex_bytes("A0 00 15 0B 00 00 40 08 03 00 14 F2 00 10 00 54 38");
+  const auto send = [&](const std::vector<uint8_t> &bytes) { unit.write_bus_frame_(bytes.data(), bytes.size()); };
+  const auto hear = [&](const std::vector<uint8_t> &bytes) {
+    uart.rx.insert(uart.rx.end(), bytes.begin(), bytes.end());
+    for (unsigned i = 0; i < 4 && uart.available(); i++) unit.loop();
+    assert(!uart.available());
+  };
+  const auto wait_out_window = [&]() {
+    for (auto &pending : unit.pending_echoes_) pending.sent_ms -= 2000;
+    unit.loop();
+    assert(unit.pending_echoes_.empty());
+  };
+
+  send(classic);
+  assert(unit.pending_echoes_.empty());  // sensor off: nothing is kept
+  unit.set_tx_echo_mismatches_sensor(&mismatches);
+
+  // Classic and A0:00-wrapped frames are both recognised.
+  send(classic);
+  hear(classic);
+  send(wrapped);
+  hear(wrapped);
+  assert(unit.pending_echoes_.empty() && unit.tx_echo_mismatches_ == 0);
+
+  // A second and third send before the first echo is processed, in either order.
+  send(classic);
+  send(wrapped);
+  send(classic);
+  assert(unit.pending_echoes_.size() == 3);
+  hear(classic);
+  hear(wrapped);
+  assert(unit.pending_echoes_.size() == 1);  // one echo answers one send
+  hear(classic);
+  assert(unit.pending_echoes_.empty() && unit.tx_echo_mismatches_ == 0);
+
+  // No echo, and a damaged one: counted once the window has passed, not before.
+  send(classic);
+  unit.loop();
+  assert(unit.tx_echo_mismatches_ == 0);
+  wait_out_window();
+  assert(unit.tx_echo_mismatches_ == 1);
+  auto damaged = wrapped;
+  damaged.back() ^= 0x01;  // the CRC-16 trailer only
+  send(wrapped);
+  hear(damaged);
+  wait_out_window();
+  assert(unit.tx_echo_mismatches_ == 2);
+
+  // More sends than are tracked: the oldest is counted rather than forgotten.
+  for (unsigned i = 0; i < 5; i++) send(classic);
+  assert(unit.pending_echoes_.size() == 4 && unit.tx_echo_mismatches_ == 3);
+  for (unsigned i = 0; i < 4; i++) hear(classic);
+  assert(unit.pending_echoes_.empty() && unit.tx_echo_mismatches_ == 3);
+
+  // Only counted: one write per send, and nothing queued to go again.
+  assert(uart.writes.size() == 13 && unit.write_queue_.empty() && unit.raw_write_queue_.empty());
+  assert(!mismatches.has_state());
+  unit.publish_rx_error_events_();
+  assert(mismatches.state == 3);
+}
+
 int main() {
   zone_mode_capability_checks();
   new (&App) Application();
@@ -5912,6 +5984,7 @@ int main() {
   hm_check_code_checks();
   master_parameter_checks();
   rx_error_checks();
+  tx_echo_checks();
   TestEstia unit;
   unit.set_frame_format(FrameFormat::A0);
   ToshibaAbEstiaZoneClimate z1(&unit), z2(&unit, 2);

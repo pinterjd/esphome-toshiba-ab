@@ -29,6 +29,8 @@ climate:
       name: RX Error Events
     rx_error_events_during_tx:
       name: RX Error Events During TX
+    tx_echo_mismatches:
+      name: TX Echo Mismatches
     monitor_temperature_unit: fahrenheit
     monitor_code_table: vrf_u_series
     monitor_scan:

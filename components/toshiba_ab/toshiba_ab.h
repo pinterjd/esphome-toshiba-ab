@@ -1632,6 +1632,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void set_crc_failures_5min_sensor(sensor::Sensor *sensor) { this->crc_failures_5min_sensor_ = sensor; }
   void set_rx_error_events_sensor(sensor::Sensor *sensor) { this->rx_error_events_sensor_ = sensor; }
   void set_rx_error_events_tx_sensor(sensor::Sensor *sensor) { this->rx_error_events_tx_sensor_ = sensor; }
+  void set_tx_echo_mismatches_sensor(sensor::Sensor *sensor) { this->tx_echo_mismatches_sensor_ = sensor; }
   void set_indoor_unit_count_text_sensor(text_sensor::TextSensor *sensor) { this->indoor_unit_count_text_sensor_ = sensor; }
   void set_indoor_units_text_sensor(text_sensor::TextSensor *sensor) { this->indoor_units_text_sensor_ = sensor; }
   void set_remote_count_text_sensor(text_sensor::TextSensor *sensor) { this->remote_count_text_sensor_ = sensor; }
@@ -1830,6 +1831,10 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   virtual bool take_rx_error_();
   void check_rx_error_(bool during_tx);
   void publish_rx_error_events_();
+  // TX echo counter. It only counts: nothing is resent, held or dropped.
+  void track_tx_echo_(const uint8_t *bytes, size_t size);
+  void match_tx_echo_(const DataFrame &received);
+  void expire_tx_echoes_();
 #if TOSHIBA_AB_RAW_LOG
   void flush_raw_log_();
   void raw_log_wait_byte_(uint8_t byte);
@@ -1880,6 +1885,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   DataFrame make_estia_first_gen_fault_query_() const;
   bool is_own_tx_echo_(const DataFrame *f) const; //used to filter echo after sending frame
   void remember_tx_frame_for_echo_(const uint8_t *bytes, size_t size, bool tu2c);
+  static bool build_echo_frame_(const uint8_t *bytes, size_t size, bool tu2c, DataFrame &out);
+  static bool same_wire_frame_(const DataFrame &received, const DataFrame &sent);
   void update_frame_validation_();
   void record_crc_failure_();
   void publish_reader_diagnostics_();
@@ -2081,6 +2088,14 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   sensor::Sensor *rx_error_events_tx_sensor_{nullptr};
   uint32_t rx_error_events_{0};
   uint32_t rx_error_events_tx_{0};
+  struct PendingEcho {
+    DataFrame frame;  // in the form the reader will hand it back
+    uint32_t sent_ms;
+  };
+  static const size_t MAX_PENDING_ECHOES = 4;
+  sensor::Sensor *tx_echo_mismatches_sensor_{nullptr};
+  std::vector<PendingEcho> pending_echoes_;  // oldest first; empty unless the sensor is set
+  uint32_t tx_echo_mismatches_{0};
   text_sensor::TextSensor *indoor_unit_count_text_sensor_{nullptr};
   text_sensor::TextSensor *indoor_units_text_sensor_{nullptr};
   text_sensor::TextSensor *remote_count_text_sensor_{nullptr};

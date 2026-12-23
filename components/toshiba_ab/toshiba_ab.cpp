@@ -146,14 +146,18 @@ uint8_t calculate_tu2c_crc(const uint8_t *data, size_t size) {
   return static_cast<uint8_t>(sum & 0xFF);
 }
 
+bool ToshibaAbClimate::same_wire_frame_(const DataFrame &received, const DataFrame &sent) {
+  const size_t rx_size = received.is_estia() ? received.estia_size() : received.size();
+  const size_t tx_size = sent.is_estia() ? sent.estia_size() : sent.size();
+  return received.is_estia() == sent.is_estia() && rx_size > 0 && rx_size == tx_size &&
+         std::memcmp(received.raw, sent.raw, rx_size) == 0;
+}
+
 bool ToshibaAbClimate::is_own_tx_echo_(const DataFrame *f) const { // used to filter out echo from our last command sent
   if (!this->last_tx_frame_for_echo_.has_value() || f == nullptr) return false;
   if ((millis() - this->last_tx_frame_millis_) > ECHO_MATCH_WINDOW_MS) return false;
   const auto &tx = this->last_tx_frame_for_echo_.value();  // last frame we wrote
-  const size_t rx_size = f->is_estia() ? f->estia_size() : f->size();
-  const size_t tx_size = tx.is_estia() ? tx.estia_size() : tx.size();
-  if (f->is_estia() == tx.is_estia() && rx_size > 0 && rx_size == tx_size &&
-      std::memcmp(f->raw, tx.raw, rx_size) == 0) return true;
+  if (same_wire_frame_(*f, tx)) return true;
 
   // First-generation Estia uses the TU2C reader path. On some adapters the
   // local TX can be echoed back with slightly different wrapper/timing state,
@@ -170,8 +174,15 @@ bool ToshibaAbClimate::is_own_tx_echo_(const DataFrame *f) const { // used to fi
 }
 
 void ToshibaAbClimate::remember_tx_frame_for_echo_(const uint8_t *bytes, size_t size, bool tu2c) {
+  DataFrame tx{};
+  if (!build_echo_frame_(bytes, size, tu2c, tx)) return;
+  this->last_tx_frame_for_echo_ = tx;
+  this->last_tx_frame_millis_ = millis();
+}
+
+bool ToshibaAbClimate::build_echo_frame_(const uint8_t *bytes, size_t size, bool tu2c, DataFrame &out) {
   if (bytes == nullptr || size == 0 || size > DATA_FRAME_MAX_SIZE + 3) {
-    return;
+    return false;
   }
 
   const uint8_t *payload = bytes;
@@ -185,7 +196,7 @@ void ToshibaAbClimate::remember_tx_frame_for_echo_(const uint8_t *bytes, size_t 
   }
 
   if (payload_size == 0 || payload_size > DATA_FRAME_MAX_SIZE) {
-    return;
+    return false;
   }
 
   const bool a0 = size >= 4 && bytes[0] == 0xA0 && bytes[1] == 0x00;
@@ -193,18 +204,51 @@ void ToshibaAbClimate::remember_tx_frame_for_echo_(const uint8_t *bytes, size_t 
     payload = bytes + 2;
     payload_size = size - 2;
   }
-  DataFrame tx{};
-  std::memcpy(tx.raw, payload, payload_size);
-  tx.set_estia(a0);
-  if (a0) tx.set_estia_len(payload[1]);
-  tx.set_tu2c(payload_tu2c);
-  const size_t frame_size = a0 ? tx.estia_size() : tx.size();
-  if (frame_size == 0 || frame_size != payload_size) {
-    return;
-  }
+  std::memcpy(out.raw, payload, payload_size);
+  out.set_estia(a0);
+  if (a0) out.set_estia_len(payload[1]);
+  out.set_tu2c(payload_tu2c);
+  const size_t frame_size = a0 ? out.estia_size() : out.size();
+  return frame_size != 0 && frame_size == payload_size;
+}
 
-  this->last_tx_frame_for_echo_ = tx;
-  this->last_tx_frame_millis_ = millis();
+void ToshibaAbClimate::track_tx_echo_(const uint8_t *bytes, size_t size) {
+  if (this->tx_echo_mismatches_sensor_ == nullptr) return;
+  PendingEcho sent{};
+  // An HM A0:00 frame comes back from the reader with its wrapper removed; the
+  // A0 (R32) reader keeps the wrapped form.
+  if (this->data_reader.frame_format() != FrameFormat::A0 && size >= 12 && size <= DATA_FRAME_MAX_SIZE &&
+      bytes[0] == 0xA0 && bytes[1] == 0x00) {
+    std::memcpy(sent.frame.raw, bytes, size);
+    sent.frame.data_length = bytes[3];
+    if (!DataFrameReader::canonicalize_hm_frame(&sent.frame, size)) return;
+  } else if (!build_echo_frame_(bytes, size, this->data_reader.frame_format() == FrameFormat::TU2C, sent.frame)) {
+    return;  // not a frame the reader could hand back, so it is not tracked
+  }
+  sent.sent_ms = millis();
+  if (this->pending_echoes_.size() >= MAX_PENDING_ECHOES) {
+    this->pending_echoes_.erase(this->pending_echoes_.begin());
+    this->tx_echo_mismatches_++;
+  }
+  this->pending_echoes_.push_back(sent);
+}
+
+void ToshibaAbClimate::match_tx_echo_(const DataFrame &received) {
+  if (received.hm_crc16_checked() && !received.validate_hm_crc16()) return;
+  for (auto it = this->pending_echoes_.begin(); it != this->pending_echoes_.end(); ++it) {
+    if (same_wire_frame_(received, it->frame)) {
+      this->pending_echoes_.erase(it);  // one received frame answers one send
+      return;
+    }
+  }
+}
+
+void ToshibaAbClimate::expire_tx_echoes_() {
+  const uint32_t now = millis();
+  while (!this->pending_echoes_.empty() && now - this->pending_echoes_.front().sent_ms > ECHO_MATCH_WINDOW_MS) {
+    this->pending_echoes_.erase(this->pending_echoes_.begin());
+    this->tx_echo_mismatches_++;
+  }
 }
 
 void ToshibaAbClimate::update_frame_validation_() {
@@ -2077,6 +2121,7 @@ void ToshibaAbClimate::dump_config() {
   LOG_SENSOR("  ", "CRC Failure Rate", this->crc_failures_5min_sensor_);
   LOG_SENSOR("  ", "RX Error Events", this->rx_error_events_sensor_);
   LOG_SENSOR("  ", "RX Error Events During TX", this->rx_error_events_tx_sensor_);
+  LOG_SENSOR("  ", "TX Echo Mismatches", this->tx_echo_mismatches_sensor_);
   ESP_LOGCONFIG(TAG, "  Reader diagnostics: enabled (30s updates)");
   ESP_LOGCONFIG(TAG, "  Filter alert sensor: %s", this->filter_alert_sensor_ ? "yes" : "no");
   LOG_SELECT("  ", "Wall-mounted louvre", this->wall_mounted_louvre_select_);
@@ -2171,7 +2216,8 @@ void ToshibaAbClimate::setup() {
     this->take_rx_error_();  // drop anything flagged while the pin was being set up
   }
 #endif
-  if (this->rx_error_events_sensor_ != nullptr || this->rx_error_events_tx_sensor_ != nullptr)
+  if (this->rx_error_events_sensor_ != nullptr || this->rx_error_events_tx_sensor_ != nullptr ||
+      this->tx_echo_mismatches_sensor_ != nullptr)
     this->set_interval(60000, [this]() { this->publish_rx_error_events_(); });
 
   // Autonomous mode additionally needs TU2C registration.  Normal/HM
@@ -3886,6 +3932,8 @@ void ToshibaAbClimate::publish_rx_error_events_() {
     this->rx_error_events_sensor_->publish_state(this->rx_error_events_);
   if (this->rx_error_events_tx_sensor_ != nullptr)
     this->rx_error_events_tx_sensor_->publish_state(this->rx_error_events_tx_);
+  if (this->tx_echo_mismatches_sensor_ != nullptr)
+    this->tx_echo_mismatches_sensor_->publish_state(this->tx_echo_mismatches_);
 }
 
 void ToshibaAbClimate::write_bus_frame_(const uint8_t *bytes, size_t size) {
@@ -3905,6 +3953,7 @@ void ToshibaAbClimate::write_bus_frame_(const uint8_t *bytes, size_t size) {
   if (this->data_reader.frame_format() == FrameFormat::TU2C || this->is_estia_first_gen())
     this->last_tu2c_sent_frame_millis_ = this->last_sent_frame_millis_;
   this->last_tx_frame_millis_ = this->last_sent_frame_millis_;
+  this->track_tx_echo_(bytes, size);
 #if TOSHIBA_AB_RAW_LOG
   this->raw_log_tx_(bytes, size);
 #endif
@@ -4203,6 +4252,7 @@ void ToshibaAbClimate::loop() {
 #endif
 
         auto frame = data_reader.frame;
+        if (!this->pending_echoes_.empty()) this->match_tx_echo_(data_reader.frame);
         if (frame.is_tu2c()) {
           last_tu2c_received_frame_millis_ = last_received_frame_millis_;
         }
@@ -4226,6 +4276,17 @@ void ToshibaAbClimate::loop() {
   }
 
   App.feed_wdt();
+
+  // Expire only after reading, and only once nothing is left to read, so a late
+  // loop() does not count an echo that is already waiting in the buffer.
+  if (!this->pending_echoes_.empty()) {
+#ifdef USE_ESP8266
+    const bool unread = this->hw_uart_rx_enabled_ ? s_bus_serial.available() > 0 : this->available() > 0;
+#else
+    const bool unread = this->available() > 0;
+#endif
+    if (!unread) this->expire_tx_echoes_();
+  }
 
   if (bytes_read > 0) {
     loops_with_reads_++;

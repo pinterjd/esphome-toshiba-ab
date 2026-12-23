@@ -645,6 +645,22 @@ be told apart. `rx_error_events_during_tx` counts events flagged while the board
 was transmitting (at most one per frame sent); `rx_error_events` counts the rest.
 Both are totals since boot, published once a minute.
 
+### TX echo mismatches
+
+The AB bus is one wire pair, so the board hears what it sends. An optional
+diagnostic sensor counts frames that were not heard back unchanged within 1.5 s:
+
+```yaml
+    tx_echo_mismatches:
+      name: TX Echo Mismatches
+```
+
+It only counts. Nothing is resent or stopped, and transmit timing does not
+change. It is a total since boot, published once a minute. A mismatch can mean
+another device talked over the frame, or that the board missed the bytes. Check
+that your board hears its own frames (raw log `TX` lines followed by the same
+bytes as `RX`) before reading anything into it.
+
 ### Recommended settings for Toshiba Carrier u-series VRF (UL)
 
 The defaults keep the component's original behaviour for other systems. On a u-series VRF (UL

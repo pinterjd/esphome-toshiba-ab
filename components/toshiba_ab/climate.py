@@ -54,6 +54,7 @@ CONF_NOISE_RATE = "noise_rate"
 CONF_CRC_FAILURES_5MIN = "crc_failures_5min"
 CONF_RX_ERROR_EVENTS = "rx_error_events"
 CONF_RX_ERROR_EVENTS_TX = "rx_error_events_during_tx"
+CONF_TX_ECHO_MISMATCHES = "tx_echo_mismatches"
 CONF_INDOOR_UNIT_COUNT = "indoor_unit_count"
 CONF_INDOOR_UNITS = "indoor_units"
 CONF_REMOTE_COUNT = "remote_count"
@@ -748,7 +749,7 @@ CONFIG_SCHEMA = cv.All(
                 entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
                 state_class=STATE_CLASS_TOTAL_INCREASING,
             )
-            for key in (CONF_RX_ERROR_EVENTS, CONF_RX_ERROR_EVENTS_TX)
+            for key in (CONF_RX_ERROR_EVENTS, CONF_RX_ERROR_EVENTS_TX, CONF_TX_ECHO_MISMATCHES)
         },
         cv.Optional(CONF_CRC_FAILURES_5MIN, default={"name": "Toshiba CRC Failures (5 min)"}): sensor.sensor_schema(
             unit_of_measurement="failures/5min",
@@ -1099,6 +1100,9 @@ async def to_code(config):
     if CONF_RX_ERROR_EVENTS_TX in config:
         sens = await sensor.new_sensor(config[CONF_RX_ERROR_EVENTS_TX])
         cg.add(var.set_rx_error_events_tx_sensor(sens))
+    if CONF_TX_ECHO_MISMATCHES in config:
+        sens = await sensor.new_sensor(config[CONF_TX_ECHO_MISMATCHES])
+        cg.add(var.set_tx_echo_mismatches_sensor(sens))
     crc_rate = await sensor.new_sensor(config[CONF_CRC_FAILURES_5MIN])
     cg.add(var.set_crc_failures_5min_sensor(crc_rate))
     indoor_count = await text_sensor.new_text_sensor(config[CONF_INDOOR_UNIT_COUNT])
