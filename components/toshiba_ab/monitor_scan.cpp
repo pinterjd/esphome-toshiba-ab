@@ -46,9 +46,7 @@ std::string *g_scan_log_capture = nullptr;
 
 enum class ScanResult : uint8_t { OK, A2, A3, OTHER };
 
-// A scan reply decoded without publishing anything. `payload` is the 0x1A
-// payload as the monitor sees it: the classic payload, or the HM payload with
-// the reader's inserted pad byte removed (EF 00 80 00 <st> <hi> <lo>).
+// A scan reply decoded without publishing anything.
 struct ScanReply {
   ScanResult result;
   uint16_t raw;
@@ -61,8 +59,8 @@ static ScanReply decode_scan_reply(const DataFrame *frame, bool wrapped, uint8_t
   const uint8_t *value = nullptr;
   uint8_t value_len = 0;
   if (wrapped) {
-    // Canonical HM: EF pad 00 80 00 <st> [hi lo ...]
-    if (len >= 6 && d[0] == 0xEF && d[1] == 0x00 && d[2] == 0x00 && d[3] == write_mode && d[4] == 0x00) {
+    // Converted HM: 80 EF 00 80 00 <st> [hi lo ...] (classic has no 00 after EF)
+    if (len >= 6 && d[0] == write_mode && d[1] == 0xEF && d[2] == 0x00 && d[3] == write_mode && d[4] == 0x00) {
       status = d[5];
       value = d + 6;
       value_len = len - 6;
@@ -89,8 +87,8 @@ __attribute__((noinline)) static void log_scan_other(uint8_t code, uint32_t ms, 
   char hex[MAX_BYTES * 3 + 1];
   size_t n = 0;
   for (uint8_t i = 0; i < frame->data_length && i < MAX_BYTES + 1; i++) {
-    if (wrapped && i == 1)
-      continue;  // the reader's pad byte, not on the wire
+    if (wrapped && i == 0)
+      continue;  // the converted mode byte: HM lines start at EF, as before
     if (n / 3 >= MAX_BYTES)
       break;
     n += snprintf(hex + n, sizeof(hex) - n, n == 0 ? "%02X" : ":%02X", frame->data[i]);

@@ -129,6 +129,9 @@ with `tools/parse_monitor_scan.py` (`tests/test_monitor_scan_parser.py` also che
 synthetic log by itself). The host tree is compiled with `-DTOSHIBA_AB_SCAN_TEST_CLOCK`, which swaps the
 scan's clock and log sink for test ones.
 
+Command ACK checks send a `0x11` command through the queue and confirm that both
+the two-byte `80 A1` and four-byte `80 A1 00 4C` replies complete it.
+
 ## Estia R32 telemetry
 
 Generate a host source tree and run the integration checks with ESPHome 2026.9.1

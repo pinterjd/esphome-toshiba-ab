@@ -423,20 +423,13 @@ bool ToshibaAbClimate::is_ack_for_pending_command_(const DataFrame *frame) const
     return false;
   }
 
-  if (frame->opcode1 != OPCODE_ACK) {
+  if (frame->opcode1 != OPCODE_ACK || (frame->data_length != 2 && frame->data_length != 4) ||
+      frame->data[0] != this->command_mode_write_ || frame->data[1] != OPCODE2_PARAM_ACK) {
     return false;
   }
-  if (frame->data_length == 2) {
-    return frame->data[0] == this->command_mode_write_ && frame->data[1] == OPCODE2_PARAM_ACK;
-  }
-  // u-series units ACK with four bytes, echoing the command's opcode2 last:
-  // classic 80 A1 00 4C, HM-converted A1 00 00 4C (A1 is the HM opcode2).
-  if (frame->data_length == 4) {
-    const uint8_t marker = frame->is_hm_wrapped() ? frame->data[0] : frame->data[1];
-    const uint8_t opcode2 = pending.is_hm_wrapped() ? pending.data[0] : pending.data[1];
-    return marker == OPCODE2_PARAM_ACK && pending.data_length >= 2 && frame->data[3] == opcode2;
-  }
-  return false;
+  // Some units, e.g. the u-series, ACK with four bytes and echo the command's
+  // opcode2 in the last one: 80 A1 00 4C.
+  return frame->data_length == 2 || frame->data[3] == pending.data[1];
 }
 
 bool ToshibaAbClimate::is_tu2c_command_ack_frame_(const DataFrame *frame) const {
@@ -523,9 +516,8 @@ RemoteCommandKind describe_remote_command(const DataFrame *frame, char *detail, 
     detail[0] = '\0';
   if (frame->opcode1 != OPCODE_PARAMETER || frame->data_length < 3)
     return RemoteCommandKind::OTHER;
-  // Canonical HM frames read <opcode2> <pad> <payload ...>, classic ones
-  // <mode> <opcode2> <payload ...>: the payload starts at data[2] either way.
-  const uint8_t opcode2 = frame->is_hm_wrapped() ? frame->data[0] : frame->data[1];
+  // <mode> <opcode2> <payload ...>, converted HM frames included.
+  const uint8_t opcode2 = frame->data[1];
   const uint8_t *p = frame->data + 2;
   const size_t n = frame->data_length - 2;
   if (opcode2 == OPCODE2_SET_TEMP_WITH_FAN && n >= 9 && p[3] == 0x00 &&
@@ -597,12 +589,11 @@ RemoteCommandKind describe_remote_command(const DataFrame *frame, char *detail, 
 }
 
 bool is_filter_hours_read(const DataFrame *frame, uint8_t command_mode_read) {
-  // HM-converted: E8 00 00 01 00 9E. Classic: <mode> E8 00 01 00 9E.
+  // <mode> E8 00 01 00 9E.
   if (frame->opcode1 != OPCODE_ERROR_HISTORY || frame->data_length < 6)
     return false;
-  const bool e8 = frame->is_hm_wrapped() ? frame->data[0] == 0xE8
-                                         : frame->data[0] == command_mode_read && frame->data[1] == 0xE8;
-  return e8 && frame->data[3] == 0x01 && frame->data[5] == 0x9E;
+  return frame->data[0] == command_mode_read && frame->data[1] == 0xE8 && frame->data[3] == 0x01 &&
+         frame->data[5] == 0x9E;
 }
 
 void log_data_frame(const std::string &msg, const struct DataFrame *frame, size_t length = 0) {
@@ -1005,8 +996,8 @@ void ToshibaAbClimate::registration_tick_() {
   }
   ESP_LOGV(TAG, "Remote announce: sending broadcast announce");
   this->remote_announce();
-  // Masters that never answer the announce still ACK the remote's ordinary
-  // 0x15/0x0C query, addressed to it: send one now so registration does not
+  // Masters that do not answer this classic-framed announce still ACK the
+  // remote's ordinary 0x15/0x0C query, addressed to it: send one now so registration does not
   // wait for the 30 s keep-alive interval. Like the keep-alive, it needs a
   // confirmed master unless autonomous; until then the next tick retries.
   if (this->registration_query_pending_ && (this->autonomous_ || this->master_address_confirmed_)) {
@@ -1022,16 +1013,17 @@ bool ToshibaAbClimate::is_registration_query_(const DataFrame &frame) const {
          frame.opcode1 == OPCODE_ERROR_HISTORY && frame.data_length >= 2 && frame.data[1] == OPCODE2_PING_PONG;
 }
 
-// u-series masters never answer the broadcast announce, but they ACK every
-// 0x15/0x0C query from a registered remote, addressed to it:
-//   classic       03 40 18 08 80 0C 04 03 00 00 48 00   (0x0C at raw[5])
-//   HM-canonical  00 41 18 08 0C 00 84 03 00 00 48 00   (0x0C at raw[4])
+// u-series masters do not answer the classic-framed announce (they do answer an
+// HM-framed one), but they ACK every 0x15/0x0C query from a registered remote,
+// addressed to it:
+//   classic       03 40 18 08 80 0C 04 03 00 00 48 00
+//   HM converted  00 41 18 08 80 0C 84 03 00 00 48 00
 // Called for ACKs from the configured master only.
 void __attribute__((noinline)) ToshibaAbClimate::handle_registration_query_ack_(const DataFrame *frame) {
   const FrameFormat format = this->data_reader.frame_format();
   if (this->announce_ack_received_ || (format != FrameFormat::NORMAL && format != FrameFormat::HM) ||
       !this->remote_address_available_ || frame->dest != this->remote_address_ || frame->data_length < 2 ||
-      frame->raw[frame->is_hm_wrapped() ? 4 : 5] != OPCODE2_PING_PONG ||
+      frame->raw[5] != OPCODE2_PING_PONG ||
       this->is_initial_frame_send_block_active_(millis())) {
     return;
   }
@@ -1042,12 +1034,11 @@ void __attribute__((noinline)) ToshibaAbClimate::handle_registration_query_ack_(
 }
 
 // 0x15 from the master. When a registered remote goes silent the u-series
-// head probes it (HM 03 40 15 02 08 00, three times ~1.2 s apart, then once
+// head probes it (converted HM 03 40 15 02 80 08, three times ~1.2 s apart, then once
 // 30 s later) until its queries resume. What a remote answers is unknown,
 // so this only logs it.
 void __attribute__((noinline)) ToshibaAbClimate::log_master_query_(const DataFrame *frame) {
-  if (frame->data_length == 2 && frame->data[0] == 0x08 && frame->data[1] == 0x00 && frame->dest >= 0x40 &&
-      frame->dest <= 0x4F) {
+  if (this->is_presence_probe_(frame)) {
     ESP_LOGD(TAG, "Master presence probe for remote 0x%02X", frame->dest);
     return;
   }
@@ -1619,13 +1610,14 @@ void ToshibaAbClimate::note_sensor_not_available_(uint8_t id) {
 // not grow. Returns false if the frame is not an HM sensor reply.
 __attribute__((noinline)) bool ToshibaAbClimate::process_hm_sensor_value_(const DataFrame *frame, uint8_t prev_id) {
   // -------------------------
-  // HM-wrapped reply (no ID; canonicalised, so data[1] is the inserted pad):
+  // HM-wrapped reply (no ID). Unlike classic 80 EF 80 00, it has an extra 00
+  // after the EF:
   //   wire      A0 00 1A 0D 00 08 SRC 00 DST 00 EF 00 80 00 <st> <hi> <lo> CRC16
-  //   canonical SRC DST 1A 08  EF 00 00 80 00 <st> <hi> <lo>
+  //   converted SRC DST 1A 08  80 EF 00 80 00 <st> <hi> <lo>
   // <st> 2C carries a reading, A2 means not available.
   // -------------------------
-  if (frame->data_length < 8 || frame->data[0] != 0xEF || frame->data[1] != 0x00 || frame->data[2] != 0x00 ||
-      frame->data[3] != this->command_mode_write_ || frame->data[4] != 0x00)
+  if (frame->data_length < 8 || frame->data[0] != this->command_mode_write_ || frame->data[1] != 0xEF ||
+      frame->data[2] != 0x00 || frame->data[3] != this->command_mode_write_ || frame->data[4] != 0x00)
     return false;
   // Addressing and the outstanding query were checked by process_sensor_value_().
   if (frame->data[5] == 0xA2) {
@@ -1669,8 +1661,7 @@ void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
   // An A3 while a power restore awaits its ACK answers the restore (monitor
   // queries are held then): the unit is busy, possibly in a new session.
   if (this->restore_in_flight_ && frame->dest == this->remote_address_ && frame->data_length >= 6 &&
-      ((frame->is_hm_wrapped() && frame->data[0] == 0xEF && frame->data[5] == 0xA3) ||
-       (!frame->is_hm_wrapped() && frame->data[1] == 0xEF && frame->data[4] == 0xA3))) {
+      frame->data[1] == 0xEF && frame->data[frame->is_hm_wrapped() ? 5 : 4] == 0xA3) {
     this->restore_not_acknowledged_("A3 busy reply");
     return;
   }
@@ -1695,10 +1686,9 @@ void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
     return;
   }
 
-  // A3: the unit is busy (HM: EF 00 00 80 00 A3 00 2C; classic: 80 EF 80 00 A3).
+  // A3: the unit is busy (HM: 80 EF 00 80 00 A3 00 2C; classic: 80 EF 80 00 A3).
   if (this->setting_guard_applies_() && frame->data_length >= 6 &&
-      ((frame->is_hm_wrapped() && frame->data[0] == 0xEF && frame->data[5] == 0xA3) ||
-       (!frame->is_hm_wrapped() && frame->data[1] == 0xEF && frame->data[4] == 0xA3))) {
+      frame->data[1] == 0xEF && frame->data[frame->is_hm_wrapped() ? 5 : 4] == 0xA3) {
     this->note_monitor_busy_(prev_id);
     this->sensor_query_outstanding_ = false;
     this->last_sensor_query_id_ = 0xFF;
@@ -2565,7 +2555,7 @@ void ToshibaAbClimate::publish_louver_(uint8_t position) {
 }
 
 // A wall head announces a louvre change made with its IR remote with three
-// broadcasts ~0.6 s apart, e.g. HM canonical 03:F0:10:05:4C:00:21:08:00:
+// broadcasts ~0.6 s apart, e.g. converted HM 03:F0:10:05:80:4C:21:08:00:
 // opcode2 0x4C (as the louvre command), then 0x20 | mode, then position << 3.
 // The status frames remain the source of truth; this only updates sooner.
 // Called for 0x10 frames from the configured master.
@@ -2574,9 +2564,8 @@ __attribute__((noinline)) void ToshibaAbClimate::decode_louver_broadcast_(const 
     return;
   if (frame->dest != TOSHIBA_BROADCAST || frame->data_length < 4)
     return;
-  // opcode2 is data[0] in an HM-converted frame and data[1] in classic framing
-  // (after the mode byte); the louvre bytes are at data[2..3] in both.
-  const uint8_t opcode2 = frame->data[frame->is_hm_wrapped() ? 0 : 1];
+  // <mode> <opcode2> <louvre bytes>, converted HM frames included.
+  const uint8_t opcode2 = frame->data[1];
   if (opcode2 != OPCODE2_SET_TEMP_WITH_FAN || (frame->data[2] & 0x20) == 0)
     return;
   const uint8_t position = (frame->data[3] >> 3) & 0x07;
@@ -2708,10 +2697,8 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
         this->decode_louver_broadcast_(frame);
         this->record_discovered_address_(frame->source, false);
         this->confirm_frame_format_(FrameFormat::NORMAL, "valid keepalive from master");
-        if (frame->data_length >= 2 &&
-            ((this->is_hm_variant() && frame->data[0] == OPCODE2_READ_ALIVE && frame->data[1] == 0x00) ||
-             (!this->is_hm_variant() && frame->data[0] == this->command_mode_write_ &&
-              frame->data[1] == OPCODE2_READ_ALIVE))) {
+        if (frame->data_length >= 2 && frame->data[0] == this->command_mode_write_ &&
+            frame->data[1] == OPCODE2_READ_ALIVE) {
           this->last_master_keepalive_ms_ = millis();
         }
         break;
@@ -2751,7 +2738,7 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
           // HM and classic payloads both three bytes). A command, not a
           // report: the next status brings the real state.
           if (frame->data_length == 3 && frame->dest == frame->source &&
-              frame->data[frame->is_hm_wrapped() ? 0 : 1] == OPCODE2_SET_POWER && frame->data[2] == 0x03) {
+              frame->data[1] == OPCODE2_SET_POWER && frame->data[2] == 0x03) {
             log_data_frame("MASTER power-on command to itself", frame);
             break;
           }
@@ -2787,13 +2774,9 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
             break;
           // sync power, mode, fan and target temp from the unit to the climate
           // component
-          // Canonicalised HM frames carry the 0x81 marker at raw[4], while
-          // classic TCC-Link frames keep it at raw[5]. The offset follows how
-          // this frame arrived, not the configured format: an HM bus also
-          // carries classic frames (a wall head's 0x58, for example), and a
-          // classic frame never passes the HM offset or the reverse.
-          const uint8_t marker_offset = status_marker_offset(frame);
-          if (frame->size() <= marker_offset || frame->raw[marker_offset] != 0x81) {
+          // The marker is the opcode2 byte, both in classic frames and in
+          // canonicalised HM frames.
+          if (frame->size() <= 5 || frame->raw[5] != 0x81) {
             ESP_LOGV(TAG, "STATUS ignored (marker != 0x81): %s", frame_to_hex_string(frame).c_str());
             break;
           }
@@ -2830,10 +2813,8 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
             break;
           // sync power, mode, fan and target temp from the unit to the climate
           // component
-          // See OPCODE_STATUS above: the marker offset follows the frame's
-          // own framing. After the marker the field offsets are identical.
-          const uint8_t marker_offset = status_marker_offset(frame);
-          if (frame->size() <= marker_offset || frame->raw[marker_offset] != 0x81) {
+          // Same marker position as OPCODE_STATUS above.
+          if (frame->size() <= 5 || frame->raw[5] != 0x81) {
             log_data_frame("EXTENDED STATUS ignored (marker != 0x81)", frame);
             break;
           }
@@ -2907,13 +2888,11 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
         log_data_frame("Remote announce", frame);
         this->handle_remote_address_collision_(frame->source, "Remote announce collision detected");
 
-      // Remote temperature push: classic 40 00 55 05 08 81 01 6E 00 ..,
-      // HM-converted 40 00 55 06 81 00 01 71 00 00. The 0x81 marker follows
-      // the frame's framing (as for status frames); the temperature is
-      // data[3] in both.
+      // Remote temperature push: 40 00 55 05 08 81 01 6E 00 .., converted HM
+      // 40 00 55 06 08 81 01 71 00 00.
       } else if (frame->opcode1 == OPCODE_TEMPERATURE &&
           frame->data_length >= 4 &&
-          frame->raw[status_marker_offset(frame)] == 0x81) {
+          frame->data[1] == 0x81) {
         uint8_t raw = frame->data[3] & TEMPERATURE_DATA_MASK;  // raw[7]
         float rmt = static_cast<float>(raw) / TEMPERATURE_CONVERSION_RATIO - TEMPERATURE_CONVERSION_OFFSET;
 
@@ -2941,13 +2920,10 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
         }
 
       // Remote PING sent every 30s: 40 00 15 07 08 0C 81 00 00 48 00 ..
-      // HM-wrapped, it has no mode byte: opcode2, the reader's pad byte, then
-      // the same 0x81 (A0 00 15 0C 00 00 40 08 00 00 0C 81 00 00 48 00 ..).
       } else if (frame->opcode1 == OPCODE_ERROR_HISTORY &&      // 0x15 envelope
                 frame->data_length >= 3 &&
-                (frame->is_hm_wrapped()
-                     ? frame->data[0] == OPCODE2_PING_PONG
-                     : frame->data[0] == this->command_mode_read_ && frame->data[1] == OPCODE2_PING_PONG) &&  // 0x0C
+                frame->data[0] == this->command_mode_read_ &&   // 0x08
+                frame->data[1] == OPCODE2_PING_PONG &&          // 0x0C
                 frame->data[2] == OPCODE2_READ_STATUS) {       // 0x81
         log_data_frame("Remote PING", frame);
         this->record_discovered_address_(frame->source, true);
@@ -3751,8 +3727,8 @@ bool ToshibaAbClimate::receive_data_frame(const struct DataFrame *frame) {
     this->record_crc_failure_();
     // The XOR syndrome helps distinguish a recurring flipped bit from
     // broader line noise, although it cannot identify the affected byte.
-    ESP_LOGW(TAG, "CRC check failed (received=0x%02X calculated=0x%02X syndrome=0x%02X)", received_crc, calculated_crc,
-             received_crc ^ calculated_crc);
+    ESP_LOGW(TAG, "CRC check failed (received=0x%02X calculated=0x%02X syndrome=0x%02X)",
+             received_crc, calculated_crc, received_crc ^ calculated_crc);
     log_data_frame("Failed frame", frame);
     return false;
   }

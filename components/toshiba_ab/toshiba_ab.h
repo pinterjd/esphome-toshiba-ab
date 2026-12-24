@@ -411,8 +411,9 @@ struct DataFrame {
 
   // HM buses carry both A0:00-wrapped frames and classic TCC-Link frames
   // (for example a wall head's 0x58 extended status). Set when this frame was
-  // canonicalised from the HM wrapper, so decoders can pick the classic or HM
-  // layout per frame instead of by the configured frame format.
+  // canonicalised from the HM wrapper. The converted frame has the classic
+  // layout; this is for what still differs (checksum, the 0x1A reply's extra
+  // 00, the air handler's status block) and for logging.
   void set_hm_wrapped(bool wrapped) {
     hm_flags_ = wrapped ? (hm_flags_ | HM_WRAPPED) : (hm_flags_ & ~HM_WRAPPED);
   }
@@ -481,11 +482,6 @@ struct DataFrame {
   uint16_t hm_crc16_received_{0};
   uint16_t hm_crc16_calculated_{0};
 };
-
-// Offset of the 0x81 marker in a STATUS (0x1C) or EXTENDED STATUS (0x58)
-// frame: raw[4] once canonicalised from the HM wrapper, raw[5] in classic
-// TCC-Link framing (src dst opcode len <mode> 81 ...).
-inline uint8_t status_marker_offset(const DataFrame *frame) { return frame->is_hm_wrapped() ? 4 : 5; }
 
 // HM 0x1A sensor replies carry the service-monitor value: a 16-bit integer in
 // the units of the unit's service manual. On UL u-series VRF models every
@@ -1104,18 +1100,16 @@ struct DataFrameReader {
         // HM dialect: master broadcasts and remote→master frames arrive
         // with an A0:00 sync delimiter and a 6-byte interlude that
         // embeds the real source/dest at wire offsets 6 and 8. Canonicalise
-        // in place so the rest of the pipeline sees the standard layout
-        // `src dst opcode len opcode2 PAD payload ... crc`. Classic
-        // TCC-Link frames on the same bus (e.g. a wall head's 0x58 extended
-        // status) lack the A0:00 prefix and are passed through unchanged
-        // with their XOR trailer; is_hm_wrapped() tells the two apart.
+        // in place so the rest of the pipeline sees the classic layout
+        // `src dst opcode len mode opcode2 payload ... crc`. HM buses also
+        // carry classic frames (no A0:00 prefix), which are passed through
+        // unchanged.
         //
-        // We strip the 6-byte HM wrapper (wire offsets 4..9) and then
-        // inject a single 0x00 padding byte right after opcode2 so the
-        // mode/power, fan/vent, flags and target_temp bytes land at
-        // exactly the same data[] offsets as classic TCC-Link
-        // (STATUS_DATA_*_BYTE constants). Net change to the frame size
-        // is therefore −5 bytes (strip 6 wrapper + insert 1 padding).
+        // HM splits the classic mode byte in two: the source mode at wire
+        // offset 5 and the destination mode at offset 7, combined as
+        // (src_mode << 4) | dst_mode. The 6-byte wrapper (wire offsets
+        // 4..9) is replaced by that one byte, so LEN shrinks by 5 and the
+        // payload lands at the same data[] offsets as in classic TCC-Link.
         //
         // Wrapped frames end in a CRC-16/MCRF4XX (high byte first) over
         // the whole wire frame including A0:00, so validate it before the
@@ -1166,13 +1160,14 @@ struct DataFrameReader {
     const uint8_t new_src = hm_frame->raw[6];
     const uint8_t new_dst = hm_frame->raw[8];
     const uint8_t new_data_length = hm_frame->data_length - 5;
+    const uint8_t mode = static_cast<uint8_t>((hm_frame->raw[5] << 4) | hm_frame->raw[7]);
     const uint8_t opcode2 = hm_frame->raw[10];
     const uint8_t tail_len = hm_frame->data_length - 7;
     for (uint8_t i = 0; i < tail_len; i++) {
       hm_frame->raw[DATA_OFFSET_FROM_START + 2 + i] = hm_frame->raw[11 + i];
     }
-    hm_frame->raw[DATA_OFFSET_FROM_START + 0] = opcode2;
-    hm_frame->raw[DATA_OFFSET_FROM_START + 1] = 0x00;
+    hm_frame->raw[DATA_OFFSET_FROM_START + 0] = mode;
+    hm_frame->raw[DATA_OFFSET_FROM_START + 1] = opcode2;
     hm_frame->raw[0] = new_src;
     hm_frame->raw[1] = new_dst;
     hm_frame->raw[3] = new_data_length;
@@ -1731,6 +1726,10 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   bool is_registration_query_(const DataFrame &frame) const;
   void handle_registration_query_ack_(const DataFrame *frame);
   void log_master_query_(const DataFrame *frame);
+  bool is_presence_probe_(const DataFrame *frame) const {
+    return frame->data_length == 2 && frame->data[0] == this->command_mode_write_ && frame->data[1] == 0x08 &&
+           frame->dest >= 0x40 && frame->dest <= 0x4F;
+  }
   bool is_remote_announce_frame_(const DataFrame *frame) const;
   void handle_remote_address_collision_(uint8_t address, const char *reason);
   void set_read_only(bool en);
@@ -2192,9 +2191,9 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   // HM: a wrapped 0x1A with status 0x14 answers an outdoor DN (field setting) read, sent as a raw frame. It
   // is never the reply to a monitor query.
   bool is_hm_dn_reply_(const DataFrame *frame) const {
-    return frame->is_hm_wrapped() && frame->data_length >= 8 && frame->data[0] == 0xEF && frame->data[1] == 0x00 &&
-           frame->data[2] == 0x00 && frame->data[3] == this->command_mode_write_ && frame->data[4] == 0x00 &&
-           frame->data[5] == 0x14;
+    return frame->is_hm_wrapped() && frame->data_length >= 8 && frame->data[0] == this->command_mode_write_ &&
+           frame->data[1] == 0xEF && frame->data[2] == 0x00 &&
+           frame->data[3] == this->command_mode_write_ && frame->data[4] == 0x00 && frame->data[5] == 0x14;
   }
   void note_sensor_not_available_(uint8_t id);
   // Sensor IDs whose "not available" (A2) reply has been logged once.

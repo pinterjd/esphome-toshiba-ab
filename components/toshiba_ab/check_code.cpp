@@ -53,9 +53,9 @@ __attribute__((noinline)) void ToshibaAbClimate::set_hm_check_code_(int16_t code
 
 // A 1C or 58 from the master. True when it is a 49 frame (not a status).
 __attribute__((noinline)) bool ToshibaAbClimate::observe_hm_check_code_(const DataFrame *frame) {
-  // Canonical HM: 49 <pad> 08 <unit> <code> E9 00 00.
+  // Converted HM: <mode> 49 08 <unit> <code> E9 00 00.
   const uint8_t *d = frame->data;
-  if (!frame->is_hm_wrapped() || frame->data_length < 6 || d[0] != 0x49 || d[2] != 0x08 || d[5] != 0xE9)
+  if (!frame->is_hm_wrapped() || frame->data_length < 6 || d[1] != 0x49 || d[2] != 0x08 || d[5] != 0xE9)
     return false;
   if (this->data_reader.frame_format() == FrameFormat::HM && d[3] == this->master_address_)
     this->set_hm_check_code_(d[4]);
@@ -69,7 +69,7 @@ __attribute__((noinline)) bool ToshibaAbClimate::observe_hm_check_code_(const Da
 __attribute__((noinline)) void ToshibaAbClimate::observe_hm_check_marker_(const DataFrame *frame) {
   if (this->data_reader.frame_format() != FrameFormat::HM || this->setting_guard_active_())
     return;
-  // HM-converted 81 00 .. and classic 80 81 .. both have E9 at data[8].
+  // 80 81 .. has E9 at data[8], in classic and converted HM frames alike.
   if (frame->data_length < 10 || frame->data[8] != 0xE9)
     return;
   if (frame->data[9] == 0x00)

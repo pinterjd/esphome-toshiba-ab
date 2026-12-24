@@ -72,6 +72,9 @@ with a single-bit error somewhere in the frame (the XOR checksum cannot identify
 which byte); a stable syndrome suggests a repeatable bit error, while changing
 syndromes suggest broader signal-integrity or sampling problems.
 
+A command is acknowledged by an `0x18` frame with data `80 A1`. Some units send
+four bytes instead, echoing the command's `OPCODE2` in the last one (`80 A1 00 4C`).
+
 ### Auto-detection
 
 Yes. When `frame_format: auto` is used, the reader initially parses frames as
@@ -107,9 +110,9 @@ post-RX silence after an arriving keep-alive.
 
 Only the protocol's master keep-alive updates this timing reference. Ordinary
 status, ACKs, remote traffic and keep-alives from other source addresses do not
-move it. Normal, TU2C, ESTIA, A0 and HM packets must pass their checksum checks
-(see the HM section below). Before any keep-alive has been
-observed, the existing startup/quiet-time guards apply. If no new keep-alive
+move it. Packets of every format must pass their checksum checks (see the HM
+section below for HM). Before any keep-alive has been observed, the existing
+startup/quiet-time guards apply. If no new keep-alive
 arrives, the hold-off ends at six seconds and does not repeat until another
 keep-alive is received. Changing the selected master or frame format also resets it.
 
@@ -139,22 +142,36 @@ A0:00:OPCODE1:LEN:00:SRC_MODE:SRC:DST_MODE:DST:00:OPCODE2:PAYLOAD...:CRC_H:CRC_L
 `LEN` is the number of data bytes between `LEN` and `CRC_H`
 The values of bytes and their meaning is consistent with the TCC-Link protocol, but they are in different
 positions. The firmware reader "converts" the read messages to the TCC-Link format and uses most of the
-same code for interpretation.
+same code for interpretation:
+
+```text
+wire       A0:00:OPCODE1:LEN:00:SRC_MODE:SRC:DST_MODE:DST:00:OPCODE2:PAYLOAD...:CRC_H:CRC_L
+converted  SRC:DST:OPCODE1:LEN-5:MODE:OPCODE2:PAYLOAD...:CRC
+```
+
+`MODE` is the classic mode byte, which HM carries as two bytes: `MODE = (SRC_MODE << 4) | DST_MODE`.
+So `08,00` becomes `80`, `00,08` becomes `08` and `00,00` becomes `00`. For example, the keep-alive
+`A0:00:10:07:00:08:00:00:FE:00:8A:75:05` is converted to `00:FE:10:02:80:8A` plus its checksum.
+`on_data_received` automations receive the converted frame.
+
 The two-byte trailer is a CRC-16/MCRF4XX (the same algorithm as `a0`) over the whole frame from
 `A0:00` through the last payload byte, sent high byte first. Frames that fail it are dropped and
-counted as CRC failures.
+counted as CRC failures. Frames without the `A0:00` prefix are checked against their XOR byte, as on any
+classic bus, and are dropped and counted in the same way.
 
-An HM bus also carries classic TCC-Link frames, without the `A0:00` prefix and with the classic
-one-byte XOR checksum. For example, a wall-mounted head on a u-series VRF sends its pings, `0x1C`
-status and `0x1A` sensor replies HM-wrapped, but its `0x58` extended status in classic framing:
+HM buses also carry classic TCC-Link frames, without the `A0:00` prefix, for example from a wall remote
+or an indoor unit's sensor reply. They are not converted and end in the ordinary one-byte XOR checksum.
+For example, a wall-mounted head on a u-series VRF sends its pings, `0x1C` status and `0x1A` sensor
+replies HM-wrapped, but its `0x58` extended status in classic framing:
 
 ```text
 03:FE:58:1C:80:81:4D:44:04:00:68:71:E9:00:30:00:...:00:6D
 ```
 
-These frames are passed through unchanged and must pass the XOR check like any classic frame. The
-status decoders look for the `0x81` marker by how each frame arrived: `raw[4]` for a frame converted
-from the HM wrapper, `raw[5]` for a classic frame. After the marker the field offsets are the same.
+A converted frame has the classic layout, so both kinds are decoded the same way: the mode byte is
+`data[0]` (`80` from the unit, `08` to the unit, `00` for an announce), opcode2 is `data[1]` and the
+payload starts at `data[2]`. One exception: an HM `0x1A` monitor reply has an extra `00` after its
+`EF` (`80 EF 00 80 00 <st> <hi> <lo>`, classic `80 EF 80 00 <st> <hi> <lo>`).
 
 ### Read-only status fields
 
@@ -168,13 +185,13 @@ wall head; their meaning on other units is not confirmed.
 | `preheating` | flags byte bit `0x02` | Pre-heat / defrost. Observed during defrost and for about a minute of hot start after a large setpoint increase; the fan reads 0 rpm and the louvres stay parked. |
 | `louver_swing`, `louver_position` | mode/power byte (`data[2]`) bits 4..2, mirrored in bits 6..4 of `data[8]` (`0x1C`) or `data[10]` (`0x58`) | Raw 3-bit code; `louver_swing` is on for code 1. Observed on a u-series wall head: 1 swinging, 7 after any fixed position was set with the IR remote (fixed steps are not distinguished), 5 the earlier default in heat, 3 in fan, cool and dry. Only swing is certain. Also updated at once from the head's louvre broadcast (`0x10` to `0xF0`, opcode2 `0x4C`, then `0x20 \| mode` and `position << 3`), which it sends three times when the louvre is changed from the IR remote. Separate from the writable `wall_mounted_louvre` select, which stays classic-only. |
 | `fan_step` | fan code (`data[3]` bits 7..5) and half-step bit `0x04` of `data[12]` (`0x1C`) or `data[14]` (`0x58`) | 1 low (code 5), 2 low + half, 3 medium (code 4), 4 medium + half, 5 high (code 3), 0 auto (code 2). Verified on a u-series wall head by stepping the IR remote one bar at a time. The climate entity keeps its three fan modes. |
-| `remote_sensor_temperature` | `0x55` from another remote (`0x40`–`0x49`, not this board's address): `data[3]`, raw/2 − 35 | Diagnostic. The room temperature a wired remote (e.g. an AWSU52) reports to the indoor unit about every 30 s. Classic `08 81 xx TT` and HM-converted `81 00 xx TT` both carry it at `data[3]`. |
+| `remote_sensor_temperature` | `0x55` from another remote (`0x40`–`0x49`, not this board's address): `data[3]`, raw/2 − 35 | Diagnostic. The room temperature a wired remote (e.g. an AWSU52) reports to the indoor unit about every 30 s. Classic and converted HM frames read `08 81 xx TT`, so it is at `data[3]`. |
 
 ### Sensor replies (service monitor)
 
 The board asks for a sensor with the classic query `SRC:MASTER:17:08:08:80:EF:00:2C:08:00:<code>:<XOR>`.
-This is the query the RBC-AWSU52's service "Monitor function" sends (HM-wrapped, canonical
-`40:00:17:0A:80:00:00:EF:00:2C:08:00:<code>:00`). HM indoor units answer HM-wrapped, without the code:
+This is the query the RBC-AWSU52's service "Monitor function" sends (HM-wrapped, converted
+`40:00:17:0A:08:80:00:EF:00:2C:08:00:<code>:00`). HM indoor units answer HM-wrapped, without the code:
 
 ```text
 A0:00:1A:0D:00:08:03:00:40:00:EF:00:80:00:2C:00:4A:88:18   TA (0x02) = 0x4A = 74 °F
@@ -311,8 +328,8 @@ Single-split and non-VRF units use a different code list (see `complete_example.
 
 `monitor_scan:` (README) queries every code `0x00`–`0xFF` once with this same query, one at a time and
 at least 2 s apart, and logs `SCAN code=0x.. result=ok|a2|a3|timeout|other` lines that
-`tools/parse_monitor_scan.py` turns into a CSV. Replies are taken as the `EF 00 80 00 <st> <hi> <lo>`
-payload of a `0x1A` addressed to the board (classic framing: `80 EF 80 00 <st> <hi> <lo>`), where
+`tools/parse_monitor_scan.py` turns into a CSV. Replies are taken as the `80 EF 00 80 00 <st> <hi> <lo>`
+data of a converted HM `0x1A` addressed to the board (classic framing: `80 EF 80 00 <st> <hi> <lo>`), where
 `<st>` is `2C` (value), `A2` (not available) or `A3` (busy). A reply to a code that timed out is
 dropped, since replies do not echo the code.
 
@@ -325,9 +342,8 @@ To send messages, the firmware just uses the normal TCC-Link format and the fram
 ### Field-setting sessions (RBC-AWSU52 field menu)
 
 Captured 2026-12-20 on a u-series VRF (UL). Air handler bus: master `0x00`, AWSU52 `0x40` (header),
-board `0x41`. Wall-head bus: master `0x03`, board `0x40`. Frames are wire bytes with CRC; "canonical"
-is the form after the HM wrapper is removed. In the canonical tail the board reads opcode2 and then
-the bytes after the pad. **Observed** means the frame was captured. **Inferred** means its meaning
+board `0x41`. Wall-head bus: master `0x03`, board `0x40`. Frames are wire bytes with CRC; "converted"
+is the classic layout the reader makes of them: mode byte, opcode2, then the tail. **Observed** means the frame was captured. **Inferred** means its meaning
 is our reading of the capture.
 
 The table below is the wired remote's full **DN setting** session (`12/61`, `12/64` and
@@ -465,9 +481,9 @@ It sends classic framing on both `normal` and `hm`, so for night operation on fr
 master `0x00` the wire bytes are `41 00 11 07 08 54 04 20 00 00 00 2F`. Compared with the AWSU52's
 `A0 00 11 0C 00 00 40 08 00 00 54 04 20 00 00 00 70 9C`: the source is the board's address, not
 `0x40`; the command-mode byte `08` sits before opcode2 instead of in the HM header; there is no
-`A0 00` wrapper, no pad byte and no CRC-16, only the XOR checksum. The data bytes are identical.
-The reader's canonical form of the AWSU52's frame is `54 00 04 20 00 00 00`: opcode2, the pad, then
-function and value; in classic framing the bytes are `08 54 04 20 …`.
+`A0 00` wrapper and no CRC-16, only the XOR checksum. The data bytes are identical: the reader
+converts the AWSU52's frame to `08 54 04 20 00 00 00`, the classic layout (mode byte, opcode2, then
+function and value).
 
 **Read-back, air-handler layout only.** The master's status carries `… 6A 00 55 55 <A> 00 00 <B> 76 6E …`
 (`0x1C`, from the target temperature on; `0x58` has two bytes more before `55 55`). `<A>` is `40`
@@ -1033,17 +1049,18 @@ remote is registered, other commands are dropped for up to 40 s more. Either rep
 
 - an ACK carrying `0x0D` at `raw[5]`, addressed to the board; or
 - an ACK of the query from the configured master, addressed to the board, that
-  echoes `0x0C` (`raw[5]` classic, `raw[4]` HM-converted). u-series VRF indoor
-  units (a RAV wall head and an MMD-UB air handler) never answer the announce
-  but ACK every query, replying in the framing they were asked in:
+  echoes `0x0C` at `raw[5]`. u-series VRF indoor units (a RAV wall head and an
+  MMD-UB air handler) don't answer the board's classic-framed announce (they do
+  answer an HM-framed one) but ACK every query, replying in the framing they were
+  asked in:
 
 ```text
 03:40:18:08:80:0C:04:03:00:00:48:00:90        classic, to the board at 0x40
-00:40:18:08:0C:00:84:03:00:00:48:00           HM-converted, to a wired remote at 0x40
+00:40:18:08:80:0C:84:03:00:00:48:00           HM-converted, to a wired remote at 0x40
 ```
 
 ACKs received during the silent period never register. When a registered remote
-goes quiet, the u-series head probes it with the HM frame `03:40:15:02:08:00`
+goes quiet, the u-series head probes it with an HM frame, converted `03:40:15:02:80:08`
 (three times about 1.2 s apart, then once 30 s later) until its queries resume.
 The component logs this at DEBUG and does not answer it.
 

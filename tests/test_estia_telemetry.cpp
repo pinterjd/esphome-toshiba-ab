@@ -1562,6 +1562,48 @@ static void master_keepalive_silence_checks() {
   }
 }
 
+// Some units ACK with four bytes and echo the command's opcode2 in the last one.
+static void four_byte_command_ack_checks() {
+  const std::vector<uint8_t> command{0x40, 0x03, 0x11, 0x0B, 0x08, 0x4C, 0x09, 0x2A,
+                                     0x6A, 0x00, 0x55, 0x55, 0x00, 0x00, 0x00, 0x54};
+  const std::vector<std::pair<std::vector<uint8_t>, bool>> replies{
+      {{0x03, 0x40, 0x18, 0x04, 0x80, 0xA1, 0x00, 0x4C, 0x32}, true},
+      {{0x03, 0x40, 0x18, 0x02, 0x80, 0xA1, 0x78}, true},
+      {{0x03, 0x40, 0x18, 0x04, 0x80, 0xA1, 0x00, 0x41, 0x3F}, false},  // Different opcode2.
+      {{0x03, 0x40, 0x18, 0x04, 0x80, 0xA2, 0x00, 0x4C, 0x31}, false},  // Not an ACK.
+      {{0x03, 0x41, 0x18, 0x04, 0x80, 0xA1, 0x00, 0x4C, 0x33}, false}};  // Another remote.
+  for (const auto &reply : replies) {
+    RecordingUart uart;
+    TestEstia unit;
+    unit.set_uart_parent(&uart);
+    unit.set_frame_format(FrameFormat::HM);
+    unit.set_master_address(0x03);
+    unit.set_remote_address(0x40);
+    unit.set_autonomous(false);
+    unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
+    auto quiet = [&]() {
+      unit.last_received_frame_millis_ = millis() - 1000;
+      unit.last_sent_frame_millis_ = millis() - 1000;
+    };
+    quiet();
+    assert(unit.enqueue_command_(hm_wire_frame(command)));
+    unit.loop();
+    assert(unit.last_unconfirmed_command_.has_value() && unit.last_unconfirmed_command_attempts_ == 1);
+    assert(uart.writes.size() == 1 && uart.writes.back() == command);
+
+    const auto ack = hm_wire_frame(reply.first);
+    assert(unit.receive_data_frame(&ack));
+    assert(unit.last_unconfirmed_command_.has_value() == !reply.second);
+    if (reply.second) {
+      // No resend once the ACK timeout would have passed.
+      quiet();
+      unit.last_unconfirmed_command_sent_ms_ = millis() - 1000;
+      unit.loop();
+      assert(uart.writes.size() == 1);
+    }
+  }
+}
+
 static void a0_restored_slider_checks() {
   uint32_t preference_key = 0x29100001;
   for (float saved : {6.0f, 0.0f, NAN, 16.0f}) {
@@ -2192,6 +2234,151 @@ static void command_retry_checks() {
   }
 }
 
+static void hm_classic_layout_checks() {
+  auto hm_unit = [](TestEstia &unit, uint8_t master) {
+    unit.set_frame_format(FrameFormat::HM);
+    unit.set_master_address(master);
+    unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
+  };
+  auto receive = [](TestEstia &unit, const std::vector<uint8_t> &wire) {
+    const auto f = hm_wire_frame(wire);
+    assert(unit.receive_data_frame(&f));
+  };
+
+  // Keep-alive: both framings of the ping, from either indoor unit.
+  const std::vector<std::pair<uint8_t, std::vector<uint8_t>>> pings{
+      {0x00, HM_MASTER_PING},
+      {0x03, {0xA0, 0x00, 0x10, 0x07, 0x00, 0x08, 0x03, 0x00, 0xFE, 0x00, 0x8A, 0x68, 0xC9}},
+      {0x00, {0x00, 0xFE, 0x10, 0x02, 0x80, 0x8A, 0xE6}},
+      {0x03, {0x03, 0xFE, 0x10, 0x02, 0x80, 0x8A, 0xE5}}};
+  for (const auto &ping : pings) {
+    TestEstia unit;
+    hm_unit(unit, ping.first);
+    receive(unit, ping.second);
+    assert(unit.last_master_keepalive_ms_.has_value());
+  }
+
+  // A wall head's classic extended status on an HM bus, then the HM form.
+  {
+    TestEstia unit;
+    hm_unit(unit, 0x03);
+    receive(unit, {0x03, 0xFE, 0x58, 0x1C, 0x80, 0x81, 0x35, 0x84, 0x00, 0x00, 0x68, 0x71, 0xE9, 0x00, 0x50, 0x00,
+                   0x00, 0x00, 0x00, 0x00, 0x76, 0x6E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xB1});
+    assert(unit.mode == climate::CLIMATE_MODE_HEAT);
+    near(unit.target_temperature, 17.0f);
+    near(unit.current_temperature, 21.5f);
+  }
+  {
+    TestEstia unit;
+    hm_unit(unit, 0x00);
+    receive(unit, {0xA0, 0x00, 0x58, 0x21, 0x00, 0x08, 0x00, 0x00, 0xFE, 0x00, 0x81, 0x35, 0x44, 0x00,
+                   0x00, 0x6A, 0x71, 0xE9, 0x00, 0x55, 0x55, 0x40, 0x00, 0x00, 0x00, 0x76, 0x6E, 0x55,
+                   0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x0A, 0x05});
+    assert(unit.mode == climate::CLIMATE_MODE_HEAT);
+    near(unit.target_temperature, 18.0f);
+    near(unit.current_temperature, 21.5f);
+  }
+
+  // Announce reply captured on a wall head (0D 08 03, then FE filler) versus the
+  // captured busy refusal A3 00 0D.
+  {
+    TestEstia unit;
+    hm_unit(unit, 0x00);
+    receive(unit, {0xA0, 0x00, 0x18, 0x09, 0x00, 0x08, 0x00, 0x00, 0x40, 0x00, 0xA3, 0x00, 0x0D, 0x1C, 0x3F});
+    assert(!unit.announce_ack_received_);
+  }
+  {
+    TestEstia unit;
+    hm_unit(unit, 0x03);
+    std::vector<uint8_t> reply{0xA0, 0x00, 0x18, 0x27, 0x00, 0x08, 0x03, 0x00, 0x40, 0x00, 0x0D, 0x08, 0x03};
+    reply.insert(reply.end(), 30, 0xFE);
+    reply.push_back(0x87);
+    reply.push_back(0x21);
+    receive(unit, reply);
+    assert(unit.announce_ack_received_);
+  }
+
+  // A remote's status query is a remote ping: listed, and followed by an
+  // automatic master address.
+  {
+    TestEstia unit;
+    hm_unit(unit, 0x03);
+    unit.master_address_auto_ = true;
+    unit.set_remote_address(0x41);
+    unit.boot_millis_ = millis();  // Within the discovery period.
+    receive(unit, {0xA0, 0x00, 0x15, 0x0C, 0x00, 0x00, 0x40, 0x08, 0x00,
+                   0x00, 0x0C, 0x81, 0x00, 0x00, 0x48, 0x00, 0x49, 0xE8});
+    assert(unit.discovered_remotes_.test(0x40));
+    assert(unit.master_address_ == 0x00);
+  }
+
+  // A remote's 55 .. 49 is a remote error report; it resets only on request.
+  for (bool autoreset : {false, true}) {
+    TestEstia unit;
+    hm_unit(unit, 0x00);
+    unit.set_remote_address(0x41);
+    unit.set_autoreset_errors(autoreset);
+    unit.announce_ack_received_ = true;  // Otherwise commands are held back.
+    receive(unit, {0xA0, 0x00, 0x55, 0x07, 0x00, 0x00, 0x40, 0x08, 0x00, 0x00, 0x49, 0x8C, 0x64});
+    assert(unit.remote_error_active_.has_value() && *unit.remote_error_active_);
+    assert(unit.write_queue_.empty() == !autoreset);
+    // The same remote's temperature report clears the error again.
+    receive(unit, {0xA0, 0x00, 0x55, 0x0B, 0x00, 0x00, 0x40, 0x08, 0x00,
+                   0x00, 0x81, 0x01, 0x70, 0x00, 0x00, 0xC0, 0xE9});
+    assert(unit.remote_error_active_.has_value() && !*unit.remote_error_active_);
+  }
+
+  // HM sensor replies keep an extra 00 and have their own decoder: the reply
+  // to this board's outstanding query is published.
+  {
+    TestEstia unit;
+    hm_unit(unit, 0x00);
+    unit.set_remote_address(0x41);
+    unit.set_monitor_temperature_unit(uint8_t(MonitorUnit::FAHRENHEIT));
+    sensor::Sensor intake;
+    unit.intake_air_temperature_sensor_ = &intake;
+    unit.sensor_query_outstanding_ = true;
+    unit.last_sensor_query_id_ = 0x02;
+    receive(unit, {0xA0, 0x00, 0x1A, 0x0D, 0x00, 0x08, 0x00, 0x00, 0x41, 0x00,
+                   0xEF, 0x00, 0x80, 0x00, 0x2C, 0x00, 0x3F, 0x1F, 0x7C});
+    near(intake.state, (63 - 32) / 1.8f);
+    assert(!unit.sensor_query_outstanding_);
+  }
+
+  // A classic frame with a bad XOR is dropped and counted.
+  {
+    TestEstia unit;
+    hm_unit(unit, 0x00);
+    const auto bad = hm_wire_frame({0x00, 0xFE, 0x10, 0x02, 0x80, 0x8A, 0xE7});
+    const uint32_t crc_failures = unit.crc_failure_count_;
+    assert(!unit.receive_data_frame(&bad));
+    assert(unit.crc_failure_count_ == crc_failures + 1);
+    assert(!unit.last_master_keepalive_ms_.has_value());
+  }
+
+  // on_data_received listeners see the classic layout.
+  {
+    TestEstia unit;
+    hm_unit(unit, 0x00);
+    std::vector<uint8_t> seen;
+    unit.add_on_data_received_callback([&](const DataFrame *f) { seen = f->get_data(); });
+    receive(unit, HM_MASTER_PING);
+    assert((seen == std::vector<uint8_t>{0x00, 0xFE, 0x10, 0x02, 0x80, 0x8A, 0xE6}));
+  }
+
+  // Auto-detection converts the frame it detects HM from.
+  {
+    TestEstia unit;
+    RecordingUart uart;
+    unit.set_uart_parent(&uart);
+    uart.rx = HM_MASTER_PING;
+    unit.can_read_packet = true;
+    for (int i = 0; i < 20; i++) unit.loop();
+    assert(unit.data_reader.frame_format() == FrameFormat::HM);
+    assert(unit.last_master_keepalive_ms_.has_value());
+  }
+}
+
 static void tu2c_fan_level_checks() {
   const uint8_t status_fans[] = {0x40, 0xA0, 0xB0, 0x80, 0x90, 0x60};
   const uint8_t command_fans[] = {0x24, 0x2A, 0x2B, 0x28, 0x29, 0x26};
@@ -2426,7 +2613,7 @@ static void hm_mixed_framing_status_checks() {
     // The production reader in HM mode passes classic frames through.
     const auto f = hm_wire_frame(hex_bytes(expected.wire));
     assert(!f.is_hm_wrapped() && !f.hm_crc16_checked() && f.validate_crc());
-    assert(status_marker_offset(&f) == 5 && f.raw[5] == 0x81);
+    assert(f.raw[4] == 0x80 && f.raw[5] == 0x81);
     assert(unit.receive_data_frame(&f));
     assert(unit.tcc_state.mode == expected.mode);
     assert(unit.tcc_state.fan == expected.fan);
@@ -2437,7 +2624,7 @@ static void hm_mixed_framing_status_checks() {
     assert(unit.crc_failure_count_ == 0);
   }
 
-  // The air handler's HM-wrapped 0x58 still decodes, with the marker at raw[4].
+  // The air handler's HM-wrapped 0x58 decodes the same way once converted.
   {
     TestEstia unit;
     unit.set_frame_format(FrameFormat::HM);
@@ -2446,7 +2633,7 @@ static void hm_mixed_framing_status_checks() {
     const auto f = hm_wire_frame(hex_bytes("A0 00 58 21 00 08 00 00 FE 00 81 35 44 00 00 6A 72 E9 00 55 55 40 00 00 "
                                            "00 76 6E 55 00 00 00 00 00 01 00 00 00 53 B1"));
     assert(f.is_hm_wrapped() && f.validate_hm_crc16());
-    assert(status_marker_offset(&f) == 4 && f.raw[4] == 0x81);
+    assert(f.raw[4] == 0x80 && f.raw[5] == 0x81);
     assert(unit.receive_data_frame(&f));
     assert(unit.tcc_state.mode == MODE_HEAT && unit.tcc_state.fan == 2);
     near(unit.tcc_state.target_temp, 18.0f);
@@ -2471,8 +2658,8 @@ static void hm_mixed_framing_status_checks() {
     assert(std::isnan(unit.tcc_state.room_temp));
   }
 
-  // Each framing is checked at its own offset only: a classic frame whose
-  // raw[4] holds 0x81 (and raw[5] does not) is ignored, and vice versa.
+  // The marker is the opcode2 byte only: a frame whose raw[4] holds 0x81
+  // (and raw[5] does not) is ignored.
   {
     TestEstia unit;
     unit.set_frame_format(FrameFormat::HM);
@@ -2732,14 +2919,13 @@ static void initial_binary_sensor_checks() {
   }
 }
 
-// Rebuild the HM wire frame for a canonical frame (src dst op len opcode2 00
+// Rebuild the HM wire frame for a converted frame (src dst op len mode opcode2
 // tail...; no trailer): A0 00 op len+5 00 SMODE src DMODE dst 00 opcode2 tail CRC16.
-static std::vector<uint8_t> hm_wire_from_canonical(const char *canonical, uint8_t src_mode = 0x08,
-                                                   uint8_t dst_mode = 0x00) {
+static std::vector<uint8_t> hm_wire_from_canonical(const char *canonical) {
   const auto c = hex_bytes(canonical);
-  assert(c.size() == 4u + c[3] && c[5] == 0x00);
-  std::vector<uint8_t> wire{0xA0, 0x00, c[2], static_cast<uint8_t>(c[3] + 5), 0x00, src_mode, c[0], dst_mode,
-                            c[1], 0x00, c[4]};
+  assert(c.size() == 4u + c[3]);
+  std::vector<uint8_t> wire{0xA0, 0x00, c[2], static_cast<uint8_t>(c[3] + 5), 0x00, uint8_t(c[4] >> 4), c[0],
+                            uint8_t(c[4] & 0x0F), c[1], 0x00, c[5]};
   wire.insert(wire.end(), c.begin() + 6, c.end());
   return hm_wrap(wire);
 }
@@ -2751,8 +2937,8 @@ struct HeadUnit : TestEstia {
     set_remote_address(remote);
   }
   // Replay a canonical HM frame (rebuilt on the wire) or a classic frame as-is.
-  void hm(const char *canonical, uint8_t src_mode = 0x08, uint8_t dst_mode = 0x00) {
-    const auto f = hm_wire_frame(hm_wire_from_canonical(canonical, src_mode, dst_mode));
+  void hm(const char *canonical) {
+    const auto f = hm_wire_frame(hm_wire_from_canonical(canonical));
     assert(f.is_hm_wrapped() && f.validate_hm_crc16());
     assert(receive_data_frame(&f));
   }
@@ -2773,15 +2959,15 @@ static void hm_status_extras_checks() {
     unsigned publishes = 0;
     conflict.add_on_state_callback([&](bool) { ++publishes; });
     // First value after boot is published even when off.
-    unit.hm("03:FE:1C:13:81:00:3D:44:00:00:68:00:70:00:00:00:00:00:76:6E:00:00:00");
+    unit.hm("03:FE:1C:13:80:81:3D:44:00:00:68:00:70:00:00:00:00:00:76:6E:00:00:00");
     assert(conflict.has_state() && !conflict.state && publishes == 1);
-    unit.hm("03:FE:1C:13:81:00:3D:44:00:00:68:00:70:00:00:00:00:00:76:6E:00:00:00");
+    unit.hm("03:FE:1C:13:80:81:3D:44:00:00:68:00:70:00:00:00:00:00:76:6E:00:00:00");
     assert(publishes == 1);
-    unit.hm("03:FE:1C:13:81:00:4D:44:04:00:68:00:30:00:00:00:00:00:76:6E:00:00:00");  // cool, set
+    unit.hm("03:FE:1C:13:80:81:4D:44:04:00:68:00:30:00:00:00:00:00:76:6E:00:00:00");  // cool, set
     assert(conflict.state && publishes == 2);
-    unit.hm("03:FE:1C:13:81:00:3D:44:04:00:68:00:70:00:00:00:00:00:76:6E:00:00:00");  // heat, still set
+    unit.hm("03:FE:1C:13:80:81:3D:44:04:00:68:00:70:00:00:00:00:00:76:6E:00:00:00");  // heat, still set
     assert(conflict.state && publishes == 2);
-    unit.hm("03:FE:1C:13:81:00:3D:44:00:00:68:00:70:00:00:00:00:00:76:6E:00:00:00");  // cleared
+    unit.hm("03:FE:1C:13:80:81:3D:44:00:00:68:00:70:00:00:00:00:00:76:6E:00:00:00");  // cleared
     assert(!conflict.state && publishes == 3);
     // Classic 0x58 carries the same flag.
     unit.classic("03:FE:58:1C:80:81:4D:44:04:00:68:71:E9:00:30:00:00:00:00:00:76:6E:00:00:00:00:00:00:00:00:00:00:6D");
@@ -2797,10 +2983,10 @@ static void hm_status_extras_checks() {
     HeadUnit fan_only;
     binary_sensor::BinarySensor conflict3;
     fan_only.set_mode_conflict_binary_sensor(&conflict3);
-    fan_only.hm("03:FE:1C:13:81:00:6D:84:00:00:6A:00:30:00:00:00:00:00:76:6E:00:00:00");  // ~30 s earlier
+    fan_only.hm("03:FE:1C:13:80:81:6D:84:00:00:6A:00:30:00:00:00:00:00:76:6E:00:00:00");  // ~30 s earlier
     assert(conflict3.has_state() && !conflict3.state);
     assert(fan_only.tcc_state.mode == MODE_FAN_ONLY && fan_only.tcc_state.fan == FAN_PEED_MED);
-    fan_only.hm("03:FE:1C:13:81:00:6D:84:04:00:6A:00:30:00:00:00:00:00:76:6E:00:00:00");
+    fan_only.hm("03:FE:1C:13:80:81:6D:84:04:00:6A:00:30:00:00:00:00:00:76:6E:00:00:00");
     assert(conflict3.state);
     fan_only.classic(
         "03:FE:58:1C:80:81:6D:84:04:00:6A:73:E9:00:30:00:00:00:00:00:76:6E:00:00:00:00:00:00:00:00:00:00:8D");
@@ -2813,10 +2999,10 @@ static void hm_status_extras_checks() {
     unit.set_preheating_binary_sensor(&preheat);
     unsigned publishes = 0;
     preheat.add_on_state_callback([&](bool) { ++publishes; });
-    unit.hm("03:FE:1C:13:81:00:3D:44:00:00:68:00:70:00:00:00:00:00:76:6E:00:00:00");
+    unit.hm("03:FE:1C:13:80:81:3D:44:00:00:68:00:70:00:00:00:00:00:76:6E:00:00:00");
     assert(preheat.has_state() && !preheat.state && publishes == 1);
     assert(unit.tcc_state.preheating == 0);
-    unit.hm("03:FE:1C:13:81:00:25:64:02:00:7C:00:10:00:00:00:00:00:76:6E:00:00:00");
+    unit.hm("03:FE:1C:13:80:81:25:64:02:00:7C:00:10:00:00:00:00:00:76:6E:00:00:00");
     assert(preheat.state && publishes == 2 && unit.tcc_state.preheating == 1);
     unit.classic("03:FE:58:1C:80:81:25:64:02:00:7C:6F:E9:00:10:00:00:00:00:00:76:6E:00:00:00:00:00:00:00:00:00:00:09");
     assert(preheat.state && publishes == 2);
@@ -2825,7 +3011,7 @@ static void hm_status_extras_checks() {
     HeadUnit both;
     both.set_mode_conflict_binary_sensor(&conflict);
     both.set_preheating_binary_sensor(&preheat);
-    both.hm("03:FE:1C:13:81:00:25:64:02:00:7C:00:10:00:00:00:00:00:76:6E:00:00:00");
+    both.hm("03:FE:1C:13:80:81:25:64:02:00:7C:00:10:00:00:00:00:00:76:6E:00:00:00");
     assert(conflict.has_state() && !conflict.state);
   }
   // Item 3: louvre state from 0x1C/0x58 and from the head's louvre broadcast.
@@ -2838,18 +3024,18 @@ static void hm_status_extras_checks() {
     unsigned swing_publishes = 0, position_publishes = 0;
     swing.add_on_state_callback([&](bool) { ++swing_publishes; });
     position.add_on_state_callback([&](float) { ++position_publishes; });
-    unit.hm("03:FE:1C:13:81:00:35:84:00:00:68:00:50:00:00:00:00:00:76:6E:00:00:00");  // default (5)
+    unit.hm("03:FE:1C:13:80:81:35:84:00:00:68:00:50:00:00:00:00:00:76:6E:00:00:00");  // default (5)
     assert(swing.has_state() && !swing.state && swing_publishes == 1);
     near(position.state, 5);
-    unit.hm("03:FE:1C:13:81:00:35:84:00:00:68:00:50:00:00:00:00:00:76:6E:00:00:00");
+    unit.hm("03:FE:1C:13:80:81:35:84:00:00:68:00:50:00:00:00:00:00:76:6E:00:00:00");
     assert(swing_publishes == 1 && position_publishes == 1);
-    unit.hm("03:FE:1C:13:81:00:25:64:00:00:7C:00:10:00:00:00:00:00:76:6E:00:00:00");  // swing on (1)
+    unit.hm("03:FE:1C:13:80:81:25:64:00:00:7C:00:10:00:00:00:00:00:76:6E:00:00:00");  // swing on (1)
     assert(swing.state && swing_publishes == 2);
     near(position.state, 1);
-    unit.hm("03:FE:1C:13:81:00:3D:64:00:00:7C:00:70:00:00:00:00:00:76:6E:00:00:00");  // fixed (7)
+    unit.hm("03:FE:1C:13:80:81:3D:64:00:00:7C:00:70:00:00:00:00:00:76:6E:00:00:00");  // fixed (7)
     assert(!swing.state);
     near(position.state, 7);
-    unit.hm("03:FE:1C:13:81:00:4D:64:00:00:68:00:30:00:00:00:00:00:76:6E:00:00:00");  // cool (3)
+    unit.hm("03:FE:1C:13:80:81:4D:64:00:00:68:00:30:00:00:00:00:00:76:6E:00:00:00");  // cool (3)
     near(position.state, 3);
     // 0x58: mirror at data[10].
     unit.classic("03:FE:58:1C:80:81:25:64:02:00:7C:6F:E9:00:10:00:00:00:00:00:76:6E:00:00:00:00:00:00:00:00:00:00:09");
@@ -2907,12 +3093,12 @@ static void hm_status_extras_checks() {
       const char *canonical;
       float expected;
     } bars[] = {
-        {"03:FE:1C:13:81:00:35:A4:00:00:68:00:50:00:00:00:00:00:76:6E:00:00:00", 1},
-        {"03:FE:1C:13:81:00:35:A4:00:00:68:00:50:00:00:00:04:00:76:6E:00:00:00", 2},
-        {"03:FE:1C:13:81:00:35:84:00:00:68:00:50:00:00:00:00:00:76:6E:00:00:00", 3},
-        {"03:FE:1C:13:81:00:35:84:00:00:68:00:50:00:00:00:04:00:76:6E:00:00:00", 4},
-        {"03:FE:1C:13:81:00:35:64:00:00:68:00:50:00:00:00:00:00:76:6E:00:00:00", 5},
-        {"03:FE:1C:13:81:00:3D:44:00:00:68:00:70:00:00:00:00:00:76:6E:00:00:00", 0},  // auto
+        {"03:FE:1C:13:80:81:35:A4:00:00:68:00:50:00:00:00:00:00:76:6E:00:00:00", 1},
+        {"03:FE:1C:13:80:81:35:A4:00:00:68:00:50:00:00:00:04:00:76:6E:00:00:00", 2},
+        {"03:FE:1C:13:80:81:35:84:00:00:68:00:50:00:00:00:00:00:76:6E:00:00:00", 3},
+        {"03:FE:1C:13:80:81:35:84:00:00:68:00:50:00:00:00:04:00:76:6E:00:00:00", 4},
+        {"03:FE:1C:13:80:81:35:64:00:00:68:00:50:00:00:00:00:00:76:6E:00:00:00", 5},
+        {"03:FE:1C:13:80:81:3D:44:00:00:68:00:70:00:00:00:00:00:76:6E:00:00:00", 0},  // auto
     };
     unsigned expected_publishes = 0;
     for (const auto &bar : bars) {
@@ -2931,7 +3117,7 @@ static void hm_status_extras_checks() {
     HeadUnit fresh;
     sensor::Sensor first;
     fresh.set_fan_step_sensor(&first);
-    fresh.hm("03:FE:1C:13:81:00:3D:44:00:00:68:00:70:00:00:00:00:00:76:6E:00:00:00");
+    fresh.hm("03:FE:1C:13:80:81:3D:44:00:00:68:00:70:00:00:00:00:00:76:6E:00:00:00");
     assert(first.has_state());
     near(first.state, 0);
     assert(status_fan_step(FAN_PEED_HIGH, true) == -1 && status_fan_step(0x06, false) == -1);
@@ -2945,15 +3131,15 @@ static void hm_status_extras_checks() {
     unit.set_remote_error_binary_sensor(&remote_error);
     unsigned publishes = 0;
     remote_temp.add_on_state_callback([&](float) { ++publishes; });
-    // HM-wrapped AWSU52 report (remote -> master: source mode 00, dest mode 08).
-    unit.hm("40:00:55:06:81:00:01:71:00:00", 0x00, 0x08);
+    // HM-wrapped AWSU52 report (remote -> master: mode 08).
+    unit.hm("40:00:55:06:08:81:01:71:00:00");
     near(remote_temp.state, 21.5f);
     assert(publishes == 1);
     // It is now recognised as a healthy remote report.
     assert(remote_error.has_state() && !remote_error.state);
-    unit.hm("40:00:55:06:81:00:01:71:00:00", 0x00, 0x08);
+    unit.hm("40:00:55:06:08:81:01:71:00:00");
     assert(publishes == 1);
-    unit.hm("40:00:55:06:81:00:01:72:00:00", 0x00, 0x08);
+    unit.hm("40:00:55:06:08:81:01:72:00:00");
     near(remote_temp.state, 22.0f);
     assert(publishes == 2);
     // Classic layout from another remote: data[3] too.
@@ -2968,12 +3154,9 @@ static void hm_status_extras_checks() {
   }
 }
 
-// HM wire frame for a canonical frame (SRC DST OP LEN OPCODE2 00 tail).
-static DataFrame registration_hm(const char *canonical, uint8_t smode = 0x08, uint8_t dmode = 0x00) {
-  const auto c = hex_bytes(canonical);
-  std::vector<uint8_t> wire{0xA0, 0x00, c[2], uint8_t(c[3] + 5), 0x00, smode, c[0], dmode, c[1], 0x00, c[4]};
-  wire.insert(wire.end(), c.begin() + 6, c.end());
-  const auto f = hm_wire_frame(hm_wrap(wire));
+// HM wire frame for a converted frame (SRC DST OP LEN MODE OPCODE2 tail).
+static DataFrame registration_hm(const char *canonical) {
+  const auto f = hm_wire_frame(hm_wire_from_canonical(canonical));
   assert(f.is_hm_wrapped() && f.validate_hm_crc16());
   return f;
 }
@@ -2987,7 +3170,7 @@ static void registration_setup(TestEstia &unit, uint8_t master, uint8_t remote, 
 }
 
 // Normal/HM registration by the master's ACK of the remote's 0x15/0x0C query.
-// u-series masters never answer the broadcast announce.
+// u-series masters do not answer the classic-framed announce.
 static void hm_registration_checks() {
   // The head's presence probe as captured on the wire.
   assert(hm_wrap(hex_bytes("A0 00 15 07 00 08 03 00 40 00 08")) ==
@@ -3004,14 +3187,14 @@ static void hm_registration_checks() {
       // Air handler: classic reply to the board at 0x41.
       {0x00, 0x41, hm_wire_frame(hex_bytes("00:41:18:08:80:0C:84:03:00:00:48:00:12")), true},
       // HM reply addressed to us: 0x0C at raw[4].
-      {0x00, 0x41, registration_hm("00:41:18:08:0C:00:84:03:00:00:48:00"), true},
+      {0x00, 0x41, registration_hm("00:41:18:08:80:0C:84:03:00:00:48:00"), true},
       // HM reply to the AWSU52 at 0x40.
-      {0x00, 0x41, registration_hm("00:40:18:08:0C:00:84:03:00:00:48:00"), false},
+      {0x00, 0x41, registration_hm("00:40:18:08:80:0C:84:03:00:00:48:00"), false},
       // A reply from another unit.
       {0x03, 0x40, hm_wire_frame(hex_bytes("00:40:18:08:80:0C:84:03:00:00:48:00:13")), false},
   };
   for (const auto &ack : acks) {
-    assert(ack.frame.raw[ack.frame.is_hm_wrapped() ? 4 : 5] == OPCODE2_PING_PONG);
+    assert(ack.frame.raw[5] == OPCODE2_PING_PONG);
     for (bool listening : {true, false}) {
       TestEstia unit;
       registration_setup(unit, ack.master, ack.remote, listening);
@@ -3077,6 +3260,7 @@ static void hm_registration_checks() {
     registration_setup(unit, 0x03, 0x40, false);
     const auto probe = hm_wire_frame(hex_bytes("A0 00 15 07 00 08 03 00 40 00 08 27 92"));
     assert(probe.is_hm_wrapped() && probe.dest == 0x40 && probe.data_length == 2);
+    assert(unit.is_presence_probe_(&probe));
     for (int i = 0; i < 4; ++i) assert(unit.receive_data_frame(&probe));
     assert(!unit.announce_ack_received_ && unit.write_queue_.empty() && unit.raw_write_queue_.empty());
   }
@@ -3087,18 +3271,18 @@ static void hm_registration_checks() {
     TestEstia unit;
     registration_setup(unit, 0x00, 0, true);
     assert(unit.remote_address_ == 0x40);
-    const auto query = registration_hm("40:00:15:07:0C:00:81:00:00:48:00", 0x00, 0x08);
+    const auto query = registration_hm("40:00:15:07:08:0C:81:00:00:48:00");
     assert(unit.receive_data_frame(&query));
     assert(unit.remote_address_ == 0x41);
     unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
     assert(unit.receive_data_frame(&query));
-    const auto ack = registration_hm("00:40:18:08:0C:00:84:03:00:00:48:00");
+    const auto ack = registration_hm("00:40:18:08:80:0C:84:03:00:00:48:00");
     assert(unit.receive_data_frame(&ack));
     assert(unit.remote_address_ == 0x41 && !unit.announce_ack_received_);
     const auto ours = hm_wire_frame(hex_bytes("00:41:18:08:80:0C:84:03:00:00:48:00:12"));
     assert(unit.receive_data_frame(&ours) && unit.announce_ack_received_);
     // A later collision at our address re-registers, query included.
-    const auto clash = registration_hm("41:00:15:07:0C:00:81:00:00:48:00", 0x00, 0x08);
+    const auto clash = registration_hm("41:00:15:07:08:0C:81:00:00:48:00");
     assert(unit.receive_data_frame(&clash));
     assert(unit.remote_address_ == 0x43 && !unit.announce_ack_received_);
     assert(unit.remote_reannounce_pending_ && unit.registration_query_pending_);
@@ -3106,7 +3290,7 @@ static void hm_registration_checks() {
 }
 
 // u-series command ACKs carry four data bytes and echo the command's opcode2.
-static void four_byte_command_ack_checks() {
+static void hm_four_byte_command_ack_checks() {
   struct Case {
     uint8_t master, remote;
     const char *command;
@@ -3142,14 +3326,14 @@ static void four_byte_command_ack_checks() {
     };
     // The AWSU52's HM ACKs, addressed to 0x40, never acknowledge 0x41's command.
     if (c.remote == 0x41) {
-      still_pending(registration_hm("00:40:18:04:A1:00:00:4C"));
-      still_pending(registration_hm("00:40:18:04:A1:00:00:54"));
+      still_pending(registration_hm("00:40:18:04:80:A1:00:4C"));
+      still_pending(registration_hm("00:40:18:04:80:A1:00:54"));
     }
     // A different echoed opcode2 does not match.
     const uint8_t m = c.master, r = c.remote;
     still_pending(hm_wire_frame({m, r, 0x18, 0x04, 0x80, 0xA1, 0x00, 0x54,
                                  uint8_t(m ^ r ^ 0x18 ^ 0x04 ^ 0x80 ^ 0xA1 ^ 0x54)}));
-    // Neither does the marker in the wrong place for the framing.
+    // Neither does the marker in the wrong place (opcode2 00, A1 after it).
     still_pending(registration_hm(c.remote == 0x41 ? "00:41:18:04:80:00:A1:4C" : "03:40:18:04:80:00:A1:4C"));
 
     if (c.remote == 0x40) {
@@ -3158,7 +3342,7 @@ static void four_byte_command_ack_checks() {
       assert(!ack.is_hm_wrapped() && unit.receive_data_frame(&ack));
     } else {
       // HM-converted reply addressed to us, as the air handler sends the AWSU52.
-      const auto ack = registration_hm("00:41:18:04:A1:00:00:4C");
+      const auto ack = registration_hm("00:41:18:04:80:A1:00:4C");
       assert(unit.receive_data_frame(&ack));
     }
     assert(!unit.last_unconfirmed_command_.has_value());
@@ -3272,6 +3456,71 @@ static void hm_monitor_answer(TestEstia &unit, uint8_t id, const DataFrame &repl
   unit.sensor_query_outstanding_ = true;
   assert(unit.receive_data_frame(&reply));
   assert(!unit.sensor_query_outstanding_ && unit.last_sensor_query_id_ == 0xFF);
+}
+
+// Captured wire bytes, through the real reader, for decoders that read the
+// converted mode and opcode2 bytes.
+static void hm_captured_wire_checks() {
+  const auto wire = [](const char *text) { return hm_wire_frame(hex_bytes(text)); };
+
+  // The master's ACK of the 15/0C query registers the board.
+  {
+    TestEstia unit;
+    registration_setup(unit, 0x00, 0x40, false);
+    const auto ack = wire("A0 00 18 0D 00 08 00 00 40 00 0C 84 03 00 00 48 00 2D FE");
+    assert(unit.receive_data_frame(&ack) && unit.announce_ack_received_);
+  }
+
+  // A remote's HM announce counts for address collision detection.
+  {
+    TestEstia unit;
+    registration_setup(unit, 0x00, 0, true);
+    assert(unit.remote_address_ == 0x40);
+    const auto announce = wire("A0 00 15 07 00 00 40 00 F0 00 0D 07 CB");
+    assert(unit.receive_data_frame(&announce) && unit.remote_address_ == 0x41);
+  }
+
+  // Monitor scan replies: a value, not available, and busy (retried once).
+  {
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    unit.set_master_address(0x00);
+    unit.set_remote_address(0x41);
+    auto &scan = unit.scan_;
+    scan.active = true;
+    scan.first = 0x00;
+    scan.last = 0xFE;
+    const auto reply = [&](const char *text) {
+      scan.awaiting = true;
+      const auto f = wire(text);
+      assert(unit.receive_data_frame(&f) && !scan.awaiting);
+    };
+    reply("A0 00 1A 0D 00 08 00 00 41 00 EF 00 80 00 2C 00 3F 1F 7C");
+    assert(scan.answered == 1 && scan.other == 0);
+    reply("A0 00 1A 0D 00 08 00 00 41 00 EF 00 80 00 A3 00 2C 7B 4D");
+    assert(scan.retried && scan.a3 == 0);
+    reply("A0 00 1A 0D 00 08 00 00 41 00 EF 00 80 00 A3 00 2C 7B 4D");
+    assert(scan.a3 == 1 && scan.other == 0);
+    unit.set_master_address(0x03);
+    unit.set_remote_address(0x40);
+    reply("A0 00 1A 0D 00 08 03 00 40 00 EF 00 80 00 A2 00 2C 92 DF");
+    assert(scan.a2 == 1 && scan.other == 0);
+  }
+
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+  // A wired remote switching night operation on.
+  {
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    unit.set_master_address(0x00);
+    unit.set_remote_address(0x41);
+    ToshibaAbFunctionSwitch night{&unit, 0};
+    unit.set_function_switch(0, &night);
+    const auto on = wire("A0 00 11 0C 00 00 40 08 00 00 54 04 20 00 00 00 70 9C");
+    assert(unit.receive_data_frame(&on));
+    assert(night.state && unit.function_on_[0] && unit.function_known_[0]);
+  }
+#endif
 }
 
 static void hm_dn_reply_checks() {
@@ -5117,7 +5366,7 @@ static void awsu52_decode_checks() {
     const float target = unit.tcc_state.target_temp;
     const auto f = hm_wire_frame(hex_bytes(
         hm_wrap_text(std::string("A0 00 1C 0D 00 08 03 00 FE 00 49 08 03 ") + x + " E9 00 00").c_str()));
-    assert(f.is_hm_wrapped() && f.data[0] == 0x49 && f.data[4] == std::strtoul(x, nullptr, 16));
+    assert(f.is_hm_wrapped() && f.data[1] == 0x49 && f.data[4] == std::strtoul(x, nullptr, 16));
     assert(unit.receive_data_frame(&f));
     assert((std::isnan(target) ? std::isnan(unit.tcc_state.target_temp) : unit.tcc_state.target_temp == target) &&
            unit.setting_guard_ == TestEstia::SettingGuard::IDLE);
@@ -5697,7 +5946,22 @@ static void hm_check_code_checks() {
     assert(b.shows("E04", true));
     b.feed(AH_58_FAULT);
     b.feed(ASKED_E04);
+    // The wired remote's fault query (55 .. 49) is a classic remote error
+    // report once converted. With autoreset off (the default) it only sets the
+    // sensor; the check code itself still comes from the master's frames.
+    binary_sensor::BinarySensor remote_error;
+    b.unit.set_remote_error_binary_sensor(&remote_error);
+    b.unit.set_autoreset_errors(false);
     b.feed(REQUEST);
+    assert(remote_error.has_state() && remote_error.state);
+    assert(b.shows("E04", true) && b.codes.size() == 1);
+    // With autoreset on, the same query does send a reset.
+    b.unit.set_autoreset_errors(true);
+    const auto request = hm_wire_frame(hex_bytes(REQUEST));
+    assert(b.unit.receive_data_frame(&request));
+    assert(!b.unit.write_queue_.empty() || !b.unit.raw_write_queue_.empty());
+    while (!b.unit.write_queue_.empty()) b.unit.write_queue_.pop();
+    while (!b.unit.raw_write_queue_.empty()) b.unit.raw_write_queue_.pop();
     assert(b.shows("E04", true) && b.codes.size() == 1);
     b.feed(E04_CLEAR);
     assert(b.shows("None", false));
@@ -5940,6 +6204,7 @@ int main() {
   a0_restored_slider_checks();
   a0_demand_startup_checks();
   master_keepalive_silence_checks();
+  four_byte_command_ack_checks();
   first_gen_fault_refresh_checks();
   first_gen_fault_checks();
   first_gen_cooling_setpoint_checks();
@@ -5968,7 +6233,8 @@ int main() {
   read_only_transmission_checks();
   command_retry_checks();
   hm_registration_checks();
-  four_byte_command_ack_checks();
+  hm_four_byte_command_ack_checks();
+  hm_captured_wire_checks();
   target_range_checks();
   hm_monitor_checks();
   setting_mode_checks();
@@ -5985,6 +6251,7 @@ int main() {
   master_parameter_checks();
   rx_error_checks();
   tx_echo_checks();
+  hm_classic_layout_checks();
   TestEstia unit;
   unit.set_frame_format(FrameFormat::A0);
   ToshibaAbEstiaZoneClimate z1(&unit), z2(&unit, 2);

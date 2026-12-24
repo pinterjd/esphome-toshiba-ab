@@ -116,13 +116,12 @@ void ToshibaAbClimate::function_command_failed_(const DataFrame &frame) {
 }
 
 // Any remote's function frame on the bus, acknowledged or not, and the
-// energy-saving percentage. The HM reader's canonical form is
-// <opcode2> <pad> <a> <b> ... and the classic form <mode> <opcode2> <a> <b>:
-// opcode2 moves, the bytes after it do not.
+// energy-saving percentage: <mode> <opcode2> <a> <b> ..., converted HM frames
+// included.
 void ToshibaAbClimate::function_frame_seen_(const DataFrame *frame) {
   if (frame->opcode1 != OPCODE_PARAMETER || frame->data_length < 4)
     return;
-  const uint8_t opcode2 = frame->is_hm_wrapped() ? frame->data[0] : frame->data[1];
+  const uint8_t opcode2 = frame->data[1];
   if (opcode2 == OPCODE2_SAVE && frame->data_length >= 4) {
     const int index = function_index(frame->data[2]);
     if (index < 0 || this->function_switch_[index] == nullptr)

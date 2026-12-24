@@ -60,15 +60,13 @@ void ToshibaAbClimate::publish_setting_mode_(bool active) {
     this->setting_mode_binary_sensor_->publish_state(active);
 }
 
-// Session evidence from a frame (any source, before normal dispatch). The
-// tail after opcode2 starts at data[2] in both framings: HM-converted frames
-// carry opcode2 at data[0] and a pad at data[1], classic frames a mode byte
-// at data[0] and opcode2 at data[1].
+// Session evidence from a frame (any source, before normal dispatch). Classic
+// and converted HM frames read <mode> <opcode2> <tail ...>.
 void __attribute__((noinline)) ToshibaAbClimate::observe_setting_session_(const DataFrame *frame) {
   if (!this->setting_guard_applies_() || frame->data_length < 2)
     return;
   const bool from_master = frame->source == this->master_address_;
-  const uint8_t op2 = frame->is_hm_wrapped() ? frame->data[0] : frame->data[1];
+  const uint8_t op2 = frame->data[1];
   const uint8_t *tail = frame->data + 2;
   const uint8_t tail_len = frame->data_length - 2;
   this->observe_power_(frame, from_master);
@@ -110,7 +108,7 @@ void __attribute__((noinline)) ToshibaAbClimate::observe_setting_session_(const 
       return;
     case OPCODE_STATUS:
     case OPCODE_EXTENDED_STATUS:
-      if (from_master && frame->size() > status_marker_offset(frame) && frame->raw[status_marker_offset(frame)] == 0x81)
+      if (from_master && frame->size() > 5 && frame->raw[5] == 0x81)
         this->setting_guard_status_seen_();
       return;
     default:
@@ -255,8 +253,7 @@ void ToshibaAbClimate::note_monitor_busy_(uint8_t id) {
 void ToshibaAbClimate::observe_power_(const DataFrame *frame, bool from_master) {
   const uint32_t now = millis();
   if (from_master && (frame->opcode1 == OPCODE_STATUS || frame->opcode1 == OPCODE_EXTENDED_STATUS)) {
-    const uint8_t marker = status_marker_offset(frame);
-    if (frame->size() <= marker || frame->raw[marker] != 0x81 || frame->data_length <= STATUS_DATA_MODEPOWER_BYTE)
+    if (frame->size() <= 5 || frame->raw[5] != 0x81 || frame->data_length <= STATUS_DATA_MODEPOWER_BYTE)
       return;
     const bool on = (frame->data[STATUS_DATA_MODEPOWER_BYTE] & STATUS_DATA_POWER_MASK) != 0;
     if (this->unit_power_known_ && this->unit_power_on_ && !on) {
@@ -275,12 +272,11 @@ void ToshibaAbClimate::observe_power_(const DataFrame *frame, bool from_master) 
     }
     return;
   }
-  // Remote power command: HM 11 41 00 0x (opcode2 at data[0]); classic
-  // 11 08 41 0x (opcode2 at data[1]). Power is bit 0 of data[2].
+  // Remote power command: 11 .. 08 41 0x. Power is bit 0 of data[2].
   if (frame->opcode1 != OPCODE_PARAMETER || from_master || frame->source < 0x40 || frame->source > 0x4F ||
       frame->data_length < 3)
     return;
-  const uint8_t op2 = frame->is_hm_wrapped() ? frame->data[0] : frame->data[1];
+  const uint8_t op2 = frame->data[1];
   if (op2 != OPCODE2_POWER)
     return;
   if ((frame->data[2] & 0x01) == 0) {
