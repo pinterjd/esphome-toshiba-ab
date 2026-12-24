@@ -1884,7 +1884,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   DataFrame make_estia_first_gen_fault_query_() const;
   bool is_own_tx_echo_(const DataFrame *f) const; //used to filter echo after sending frame
   void remember_tx_frame_for_echo_(const uint8_t *bytes, size_t size, bool tu2c);
-  static bool build_echo_frame_(const uint8_t *bytes, size_t size, bool tu2c, DataFrame &out);
+  bool build_echo_frame_(const uint8_t *bytes, size_t size, bool tu2c, DataFrame &out) const;
   static bool same_wire_frame_(const DataFrame &received, const DataFrame &sent);
   void update_frame_validation_();
   void record_crc_failure_();

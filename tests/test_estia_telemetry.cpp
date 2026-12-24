@@ -3523,6 +3523,30 @@ static void hm_captured_wire_checks() {
 #endif
 }
 
+// A raw HM frame comes back from the reader converted: it is still our echo.
+static void hm_raw_echo_checks() {
+  const auto raw = hex_bytes("A0 00 15 09 00 00 40 08 00 00 07 00 C2 F3 DC");
+  for (const bool sent : {true, false}) {
+    RecordingUart uart;
+    TestEstia unit;
+    unit.set_uart_parent(&uart);
+    registration_setup(unit, 0x00, 0, false);
+    assert(unit.remote_address_ == 0x40);
+    unit.announce_ack_received_ = true;  // Otherwise raw frames are refused.
+    if (sent) {
+      unit.last_received_frame_millis_ = millis() - 1000;
+      unit.last_sent_frame_millis_ = millis() - 1000;
+      assert(unit.send_raw_frame_from_text("A0:00:15:09:00:00:40:08:00:00:07:00:C2:F3:DC"));
+      unit.loop();
+      assert(uart.writes.size() == 1 && uart.writes.back() == raw);
+    }
+    const auto heard = hm_wire_frame(raw);
+    assert(unit.receive_data_frame(&heard));
+    // Sent by us: swallowed. Otherwise it is another remote at our address.
+    assert((unit.remote_address_ == 0x40) == sent);
+  }
+}
+
 static void hm_dn_reply_checks() {
   // An outdoor DN read's reply (status 0x14) arriving while a monitor query is
   // outstanding is not its answer: the query stays pending, and the real reply
@@ -6235,6 +6259,7 @@ int main() {
   hm_registration_checks();
   hm_four_byte_command_ack_checks();
   hm_captured_wire_checks();
+  hm_raw_echo_checks();
   target_range_checks();
   hm_monitor_checks();
   setting_mode_checks();

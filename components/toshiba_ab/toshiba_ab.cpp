@@ -180,9 +180,19 @@ void ToshibaAbClimate::remember_tx_frame_for_echo_(const uint8_t *bytes, size_t 
   this->last_tx_frame_millis_ = millis();
 }
 
-bool ToshibaAbClimate::build_echo_frame_(const uint8_t *bytes, size_t size, bool tu2c, DataFrame &out) {
+// The frame the reader will hand back for bytes we put on the bus.
+bool ToshibaAbClimate::build_echo_frame_(const uint8_t *bytes, size_t size, bool tu2c, DataFrame &out) const {
   if (bytes == nullptr || size == 0 || size > DATA_FRAME_MAX_SIZE + 3) {
     return false;
+  }
+
+  // In HM mode an A0:00 frame comes back with its wrapper removed.
+  if (this->data_reader.frame_format() == FrameFormat::HM && size >= 12 && size <= DATA_FRAME_MAX_SIZE &&
+      bytes[0] == 0xA0 && bytes[1] == 0x00) {
+    if (size != size_t(bytes[3]) + 6) return false;  // LEN does not match what was written
+    std::memcpy(out.raw, bytes, size);
+    out.data_length = bytes[3];
+    return DataFrameReader::canonicalize_hm_frame(&out, size);
   }
 
   const uint8_t *payload = bytes;
@@ -215,14 +225,7 @@ bool ToshibaAbClimate::build_echo_frame_(const uint8_t *bytes, size_t size, bool
 void ToshibaAbClimate::track_tx_echo_(const uint8_t *bytes, size_t size) {
   if (this->tx_echo_mismatches_sensor_ == nullptr) return;
   PendingEcho sent{};
-  // An HM A0:00 frame comes back from the reader with its wrapper removed; the
-  // A0 (R32) reader keeps the wrapped form.
-  if (this->data_reader.frame_format() != FrameFormat::A0 && size >= 12 && size <= DATA_FRAME_MAX_SIZE &&
-      bytes[0] == 0xA0 && bytes[1] == 0x00) {
-    std::memcpy(sent.frame.raw, bytes, size);
-    sent.frame.data_length = bytes[3];
-    if (!DataFrameReader::canonicalize_hm_frame(&sent.frame, size)) return;
-  } else if (!build_echo_frame_(bytes, size, this->data_reader.frame_format() == FrameFormat::TU2C, sent.frame)) {
+  if (!this->build_echo_frame_(bytes, size, this->data_reader.frame_format() == FrameFormat::TU2C, sent.frame)) {
     return;  // not a frame the reader could hand back, so it is not tracked
   }
   sent.sent_ms = millis();
