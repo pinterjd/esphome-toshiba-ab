@@ -191,6 +191,35 @@ reply is `80 EF 80 00 <st> <hi> <lo>` in either framing.
 The wired remote's monitor query (marker `2C`) and its `0x55` report also carry one more `00` at the end,
 which stays in the converted frame.
 
+### Transmitting in HM (`hm_transmit_framing: hm`)
+
+By default the board sends classic frames on an HM bus (apart from its announce and raw frames), and the
+unit answers each message in the framing it was asked in. With `hm_transmit_framing: hm` each classic
+frame is converted just before it is written:
+
+```text
+classic  SRC DST OP LEN MODE DATA... XOR
+HM       A0 00 OP LEN' 00 (MODE >> 4) SRC (MODE & 0F) DST 00 DATA... CRC_H CRC_L
+```
+
+`LEN'` counts the bytes after itself up to the CRC, which is the CRC-16/MCRF4XX of everything before it.
+Two exceptions, both as a wired remote sends them:
+
+- type `17` has an extra `00` after its first data byte (`80 EF ...` becomes `80 00 EF ...`);
+- type `17` with marker `2C` (the monitor query) and type `55` have one more `00` at the end of the data.
+
+**Captured** from a wired remote, and matched byte for byte: the announce, the `15/0C` status question,
+`E8 94`, power off, mode/fan, full state, night operation on, the `55` temperature report and a monitor
+query. **Inferred:** that the same rule holds for every other frame the component sends (the other
+function switches, vent, power on, the louvre broadcast, the `E8 9E` read), and that the unit answers
+them alike. `07`, `CF`, `E1`, `E2`, `ED` and `FB` have only been seen answered in classic when asked in
+classic; a reply in either framing is accepted for every code.
+
+The external sensor's report (`42 00 11 ... 08 89`) has never been seen in HM and stays classic. So does
+the classic announce, and raw frames go out as written.
+
+HM frames are 6 to 8 bytes longer (about 37 ms at 2400 baud at most).
+
 ### Read-only status fields
 
 These optional entities are decoded from `0x1C` STATUS and `0x58` EXTENDED STATUS (any framing) and
@@ -504,11 +533,13 @@ converts the AWSU52's frame to `08 54 04 20 00 00 00`, the classic layout (mode 
 function and value).
 
 **Read-back, air-handler layout only.** The master's status carries `… 6A 00 55 55 <A> 00 00 <B> 76 6E …`
-(`0x1C`, from the target temperature on; `0x58` has two bytes more before `55 55`). `<A>` is `40`
-normal and `41` with energy saving on (bit 0), in both `0x1C` and `0x58`. `<B>` goes `00`→`40` with
+(`0x1C`, from the target temperature on; `0x58` has two bytes more before `55 55`). `<A>` is at offset 9
+from the `81` marker in `0x1C` and offset 11 in `0x58`. Bit `0x40` is on while night operation is on (it
+followed all four changes on 2026-12-20 within about a second), and bit `0x01` while energy saving is
+on, in both `0x1C` and `0x58`. `<B>` goes `00`→`40` with
 soft cooling on (`0x1C`, 15:10:47 → `00` at 15:11:04); its position in `0x58` is unverified, so only
 `0x1C` is read. The wall head's status (`81 35 44 00 00 67 00 50 00 …`) has no `55 55` block and
-nothing is read from it. Night operation has no read-back.
+nothing is read from it. The component does not read the night operation bit yet.
 
 ### Energy-saving percentage (indoor DN C2)
 

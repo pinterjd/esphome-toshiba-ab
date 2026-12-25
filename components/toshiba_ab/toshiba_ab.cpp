@@ -1142,6 +1142,38 @@ void ToshibaAbClimate::handle_remote_address_collision_(uint8_t address, const c
   }
 }
 
+// Classic SRC DST OP LEN MODE DATA.. XOR becomes, in HM,
+//   A0 00 OP LEN' 00 (MODE >> 4) SRC (MODE & 0F) DST 00 DATA.. CRC_H CRC_L
+// LEN' counts from after itself up to the CRC-16/MCRF4XX, which covers all
+// before it. As the wired remote sends them, type 0x17 has a 00 after its first
+// data byte, and a monitor query (marker 2C) and type 0x55 one more at the end.
+// Not converted: a frame already wrapped, the external sensor's report (0x42,
+// never seen in HM) and the classic announce, which is sent for units that only
+// know classic.
+std::vector<uint8_t> __attribute__((noinline)) ToshibaAbClimate::hm_wire_from_classic_(const DataFrame &frame) {
+  std::vector<uint8_t> out;
+  const uint8_t len = frame.data_length;
+  if (frame.is_tu2c() || frame.is_estia() || len < 2 || len > DATA_FRAME_MAX_SIZE - 16 ||
+      (frame.raw[0] == 0xA0 && frame.raw[1] == 0x00) || frame.source == TOSHIBA_TEMP_SENSOR ||
+      (frame.dest == TOSHIBA_BROADCAST && frame.opcode1 == OPCODE_ERROR_HISTORY && len == 2 && frame.data[1] == 0x0D))
+    return out;
+  const bool query = frame.opcode1 == OPCODE_SENSOR_QUERY;
+  const bool trailing = (query && len >= 5 && frame.data[4] == 0x2C) || frame.opcode1 == OPCODE_TEMPERATURE;
+  out.reserve(len + 13);
+  out = {0xA0, 0x00, frame.opcode1, 0x00, 0x00, static_cast<uint8_t>(frame.data[0] >> 4), frame.source,
+         static_cast<uint8_t>(frame.data[0] & 0x0F), frame.dest, 0x00};
+  for (uint8_t i = 1; i < len; i++) {
+    out.push_back(frame.data[i]);
+    if (query && i == 1) out.push_back(0x00);
+  }
+  if (trailing) out.push_back(0x00);
+  out[3] = static_cast<uint8_t>(out.size() - 4);
+  const uint16_t crc = crc16_mcrf4xx(out.data(), out.size());
+  out.push_back(crc >> 8);
+  out.push_back(crc & 0xFF);
+  return out;
+}
+
 // A0 00 15 07 00 00 SRC 00 F0 00 0D + CRC-16, high byte first.
 std::vector<uint8_t> ToshibaAbClimate::hm_announce_frame_() const {
   std::vector<uint8_t> raw{0xA0, 0x00, OPCODE_ERROR_HISTORY, 0x07, 0x00, 0x00,
@@ -4105,7 +4137,14 @@ void ToshibaAbClimate::loop() {
       } else {
         log_data_frame("Write frame", &frame);
       }
-      this->remember_tx_frame_for_echo_(frame.raw, frame.size(), frame.is_tu2c());
+      // With hm_transmit_framing: hm the queue and ACK tracking keep the classic
+      // frame; only what goes on the wire, and its remembered echo, is HM.
+      std::vector<uint8_t> hm_wire;
+      if (this->hm_transmit_framing_)
+        hm_wire = hm_wire_from_classic_(frame);
+      const uint8_t *wire = hm_wire.empty() ? frame.raw : hm_wire.data();
+      const size_t wire_size = hm_wire.empty() ? frame.size() : hm_wire.size();
+      this->remember_tx_frame_for_echo_(wire, wire_size, frame.is_tu2c());
       if (frame.is_tu2c() && frame.raw[0] == 0x0C && frame.raw[4] == 0x41 && frame.raw[5] == 0x5C) {
         this->tu2c_monitor_query_id_ = frame.raw[7];
         this->tu2c_monitor_requester_ = frame.raw[1];
@@ -4139,8 +4178,8 @@ void ToshibaAbClimate::loop() {
           ESP_LOGW(TAG, "TU2C frame too large to send (size=%u)", static_cast<unsigned>(raw_size));
         }
       } else {
-        log_tx_bytes(frame.raw, frame.size());
-        this->write_bus_frame_(frame.raw, frame.size());
+        log_tx_bytes(wire, wire_size);
+        this->write_bus_frame_(wire, wire_size);
       }
 
       if (sending_fault_refresh) {

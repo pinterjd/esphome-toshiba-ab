@@ -13,10 +13,16 @@
 using namespace esphome;
 using namespace esphome::toshiba_ab;
 
+// Set to run a group of HM checks again with hm_transmit_framing: hm.
+static bool test_hm_transmit_framing = false;
+
 struct TestEstia : ToshibaAbClimate {
   // setup() never runs here, so start every unit well past the boot grace period, whatever the host's
   // uptime (millis() counts from host boot). Unsigned wrap keeps the differences right.
-  TestEstia() { this->boot_millis_ = millis() - 3600000u; }
+  TestEstia() {
+    this->boot_millis_ = millis() - 3600000u;
+    this->set_hm_transmit_framing(test_hm_transmit_framing);
+  }
   using ToshibaAbClimate::publish_estia_telemetry_;
   // The host runner enables access to internal queues to verify exact wire commands.
   std::vector<uint8_t> pop_command() {
@@ -6842,6 +6848,7 @@ static void hm_classic_reply_checks() {
   const auto status = hm_wire_frame(hm_wrap({0xA0, 0x00, 0x55, 0x09, 0x00, 0x00, 0x40, 0x08, 0x00, 0x00, 0x81, 0x00, 0x71}));
   assert(status.data_length == 4 && status.raw[6] == 0x00 && status.raw[7] == 0x71);
 }
+#include "test_hm_transmit.h"
 
 int main() {
   zone_mode_capability_checks();
@@ -6910,6 +6917,16 @@ int main() {
   hm_classic_layout_checks();
   call_level_checks();
   hm_classic_reply_checks();
+  hm_transmit_checks();
+  // What the board does is the same whichever framing it transmits in.
+  test_hm_transmit_framing = true;
+  hm_registration_checks();
+  setting_mode_checks();
+  power_restore_checks();
+  setpoint_limit_checks();
+  function_checks();
+  contact_during_scan_checks();
+  test_hm_transmit_framing = false;
   TestEstia unit;
   unit.set_frame_format(FrameFormat::A0);
   ToshibaAbEstiaZoneClimate z1(&unit), z2(&unit, 2);

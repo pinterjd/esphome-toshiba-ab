@@ -196,6 +196,18 @@ Air-to-air units use one of three supported AB protocol variations:
 For byte-level differences, aliases and detection behavior, read
 [Toshiba AB protocol frame formats](docs/frame_formats.md).
 
+With `frame_format: hm` you can also choose how the board transmits:
+
+```yaml
+    frame_format: hm
+    hm_transmit_framing: classic   # default; or hm
+```
+
+Leave it at the default, which works on every system we've tested; HM units accept both, and `hm` gives
+the stronger CRC-16 check. It needs `frame_format: hm` (not `auto`). The external sensor's report
+(`report_sensor_temp`, from address `0x42`) stays classic with either setting, because it has never been
+seen in HM. Raw frames go out exactly as you write them.
+
 ### Minimal ESPHome configuration
 
 This is the complete component-specific portion for TCC-Link and HM. Add your normal
@@ -610,7 +622,8 @@ The switches follow every `11/54` frame on the bus, from any remote, ACKed or no
 reads back the setting, the status wins: on an air handler's status (`55 55 <energy saving> 00 00
 <soft cooling> 76 6E`) energy saving is read from `0x1C` and `0x58`, and soft cooling from `0x1C`. A
 wall head's status has no such block, so there the switches follow frames and your own commands only.
-Night operation has no read-back anywhere: its switch shows what was last sent or seen. A command that
+The air handler's status also carries night operation (bit `40` of the energy-saving byte), but the
+component does not read it yet: the Night Operation switch shows what was last sent or seen. A command that
 is not acknowledged puts the switch back. While a setting session runs, switch commands are dropped
 with a warning, like Home Assistant's. The switches don't restore their state at boot (a restored "on"
 would be sent to the unit); they show unknown until a frame or a command.

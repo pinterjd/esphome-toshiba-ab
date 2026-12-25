@@ -67,6 +67,7 @@ CONF_REMOTE = "remote"
 CONF_COMMAND_MODE_READ = "command_mode_read"
 CONF_COMMAND_MODE_WRITE = "command_mode_write"
 CONF_FRAME_FORMAT = "frame_format"
+CONF_HM_TRANSMIT_FRAMING = "hm_transmit_framing"
 CONF_FILTER_FRAMES = "filter_frames"
 CONF_FAN_LEVELS = "fan_levels"
 CONF_PACKET_MIN_WAIT = "packet_min_wait"
@@ -403,6 +404,15 @@ def _water_thermostat(default_name, default_max=65):
     return validate
 
 
+def _validate_hm_transmit_framing(config):
+    if config[CONF_HM_TRANSMIT_FRAMING] == "hm" and config[CONF_FRAME_FORMAT] != "hm":
+        raise cv.Invalid(
+            "hm_transmit_framing: hm requires frame_format: hm "
+            f"(frame_format is {config[CONF_FRAME_FORMAT]})"
+        )
+    return config
+
+
 def _validate_fan_levels(config):
     tu2c = config[CONF_FRAME_FORMAT] in ("tu2c", "u", "wrapped")
     config.setdefault(CONF_FAN_LEVELS, 5 if tu2c else 3)
@@ -544,6 +554,7 @@ CONFIG_SCHEMA = cv.All(
         cv.Optional(CONF_COMMAND_MODE_READ, default=0x08): cv.uint8_t,
         cv.Optional(CONF_COMMAND_MODE_WRITE, default=0x80): cv.uint8_t,
         cv.Optional(CONF_FRAME_FORMAT, default="auto"): cv.one_of(*FRAME_FORMATS, lower=True),
+        cv.Optional(CONF_HM_TRANSMIT_FRAMING, default="classic"): cv.one_of("classic", "hm", lower=True),
         cv.Optional(CONF_FILTER_FRAMES, default=True): cv.boolean,
         cv.Optional(CONF_FAN_LEVELS): cv.one_of(3, 5, int=True),
         cv.Optional(CONF_PACKET_MIN_WAIT, default="200ms"): cv.positive_time_period_milliseconds,
@@ -942,6 +953,7 @@ CONFIG_SCHEMA = cv.All(
     ).extend(uart.UART_DEVICE_SCHEMA).extend(cv.COMPONENT_SCHEMA),
     _validate_wall_mounted_louvre,
     _validate_fan_levels,
+    _validate_hm_transmit_framing,
 )
 
 
@@ -1081,6 +1093,8 @@ async def to_code(config):
             cg.add(var.set_frame_format_auto())
         else:
             cg.add(var.set_frame_format(FRAME_FORMATS[config[CONF_FRAME_FORMAT]]))
+    if config[CONF_HM_TRANSMIT_FRAMING] == "hm":
+        cg.add(var.set_hm_transmit_framing(True))
     cg.add(var.set_fan_levels(config[CONF_FAN_LEVELS]))
     if CONF_FILTER_FRAMES in config:
         cg.add(var.set_filter_frames(config[CONF_FILTER_FRAMES]))

@@ -1659,6 +1659,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void tu2c_send_ping();
   void send_regular_remote_temperature_();
   void set_always_report_temperature(bool enabled) { always_report_temperature_ = enabled; }
+  // hm_transmit_framing: hm. Only config validation allows it, with frame_format: hm.
+  void set_hm_transmit_framing(bool hm) { hm_transmit_framing_ = hm; }
   void set_intake_air_temperature_sensor(sensor::Sensor *sensor) { intake_air_temperature_sensor_ = sensor; }
   // On while a wired remote's field-setting session runs or settles.
   void set_setting_mode_binary_sensor(binary_sensor::BinarySensor *sensor) { setting_mode_binary_sensor_ = sensor; }
@@ -1739,6 +1741,9 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   // registers us, and the master's ACK of that query.
   void registration_tick_();
   std::vector<uint8_t> hm_announce_frame_() const;
+  // The HM wire bytes for a queued classic-layout frame, or empty if it goes
+  // out as it is.
+  static std::vector<uint8_t> hm_wire_from_classic_(const DataFrame &frame);
   bool is_registration_query_(const DataFrame &frame) const;
   void handle_registration_query_ack_(const DataFrame *frame);
   void log_master_query_(const DataFrame *frame);
@@ -2311,6 +2316,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
 
   bool frame_format_auto_{true};
   bool frame_format_confirmed_{false};
+  bool hm_transmit_framing_{false};
   uint8_t auto_a0_prefix_match_{0};
   bool auto_a0_collecting_{false};
   uint8_t auto_a0_buffer_[DATA_FRAME_MAX_SIZE + 2]{};

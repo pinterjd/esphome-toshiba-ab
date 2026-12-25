@@ -1,6 +1,6 @@
 // Call level: asks the indoor unit how hard it is calling for heat or cooling
-// (0-15, 0 = not calling), Normal/HM only. The question is a classic read
-// (15 .. E8 00 01 00 94). The answer does not say which question it belongs to,
+// (0-15, 0 = not calling), Normal/HM only. The question is a read
+// (15 .. E8 00 01 00 94), sent in the transmit framing. The answer does not say which question it belongs to,
 // so it is taken only while this one is outstanding.
 #include "toshiba_ab.h"
 #include "esphome/core/log.h"
