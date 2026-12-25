@@ -75,7 +75,7 @@ if args.log:
     assert proc.returncode == 0, proc.stderr
     by = {r["code"]: r for r in rows}
     assert len(rows) == 14 and by["0x02"]["raw_dec"] == "72" and by["0x07"]["result"] == "a3"
-    assert by["0x0C"]["result"] == "other" and by["0x0C"]["frame"] == "EF:00:80:00:5A:00:01"
+    assert by["0x0C"]["result"] == "other" and by["0x0C"]["frame"] == "EF:80:00:5A:00:01"
     assert "scan done: answered=6 a2=6 a3=1 timeout=0 other=1" in proc.stdout, proc.stdout
     assert proc.stderr == ""
 print("Monitor scan parser checks passed")

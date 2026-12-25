@@ -89,19 +89,19 @@ void __attribute__((noinline)) ToshibaAbClimate::observe_setting_session_(const 
       }
       return;
     case 0x12:  // 12 .. EF 00 61|64: session setup
-      if (!from_master && tail_len >= 4 && tail[1] == 0xEF && (tail[3] == 0x61 || tail[3] == 0x64)) {
+      if (!from_master && tail_len >= 3 && tail[0] == 0xEF && (tail[2] == 0x61 || tail[2] == 0x64)) {
         this->setting_session_seen_ = true;
-        this->setting_guard_enter_(tail[3] == 0x61 ? "12/61 from remote" : "12/64 from remote");
+        this->setting_guard_enter_(tail[2] == 0x61 ? "12/61 from remote" : "12/64 from remote");
       }
       return;
     case OPCODE_SENSOR_QUERY:  // "waiting": 17 .. EF 00 14 F5 with a countdown in place of opcode2 0x80
-      if (!from_master && op2 != 0x80 && tail_len >= 5 && tail[1] == 0xEF && tail[3] == 0x14 && tail[4] == 0xF5) {
+      if (!from_master && op2 != 0x80 && tail_len >= 4 && tail[0] == 0xEF && tail[2] == 0x14 && tail[3] == 0xF5) {
         this->setting_session_seen_ = true;
         this->setting_guard_enter_("17 waiting from remote");
       }
       return;
     case 0x13:  // 13/80 .. EF 00 64 01: confirm
-      if (!from_master && op2 == 0x80 && tail_len >= 5 && tail[1] == 0xEF && tail[3] == 0x64 && tail[4] == 0x01) {
+      if (!from_master && op2 == 0x80 && tail_len >= 4 && tail[0] == 0xEF && tail[2] == 0x64 && tail[3] == 0x01) {
         this->setting_session_seen_ = true;
         this->setting_guard_enter_("13/64 confirm from remote");
       }

@@ -3766,7 +3766,7 @@ static void hm_dn_reply_checks() {
     unit.sensor_query_outstanding_ = true;
     const auto dn = hm_wire_frame(hm_wrap({0xA0, 0x00, 0x1A, 0x11, 0x00, 0x08, 0x00, 0x00, 0x41, 0x00, 0xEF, 0x00, 0x80,
                                            0x00, 0x14, 0x00, 0x19, 0x01, 0x03, 0x00, 0x00}));
-    assert(dn.is_hm_wrapped() && dn.validate_hm_crc16() && unit.is_hm_dn_reply_(&dn));
+    assert(dn.is_hm_wrapped() && dn.validate_hm_crc16() && unit.is_dn_reply_(&dn));
     assert(unit.receive_data_frame(&dn));
     assert(!ta.has_state());
     assert(unit.sensor_query_outstanding_ && unit.last_sensor_query_id_ == 0x02);
@@ -4966,7 +4966,7 @@ static void monitor_scan_checks() {
     assert(sim.has("SCAN code=0x06 result=timeout ms=5000"));
     assert(sim.has("SCAN code=0x07 result=timeout ms=5000"));
     assert(sim.has("SCAN code=0x08 result=ok raw=0x0123 ms=125"));  // not the late 0x7777
-    assert(sim.has("SCAN code=0x09 result=other ms=125 frame=EF:00:80:00:5A:00:01"));
+    assert(sim.has("SCAN code=0x09 result=other ms=125 frame=EF:80:00:5A:00:01"));
     assert(!sim.has_prefix("raw=0x7777"));
     size_t code_lines = 0;
     for (size_t pos = 0; (pos = sim.log.find("SCAN code=", pos)) != std::string::npos; ++pos) ++code_lines;
@@ -6771,6 +6771,78 @@ static void call_level_checks() {
   std::cout << "Call level checks passed\n";
 }
 
+// The converted form of the types HM pads with a 00 is the classic one, and a
+// reply in either framing ends in the same place.
+static void hm_classic_reply_checks() {
+  const auto classic = [](const char *without_crc) {
+    auto bytes = hex_bytes(without_crc);
+    uint8_t crc = 0;
+    for (const uint8_t b : bytes) crc ^= b;
+    bytes.push_back(crc);
+    return hm_wire_frame(bytes);
+  };
+  const auto same = [](const DataFrame &a, const DataFrame &b) {
+    return a.size() == b.size() && std::memcmp(a.raw, b.raw, a.size()) == 0;
+  };
+  // Sensor code: value, not available, busy. HM is as captured on the wire.
+  struct Reply {
+    const char *hm, *classic;
+  };
+  const Reply value{"A0 00 1A 0D 00 08 00 00 41 00 EF 00 80 00 2C 00 3F 1F 7C", "00 41 1A 07 80 EF 80 00 2C 00 3F"};
+  const Reply a2{"A0 00 1A 0D 00 08 00 00 41 00 EF 00 80 00 A2 00 2C", "00 41 1A 07 80 EF 80 00 A2 00 2C"};
+  const Reply a3{"A0 00 1A 0D 00 08 00 00 41 00 EF 00 80 00 A3 00 2C", "00 41 1A 07 80 EF 80 00 A3 00 2C"};
+  for (const auto &reply : {value, a2, a3}) {
+    auto wire = hex_bytes(reply.hm);
+    if (wire.size() == size_t(wire[3]) + 4) wire = hm_wrap(wire);
+    const auto from_hm = hm_wire_frame(wire);
+    assert(from_hm.is_hm_wrapped() && same(from_hm, classic(reply.classic)));
+    std::vector<std::array<float, 3>> results;
+    for (const auto &frame : {from_hm, classic(reply.classic)}) {
+      TestEstia unit;
+      hm_monitor_setup(unit);
+      sensor::Sensor ta;
+      unit.add_polled_sensor(0x02, 1.0f, 60000, &ta);
+      hm_monitor_answer(unit, 0x02, frame);
+      results.push_back({ta.has_state() ? ta.state : -1.0f, float(unit.monitor_busy_active_(millis())),
+                         float(unit.setting_guard_active_())});
+    }
+    assert(results[0] == results[1]);
+    assert((results[0][0] != -1.0f) == (reply.hm == value.hm));
+    assert((results[0][1] != 0) == (reply.hm == a3.hm));
+  }
+  // An outdoor DN reply leaves the monitor query waiting.
+  for (const auto &frame :
+       {hm_wire_frame(hex_bytes("A0 00 1A 11 00 08 00 00 41 00 EF 00 80 00 14 00 18 00 03 00 02 64 D1")),
+        classic("00 41 1A 0B 80 EF 80 00 14 00 18 00 03 00 02")}) {
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    unit.last_sensor_query_id_ = 0x02;
+    unit.sensor_query_outstanding_ = true;
+    assert(unit.is_dn_reply_(&frame) && unit.receive_data_frame(&frame));
+    assert(unit.sensor_query_outstanding_ && unit.last_sensor_query_id_ == 0x02);
+  }
+  // E8 replies (type 18) never had the extra 00.
+  for (const char *reply : {"00:40:18:06:80:E8:00:01:00:05", "00:40:18:04:80:A2:00:E8", "00:40:18:04:80:A3:00:E8"}) {
+    std::string spaced = reply;
+    for (auto &c : spaced) c = c == ':' ? ' ' : c;
+    assert(same(registration_hm(reply), classic(spaced.c_str())));
+  }
+  // Each of the four types loses the 00; anything else there stays.
+  for (const uint8_t type : {0x12, 0x13, 0x17, 0x1A}) {
+    for (const uint8_t pad : {0x00, 0x01}) {
+      const auto f = hm_wire_frame(hm_wrap({0xA0, 0x00, type, 0x0A, 0x00, 0x00, 0x40, 0x08, 0x00, 0x00, 0x80, pad,
+                                            0xEF, 0x55}));
+      const std::vector<uint8_t> got(f.raw, f.raw + f.size() - 1);
+      const std::vector<uint8_t> dropped{0x40, 0x00, type, 0x04, 0x08, 0x80, 0xEF, 0x55};
+      const std::vector<uint8_t> kept{0x40, 0x00, type, 0x05, 0x08, 0x80, pad, 0xEF, 0x55};
+      assert(got == (pad == 0x00 ? dropped : kept) && f.crc() == f.calculate_crc());
+    }
+  }
+  // Other types keep a 00 in that position.
+  const auto status = hm_wire_frame(hm_wrap({0xA0, 0x00, 0x55, 0x09, 0x00, 0x00, 0x40, 0x08, 0x00, 0x00, 0x81, 0x00, 0x71}));
+  assert(status.data_length == 4 && status.raw[6] == 0x00 && status.raw[7] == 0x71);
+}
+
 int main() {
   zone_mode_capability_checks();
   new (&App) Application();
@@ -6837,6 +6909,7 @@ int main() {
   tx_echo_checks();
   hm_classic_layout_checks();
   call_level_checks();
+  hm_classic_reply_checks();
   TestEstia unit;
   unit.set_frame_format(FrameFormat::A0);
   ToshibaAbEstiaZoneClimate z1(&unit), z2(&unit, 2);

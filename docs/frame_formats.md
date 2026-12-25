@@ -170,8 +170,26 @@ replies HM-wrapped, but its `0x58` extended status in classic framing:
 
 A converted frame has the classic layout, so both kinds are decoded the same way: the mode byte is
 `data[0]` (`80` from the unit, `08` to the unit, `00` for an announce), opcode2 is `data[1]` and the
-payload starts at `data[2]`. One exception: an HM `0x1A` monitor reply has an extra `00` after its
-`EF` (`80 EF 00 80 00 <st> <hi> <lo>`, classic `80 EF 80 00 <st> <hi> <lo>`).
+payload starts at `data[2]`.
+
+In types `12`, `13`, `17` and `1A`, HM has a `00` after the first data byte that classic does not have,
+and the reader drops it:
+
+```text
+HM reply   A0 00 1A 0D 00 08 00 00 41 00 EF 00 80 00 2C 00 CC DA 68
+converted  00 41 1A 07 80 EF 80 00 2C 00 CC <XOR>
+```
+
+It was `00` in all of about 114,000 captured HM frames of these four types (inferred: HM uses two bytes
+where classic uses one). If it is ever anything else the frame is converted with it left in place, and is
+not recognised as a reply or a session frame.
+
+**Changed for `on_data_received`:** a lambda that expected the extra `00` in one of these types has to
+be changed, since everything after it is now one byte earlier and `data_length` is one less. A monitor
+reply is `80 EF 80 00 <st> <hi> <lo>` in either framing.
+
+The wired remote's monitor query (marker `2C`) and its `0x55` report also carry one more `00` at the end,
+which stays in the converted frame.
 
 ### Read-only status fields
 
@@ -329,7 +347,7 @@ Single-split and non-VRF units use a different code list (see `complete_example.
 `monitor_scan:` (README) queries every code `0x00`–`0xFF` once with this same query, one at a time and
 at least 2 s apart, and logs `SCAN code=0x.. result=ok|a2|a3|timeout|other` lines that
 `tools/parse_monitor_scan.py` turns into a CSV. Replies are taken as the `80 EF 00 80 00 <st> <hi> <lo>`
-data of a converted HM `0x1A` addressed to the board (classic framing: `80 EF 80 00 <st> <hi> <lo>`), where
+data of a `0x1A` addressed to the board (either framing, see [Structure](#structure)), where
 `<st>` is `2C` (value), `A2` (not available) or `A3` (busy). A reply to a code that timed out is
 dropped, since replies do not echo the code.
 

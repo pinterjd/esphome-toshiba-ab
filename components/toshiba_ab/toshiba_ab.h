@@ -412,8 +412,8 @@ struct DataFrame {
   // HM buses carry both A0:00-wrapped frames and classic TCC-Link frames
   // (for example a wall head's 0x58 extended status). Set when this frame was
   // canonicalised from the HM wrapper. The converted frame has the classic
-  // layout; this is for what still differs (checksum, the 0x1A reply's extra
-  // 00, the air handler's status block) and for logging.
+  // layout; this is for what still differs (checksum, how a monitor value is
+  // scaled, the air handler's status block) and for logging.
   void set_hm_wrapped(bool wrapped) {
     hm_flags_ = wrapped ? (hm_flags_ | HM_WRAPPED) : (hm_flags_ & ~HM_WRAPPED);
   }
@@ -1159,12 +1159,22 @@ struct DataFrameReader {
     }
     const uint8_t new_src = hm_frame->raw[6];
     const uint8_t new_dst = hm_frame->raw[8];
-    const uint8_t new_data_length = hm_frame->data_length - 5;
+    uint8_t new_data_length = hm_frame->data_length - 5;
     const uint8_t mode = static_cast<uint8_t>((hm_frame->raw[5] << 4) | hm_frame->raw[7]);
     const uint8_t opcode2 = hm_frame->raw[10];
-    const uint8_t tail_len = hm_frame->data_length - 7;
+    uint8_t tail = 11;
+    uint8_t tail_len = hm_frame->data_length - 7;
+    // HM has a 00 after the first data byte of these types that classic does
+    // not. Dropped, so the converted frame is the classic one; anything else
+    // there is left as it is.
+    const uint8_t type = hm_frame->raw[2];
+    if ((type == 0x12 || type == 0x13 || type == 0x17 || type == 0x1A) && tail_len > 0 && hm_frame->raw[tail] == 0x00) {
+      tail++;
+      tail_len--;
+      new_data_length--;
+    }
     for (uint8_t i = 0; i < tail_len; i++) {
-      hm_frame->raw[DATA_OFFSET_FROM_START + 2 + i] = hm_frame->raw[11 + i];
+      hm_frame->raw[DATA_OFFSET_FROM_START + 2 + i] = hm_frame->raw[tail + i];
     }
     hm_frame->raw[DATA_OFFSET_FROM_START + 0] = mode;
     hm_frame->raw[DATA_OFFSET_FROM_START + 1] = opcode2;
@@ -2212,13 +2222,11 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   bool intake_air_rejecting_{false};
   bool accept_intake_air_(float value, uint16_t raw);
   bool accept_polled_value_(PolledSensor &ps, float value, uint16_t raw, bool sentinel);
-  bool process_hm_sensor_value_(const DataFrame *frame, uint8_t prev_id);
-  // HM: a wrapped 0x1A with status 0x14 answers an outdoor DN (field setting) read, sent as a raw frame. It
-  // is never the reply to a monitor query.
-  bool is_hm_dn_reply_(const DataFrame *frame) const {
-    return frame->is_hm_wrapped() && frame->data_length >= 8 && frame->data[0] == this->command_mode_write_ &&
-           frame->data[1] == 0xEF && frame->data[2] == 0x00 &&
-           frame->data[3] == this->command_mode_write_ && frame->data[4] == 0x00 && frame->data[5] == 0x14;
+  // A 0x1A with status 0x14 answers an outdoor DN (field setting) read, sent as a raw frame. It is never the
+  // reply to a monitor query.
+  bool is_dn_reply_(const DataFrame *frame) const {
+    return frame->data_length >= 7 && frame->data[0] == this->command_mode_write_ && frame->data[1] == 0xEF &&
+           frame->data[2] == this->command_mode_write_ && frame->data[3] == 0x00 && frame->data[4] == 0x14;
   }
   void note_sensor_not_available_(uint8_t id);
   // Sensor IDs whose "not available" (A2) reply has been logged once.

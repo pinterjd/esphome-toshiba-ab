@@ -1645,31 +1645,6 @@ void ToshibaAbClimate::note_sensor_not_available_(uint8_t id) {
 
 // Kept out of process_sensor_value_() so the classic path's stack frame does
 // not grow. Returns false if the frame is not an HM sensor reply.
-__attribute__((noinline)) bool ToshibaAbClimate::process_hm_sensor_value_(const DataFrame *frame, uint8_t prev_id) {
-  // -------------------------
-  // HM-wrapped reply (no ID). Unlike classic 80 EF 80 00, it has an extra 00
-  // after the EF:
-  //   wire      A0 00 1A 0D 00 08 SRC 00 DST 00 EF 00 80 00 <st> <hi> <lo> CRC16
-  //   converted SRC DST 1A 08  80 EF 00 80 00 <st> <hi> <lo>
-  // <st> 2C carries a reading, A2 means not available.
-  // -------------------------
-  if (frame->data_length < 8 || frame->data[0] != this->command_mode_write_ || frame->data[1] != 0xEF ||
-      frame->data[2] != 0x00 || frame->data[3] != this->command_mode_write_ || frame->data[4] != 0x00)
-    return false;
-  // Addressing and the outstanding query were checked by process_sensor_value_().
-  if (frame->data[5] == 0xA2) {
-    this->note_sensor_not_available_(prev_id);
-  } else if (frame->data[5] == 0x2C) {
-    this->publish_hm_monitor_value_(prev_id, (static_cast<uint16_t>(frame->data[6]) << 8) | frame->data[7]);
-  } else {
-    ESP_LOGW(TAG, "0x1A HM reply with status 0x%02X, last_id=0x%02X", frame->data[5], prev_id);
-    log_raw_data("0x1A unrecognized (HM)", frame->raw, frame->size());
-  }
-  this->sensor_query_outstanding_ = false;
-  this->last_sensor_query_id_ = 0xFF;
-  return true;
-}
-
 void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
   if (frame == nullptr) {
     // Always release the guard even if frame is null
@@ -1681,7 +1656,7 @@ void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
   const uint8_t prev_id = this->last_sensor_query_id_;  // remember for logging
 
   // Leave any monitor query outstanding: its own reply is still to come.
-  if (this->is_hm_dn_reply_(frame)) {
+  if (this->is_dn_reply_(frame)) {
     ESP_LOGV(TAG, "0x1A DN read reply (query 0x%02X still pending)", prev_id);
     return;
   }
@@ -1697,8 +1672,8 @@ void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
 
   // An A3 while a power restore awaits its ACK answers the restore (monitor
   // queries are held then): the unit is busy, possibly in a new session.
-  if (this->restore_in_flight_ && frame->dest == this->remote_address_ && frame->data_length >= 6 &&
-      frame->data[1] == 0xEF && frame->data[frame->is_hm_wrapped() ? 5 : 4] == 0xA3) {
+  if (this->restore_in_flight_ && frame->dest == this->remote_address_ && frame->data_length >= 5 &&
+      frame->data[1] == 0xEF && frame->data[4] == 0xA3) {
     this->restore_not_acknowledged_("A3 busy reply");
     return;
   }
@@ -1723,17 +1698,14 @@ void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
     return;
   }
 
-  // A3: the unit is busy (HM: 80 EF 00 80 00 A3 00 2C; classic: 80 EF 80 00 A3).
-  if (this->setting_guard_applies_() && frame->data_length >= 6 &&
-      frame->data[1] == 0xEF && frame->data[frame->is_hm_wrapped() ? 5 : 4] == 0xA3) {
+  // A3: the unit is busy (80 EF 80 00 A3, the air handler adds 00 2C).
+  if (this->setting_guard_applies_() && frame->data_length >= 5 &&
+      frame->data[1] == 0xEF && frame->data[4] == 0xA3) {
     this->note_monitor_busy_(prev_id);
     this->sensor_query_outstanding_ = false;
     this->last_sensor_query_id_ = 0xFF;
     return;
   }
-
-  if (frame->is_hm_wrapped() && this->process_hm_sensor_value_(frame, prev_id))
-    return;
 
   // All observed 0x1A replies start with: 80 EF ...
   if (frame->data_length < 5 || frame->data[0] != this->command_mode_write_ || frame->data[1] != 0xEF) {
@@ -1748,7 +1720,7 @@ void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
   // -------------------------
   // A2 tag (undefined / no value):
   // payload = 80 EF 80 00 A2                     (len == 5)
-  //           80 EF 80 00 A2 00 2C               (len == 7, HM air handler)
+  //           80 EF 80 00 A2 00 2C               (len == 7, air handler)
   // -------------------------
   if (frame->data_length >= 5 && frame->data[2] == this->command_mode_write_ && frame->data[3] == 0x00 &&
       frame->data[4] == 0xA2) {
@@ -1761,15 +1733,19 @@ void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
 
   // -------------------------
   // Short reply (no ID):
-  // payload = 80 EF 80 00 2C  <hi> <lo>         (len == 7)
+  // payload = 80 EF 80 00 2C  <hi> <lo>         (len == 7; an HM reply may be longer)
   // -------------------------
-  if (frame->data_length == 7 &&
+  if ((frame->data_length == 7 || (frame->is_hm_wrapped() && frame->data_length > 7)) &&
       frame->data[2] == this->command_mode_write_ && frame->data[3] == 0x00 && frame->data[4] == 0x2C) {
 
     const uint16_t raw = (static_cast<uint16_t>(frame->data[5]) << 8) | frame->data[6];
 
     if (prev_id != 0xFF) {
-      this->publish_polled_sensor_value_(prev_id, raw);
+      // An HM-framed reply is always scaled as a u-series value.
+      if (frame->is_hm_wrapped())
+        this->publish_hm_monitor_value_(prev_id, raw);
+      else
+        this->publish_polled_sensor_value_(prev_id, raw);
     } else {
       ESP_LOGW(TAG, "0x1A short with no last id; ignoring value raw=0x%04X", raw);
     }

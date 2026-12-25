@@ -52,31 +52,19 @@ struct ScanReply {
   uint16_t raw;
 };
 
-static ScanReply decode_scan_reply(const DataFrame *frame, bool wrapped, uint8_t write_mode) {
+static ScanReply decode_scan_reply(const DataFrame *frame, uint8_t write_mode) {
   const uint8_t *d = frame->data;
   const uint8_t len = frame->data_length;
-  uint8_t status = 0;
-  const uint8_t *value = nullptr;
-  uint8_t value_len = 0;
-  if (wrapped) {
-    // Converted HM: 80 EF 00 80 00 <st> [hi lo ...] (classic has no 00 after EF)
-    if (len >= 6 && d[0] == write_mode && d[1] == 0xEF && d[2] == 0x00 && d[3] == write_mode && d[4] == 0x00) {
-      status = d[5];
-      value = d + 6;
-      value_len = len - 6;
-    }
-  } else if (len >= 5 && d[0] == write_mode && d[1] == 0xEF && d[2] == write_mode && d[3] == 0x00) {
-    // Classic: 80 EF 80 00 <st> [hi lo ...]
-    status = d[4];
-    value = d + 5;
-    value_len = len - 5;
-  }
+  // 80 EF 80 00 <st> [hi lo ...], classic and converted HM alike.
+  if (len < 5 || d[0] != write_mode || d[1] != 0xEF || d[2] != write_mode || d[3] != 0x00)
+    return {ScanResult::OTHER, 0};
+  const uint8_t status = d[4];
   if (status == 0xA2)
     return {ScanResult::A2, 0};
   if (status == 0xA3)
     return {ScanResult::A3, 0};
-  if (status == 0x2C && value_len == 2)
-    return {ScanResult::OK, static_cast<uint16_t>((static_cast<uint16_t>(value[0]) << 8) | value[1])};
+  if (status == 0x2C && len == 7)
+    return {ScanResult::OK, static_cast<uint16_t>((static_cast<uint16_t>(d[5]) << 8) | d[6])};
   return {ScanResult::OTHER, 0};
 }
 
@@ -210,7 +198,7 @@ __attribute__((noinline)) bool ToshibaAbClimate::monitor_scan_reply_(const DataF
     ESP_LOGV(SCAN_TAG, "0x1A not for this board ignored during scan");
     return true;
   }
-  if (this->is_hm_dn_reply_(frame)) {
+  if (this->is_dn_reply_(frame)) {
     ESP_LOGV(SCAN_TAG, "0x1A DN read reply ignored during scan");
     return true;
   }
@@ -221,7 +209,7 @@ __attribute__((noinline)) bool ToshibaAbClimate::monitor_scan_reply_(const DataF
   const uint32_t now = scan_millis();
   const uint32_t ms = now - s.query_ms;
   const bool wrapped = frame->is_hm_wrapped();
-  const ScanReply reply = decode_scan_reply(frame, wrapped, this->command_mode_write_);
+  const ScanReply reply = decode_scan_reply(frame, this->command_mode_write_);
   switch (reply.result) {
     case ScanResult::A3:
       if (!s.retried) {
