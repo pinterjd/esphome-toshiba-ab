@@ -1592,6 +1592,7 @@ static void four_byte_command_ack_checks() {
     unit.set_remote_address(0x40);
     unit.set_autonomous(false);
     unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
+    unit.announce_ack_received_ = true;  // Registered: no announce in the way.
     auto quiet = [&]() {
       unit.last_received_frame_millis_ = millis() - 1000;
       unit.last_sent_frame_millis_ = millis() - 1000;
@@ -1911,6 +1912,7 @@ static void first_gen_fault_refresh_checks() {
     other.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
     other.master_address_confirmed_ = true;
     other.estia_first_gen_master_online_ = true;
+    other.announce_ack_received_ = true;  // Registered: an HM bus would announce otherwise.
     other.last_master_alive_millis_ = millis();
     other.loop();
     assert(other_uart.writes.empty());
@@ -2042,6 +2044,7 @@ static void read_only_transmission_checks() {
     unit.set_uart_parent(&uart);
     unit.set_frame_format(format);
     unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
+    unit.announce_ack_received_ = true;  // Registered: only the queued frames are in play.
     unit.last_received_frame_millis_ = millis() - 1000;
     unit.last_sent_frame_millis_ = millis() - 1000;
     unit.set_autonomous(true);
@@ -2100,6 +2103,7 @@ static void command_retry_checks() {
       unit.set_frame_format(format);
       unit.set_autonomous(false);
       unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
+      unit.announce_ack_received_ = true;  // Registered, as it must be to send commands.
       unit.tcc_state.power = !power;
       unit.tcc_state.mode = MODE_HEAT;
       unit.tcc_state.target_temp = 20;
@@ -3229,26 +3233,29 @@ static void hm_registration_checks() {
     }
   }
 
-  // The listen window ends: HM announces, then the query after three of them.
+  // The listen window ends: two rounds of HM and classic announces, then the query.
   {
     TestEstia unit;
     registration_setup(unit, 0x03, 0x40, true);
-    unit.registration_tick_();
+    const auto step = [&]() { unit.announce_ms_ = millis() - 6000; unit.hm_announce_step_(millis()); };
+    step();
     assert(unit.write_queue_.empty() && unit.raw_write_queue_.empty());
     unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
     const auto announce_only = [&]() {
-      unit.registration_tick_();
-      assert(unit.write_queue_.empty() && unit.raw_write_queue_.size() == 1);
-      unit.raw_write_queue_.pop();  // Sent.
+      step();
+      assert(unit.raw_write_queue_.size() + unit.write_queue_.size() == 1);
+      unit.raw_write_queue_ = {};  // Sent.
+      unit.write_queue_ = {};
     };
-    for (int i = 0; i < 3; ++i) announce_only();
-    unit.registration_tick_();  // Master not confirmed yet: announce only.
+    for (int i = 0; i < 12; ++i) announce_only();
+    step();  // Master not confirmed yet: the next round's first announce only.
     assert(unit.write_queue_.empty() && unit.registration_query_pending_);
-    unit.raw_write_queue_.pop();
+    unit.raw_write_queue_ = {};
     unit.master_address_confirmed_ = true;
-    unit.registration_tick_();
-    assert(unit.raw_write_queue_.size() == 1 && unit.write_queue_.size() == 1);
-    unit.raw_write_queue_.pop();
+    for (int i = 0; i < 5; ++i) announce_only();
+    unit.announce_ms_ = millis() - 800;  // The query goes well before the next round.
+    unit.hm_announce_step_(millis());
+    assert(unit.raw_write_queue_.empty() && unit.write_queue_.size() == 1);
     const auto query = unit.write_queue_.front();
     unit.write_queue_.pop();
     assert(unit.is_registration_query_(query));
@@ -3257,7 +3264,7 @@ static void hm_registration_checks() {
     announce_only();
     const auto ack = hm_wire_frame(hex_bytes("03:40:18:08:80:0C:04:03:00:00:48:00:90"));
     assert(unit.receive_data_frame(&ack) && unit.announce_ack_received_);
-    unit.registration_tick_();
+    step();
     assert(unit.write_queue_.empty() && unit.raw_write_queue_.empty());
     // The existing 0x0D announce ACK still registers.
     TestEstia classic;
@@ -3590,13 +3597,36 @@ struct AnnounceUnit : TestEstia {
     last_sent_frame_millis_ = millis() - 1000;
     loop();
   }
-  // One tick queues one announce and no query; send it.
+  // Time passing, without waiting for it.
+  void elapse(uint32_t ms) {
+    boot_millis_ -= ms;
+    announce_ms_ -= ms;
+    announce_round_ms_ -= ms;
+    remote_reannounce_started_ms_ -= ms;
+    last_tx_frame_millis_ -= ms;
+  }
+  // The next announce of a round is due within a second: it goes out, alone.
   void announce(const char *wire) {
     const size_t sent = uart.writes.size();
-    registration_tick_();
-    assert(write_queue_.empty() && raw_write_queue_.size() == 1);
+    elapse(1000);
     transmit();
+    assert(write_queue_.empty() && raw_write_queue_.empty());
     assert(uart.writes.size() == sent + 1 && uart.writes.back() == hex_bytes(wire));
+  }
+  struct Sent {
+    uint32_t at;
+    std::vector<uint8_t> wire;
+  };
+  std::vector<Sent> sent_log;
+  uint32_t clock{0};
+  // Run the loop for a while in 50 ms steps, noting what went out and when.
+  void run(uint32_t ms) {
+    for (const uint32_t end = clock + ms; clock < end; clock += 50) {
+      const size_t sent = uart.writes.size();
+      transmit();
+      for (size_t i = sent; i < uart.writes.size(); ++i) sent_log.push_back({clock, uart.writes[i]});
+      elapse(50);
+    }
   }
   void receive(const char *wire) {
     const auto f = hm_wire_frame(hex_bytes(wire));
@@ -3616,7 +3646,6 @@ static void hm_announce_bytes_checks() {
   for (const auto &c : {Case{0x03, 0x40, HM_ANNOUNCE_40}, Case{0x00, 0x41, HM_ANNOUNCE_41}}) {
     AnnounceUnit unit(c.master, c.remote);
     unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS + 1000;
-    unit.registration_tick_();
     unit.remote_announce();
     assert(unit.write_queue_.empty() && unit.raw_write_queue_.empty());
     unit.transmit();
@@ -3635,10 +3664,8 @@ static void hm_announce_accepted_checks() {
     const auto reply = hm_accepted(master);
     assert(unit.is_announce_ack_frame_(&reply));
     assert(unit.receive_data_frame(&reply) && unit.announce_ack_received_);
-    for (int i = 0; i < 5; ++i) {
-      unit.registration_tick_();
-      assert(unit.write_queue_.empty() && unit.raw_write_queue_.empty());
-    }
+    unit.run(60000);
+    assert(unit.sent_log.empty());
     assert(unit.command_allowed());
   }
   // An answer addressed to another remote.
@@ -3664,35 +3691,114 @@ static void hm_announce_busy_checks() {
     assert(busy.data_length == 4 && busy.raw[5] == 0xA3 && busy.raw[7] == 0x0D);
     assert(unit.receive_data_frame(&busy) && !unit.announce_ack_received_);
     unit.announce(announce);
+    unit.announce(announce);
+    assert(unit.receive_data_frame(&busy));
     const auto reply = hm_accepted(master);
     assert(unit.receive_data_frame(&reply) && unit.announce_ack_received_);
-    unit.registration_tick_();
-    assert(unit.write_queue_.empty() && unit.raw_write_queue_.empty());
+    unit.run(60000);
+    assert(unit.sent_log.empty());
   }
 }
 
-static void hm_announce_fallback_checks() {
-  // Silence and "busy" both count as unanswered.
-  for (const bool busy : {false, true}) {
-    AnnounceUnit unit(0x03, 0x40);
-    for (int i = 0; i < 3; ++i) {
-      unit.announce(HM_ANNOUNCE_40);
-      if (busy) unit.receive(HM_BUSY_03_40);
-    }
-    unit.registration_tick_();
-    assert(unit.raw_write_queue_.size() == 1 && unit.write_queue_.size() == 1);
-    assert(unit.is_registration_query_(unit.write_queue_.front()));
-    unit.transmit();
-    unit.transmit();
-    assert(unit.uart.writes.size() == 5 && unit.write_queue_.empty());
-    for (int i = 0; i < 3; ++i) unit.announce(HM_ANNOUNCE_40);  // The query only once.
-    unit.receive("03:40:18:08:80:0C:04:03:00:00:48:00:90");
-    assert(unit.announce_ack_received_);
+static const char *const CLASSIC_ANNOUNCE_40 = "40 F0 15 02 00 0D AA";
+static const char *const CLASSIC_QUERY_40 = "40 03 15 07 08 0C 81 00 00 48 00 9C";
+
+// A whole round starting at `start`, from the log at `first`.
+static void expect_round(const AnnounceUnit &unit, size_t first, uint32_t start) {
+  static const uint32_t OFFSET[] = {0, 1000, 2000, 3000, 3750, 4500};
+  assert(unit.sent_log.size() >= first + 6);
+  for (int i = 0; i < 6; ++i) {
+    const auto &sent = unit.sent_log[first + i];
+    assert(sent.wire == hex_bytes(i < 3 ? HM_ANNOUNCE_40 : CLASSIC_ANNOUNCE_40));
+    assert(sent.at + 300 >= start + OFFSET[i] && sent.at <= start + OFFSET[i] + 300);
   }
-  // An announce still waiting for the bus is not another unanswered one.
+}
+
+// Never answered: the schedule, the query as a last resort, then a round every
+// 30 s for as long as it takes, and registration when the unit is back.
+static void hm_announce_silent_checks() {
+  for (const bool hm_framing : {false, true}) {
+    AnnounceUnit unit(0x03, 0x40);
+    unit.set_hm_transmit_framing(hm_framing);
+    unit.run(300000);
+    // Rounds 9.5 s apart for the first 80 s after boot (40 s on), then 30 s.
+    const uint32_t rounds[] = {0, 9500, 19000, 28500, 38000, 68000, 98000, 128000, 158000, 188000, 218000, 248000, 278000};
+    expect_round(unit, 0, 0);
+    expect_round(unit, 6, 9500);
+    const auto &query = unit.sent_log[12];
+    // The query is framed like any command.
+    assert(hm_framing ? query.wire.size() > 12 && query.wire[0] == 0xA0 : query.wire == hex_bytes(CLASSIC_QUERY_40));
+    assert(query.at >= 14500 && query.at <= 15500);
+    size_t first = 13;
+    for (size_t i = 2; i < sizeof(rounds) / sizeof(rounds[0]); ++i, first += 6) expect_round(unit, first, rounds[i]);
+    assert(unit.sent_log.size() == first && !unit.announce_ack_received_);
+    assert(unit.command_allowed());  // As before, once 80 s have passed.
+    unit.write_queue_ = {};
+    unit.run(9000);  // The next round, at 308 s.
+    assert(unit.sent_log.size() > first);
+    const auto reply = hm_accepted(0x03);
+    assert(unit.receive_data_frame(&reply) && unit.announce_ack_received_);
+    const size_t total = unit.sent_log.size();
+    unit.run(60000);
+    assert(unit.sent_log.size() == total && unit.write_queue_.empty() && unit.raw_write_queue_.empty());
+  }
+}
+
+// A unit that only knows classic, and one that only answers the status question.
+static void hm_announce_classic_only_checks() {
   AnnounceUnit unit(0x03, 0x40);
-  for (int i = 0; i < 6; ++i) unit.registration_tick_();
-  assert(unit.raw_write_queue_.size() == 1 && unit.write_queue_.empty());
+  unit.run(3100);  // Three HM, the first classic.
+  assert(unit.sent_log.size() == 4 && unit.sent_log.back().wire == hex_bytes(CLASSIC_ANNOUNCE_40));
+  const auto hm = hm_accepted(0x03);
+  DataFrame classic{};
+  std::memcpy(classic.raw, hm.raw, hm.size());
+  classic.data_length = hm.data_length;
+  assert(unit.is_announce_ack_frame_(&classic));
+  assert(unit.receive_data_frame(&classic) && unit.announce_ack_received_);
+  unit.run(60000);
+  assert(unit.sent_log.size() == 4);
+
+  AnnounceUnit asked(0x03, 0x40);
+  asked.run(15600);
+  assert(asked.sent_log.size() == 13);
+  asked.receive("03:40:18:08:80:0C:04:03:00:00:48:00:90");
+  assert(asked.announce_ack_received_);
+  asked.run(60000);
+  assert(asked.sent_log.size() == 13);
+}
+
+// An announce still waiting for the bus is not sent again, nor passed over.
+static void hm_announce_queued_checks() {
+  AnnounceUnit unit(0x03, 0x40);
+  for (int i = 0; i < 20; ++i) {
+    unit.elapse(1000);
+    unit.hm_announce_step_(millis());
+    assert(unit.raw_write_queue_.size() == 1 && unit.write_queue_.empty());
+  }
+  // Accepted while one is queued: it is withdrawn.
+  const auto reply = hm_accepted(0x03);
+  assert(unit.receive_data_frame(&reply));
+  unit.run(5000);
+  assert(unit.sent_log.empty() && unit.raw_write_queue_.empty() && unit.write_queue_.empty());
+}
+
+// frame_format: auto. Nothing classic goes before the bus is identified, so no
+// classic ping of the unit's can be the answer to our own classic announce.
+static void hm_announce_auto_checks() {
+  AnnounceUnit unit(0x00, 0x41);
+  unit.set_frame_format_auto();
+  assert(unit.data_reader.frame_format() == FrameFormat::NORMAL && !unit.frame_format_confirmed_);
+  for (int i = 0; i < 4; ++i) unit.registration_tick_();
+  unit.remote_announce();
+  unit.run(20000);
+  assert(unit.sent_log.empty() && unit.write_queue_.empty() && unit.raw_write_queue_.empty());
+  unit.confirm_frame_format_(FrameFormat::HM, "test");
+  unit.run(3100);
+  assert(unit.sent_log.size() == 4 && unit.sent_log[0].wire == hex_bytes(HM_ANNOUNCE_41));
+  assert(unit.sent_log[3].wire == hex_bytes("41 F0 15 02 00 0D AB"));
+  const auto ping = hm_wire_frame(hex_bytes("00:FE:10:02:00:8A:66"));
+  unit.receive_data_frame(&ping);
+  assert(unit.data_reader.frame_format() == FrameFormat::HM);
 }
 
 static void hm_announce_echo_checks() {
@@ -3711,27 +3817,27 @@ static void hm_announce_collision_checks() {
   const auto other = hex_bytes("A0 00 15 09 00 00 40 08 00 00 07 00 C2 F3 DC");
   AnnounceUnit unit(0x00, 0);
   for (int i = 0; i < 2; ++i) unit.announce(HM_ANNOUNCE_40);
-  unit.registration_tick_();  // Third announce still queued.
+  unit.elapse(1000);
+  unit.hm_announce_step_(millis());  // Third announce still queued.
   assert(unit.enqueue_raw_frame_(other));
   unit.last_tx_frame_millis_ = millis() - ToshibaAbClimate::ECHO_MATCH_WINDOW_MS - 1;
   unit.receive(HM_ANNOUNCE_40);  // The wired remote.
   assert(unit.remote_address_ == 0x41 && !unit.announce_ack_received_ && unit.write_queue_.empty());
-  assert(unit.raw_write_queue_.size() == 2 && unit.raw_write_queue_.front() == other);
+  assert(unit.raw_write_queue_.size() == 1 && unit.raw_write_queue_.front() == other);
   unit.uart.writes.clear();
   unit.transmit();
   unit.transmit();
   assert(unit.uart.writes.size() == 2 && unit.uart.writes[0] == other);
   assert(unit.uart.writes[1] == hex_bytes(HM_ANNOUNCE_41));
-  // The count started again: two more announces before the query.
+  // The rounds started again: two more HM announces, then classic.
   for (int i = 0; i < 2; ++i) unit.announce(HM_ANNOUNCE_41);
-  unit.registration_tick_();
-  assert(unit.write_queue_.size() == 1 && unit.is_registration_query_(unit.write_queue_.front()));
+  unit.announce("41 F0 15 02 00 0D AB");
 }
 
 static void hm_announce_read_only_checks() {
   AnnounceUnit unit(0x03, 0x40);
   unit.set_read_only(true);
-  for (int i = 0; i < 6; ++i) unit.registration_tick_();
+  unit.run(60000);
   unit.remote_announce();
   assert(unit.write_queue_.empty() && unit.raw_write_queue_.empty());
   unit.transmit();
@@ -6893,7 +6999,10 @@ int main() {
   hm_announce_bytes_checks();
   hm_announce_accepted_checks();
   hm_announce_busy_checks();
-  hm_announce_fallback_checks();
+  hm_announce_silent_checks();
+  hm_announce_classic_only_checks();
+  hm_announce_queued_checks();
+  hm_announce_auto_checks();
   hm_announce_echo_checks();
   hm_announce_collision_checks();
   hm_announce_read_only_checks();

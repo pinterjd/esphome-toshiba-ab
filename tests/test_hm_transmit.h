@@ -263,6 +263,8 @@ static void hm_query_checks() {
     SendUnit unit;
     unit.set_hm_transmit_framing(true);
     unit.announce_ack_received_ = false;
+    unit.announce_attempt_ = 6;  // Between two announce rounds.
+    unit.announce_ms_ = unit.announce_round_ms_ = millis();
     const auto wire = send_one_hm(unit, [&]() { unit.send_ping(); });
     assert(wire == hex_bytes(WIRED_REMOTE_PAIRS[1].hm));
     const char *ack = "00:40:18:08:80:0C:84:03:00:00:48:00";

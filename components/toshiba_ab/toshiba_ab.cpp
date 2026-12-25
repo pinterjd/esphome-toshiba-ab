@@ -977,7 +977,8 @@ bool ToshibaAbClimate::is_announce_ack_frame_(const DataFrame *frame) const {
 
 void ToshibaAbClimate::registration_tick_() {
   const FrameFormat format = this->data_reader.frame_format();
-  if (format != FrameFormat::NORMAL && format != FrameFormat::HM &&
+  // An HM bus has its own schedule, in hm_announce_step_().
+  if (format != FrameFormat::NORMAL &&
       !(format == FrameFormat::TU2C && !this->autonomous_ && this->remote_reannounce_pending_)) {
     return;
   }
@@ -989,6 +990,8 @@ void ToshibaAbClimate::registration_tick_() {
              this->remote_address_, REMOTE_REANNOUNCE_TIMEOUT_MILLIS / 1000);
   }
   const uint32_t boot_elapsed = now - this->boot_millis_;
+  if (this->should_auto_detect_frame_format_() && format == FrameFormat::NORMAL)
+    return;  // nothing classic before the bus is identified
   if (this->announce_ack_received_ || boot_elapsed < INITIAL_FRAME_SEND_BLOCK_MILLIS ||
       (boot_elapsed >= INITIAL_FRAME_SEND_BLOCK_MILLIS * 2 && !this->remote_reannounce_pending_)) {
     return;
@@ -998,19 +1001,108 @@ void ToshibaAbClimate::registration_tick_() {
     return;
   }
   // Masters also ACK the remote's ordinary 0x15/0x0C query, addressed to it, so
-  // it backs up the announce and need not wait for the 30 s keep-alive. On a
-  // classic bus it goes with the first announce; on an HM bus, whose master
-  // answers the HM announce, only once HM_ANNOUNCES_BEFORE_QUERY of those went
-  // unanswered ("busy" included). Like the keep-alive, it needs a confirmed
-  // master unless autonomous; until then the next tick retries.
-  const bool query_due = format != FrameFormat::HM || this->hm_announce_count_ >= HM_ANNOUNCES_BEFORE_QUERY;
+  // it backs up the announce and need not wait for the 30 s keep-alive. It goes
+  // with the first announce. Like the keep-alive, it needs a confirmed master
+  // unless autonomous; until then the next tick retries.
   ESP_LOGV(TAG, "Remote announce: sending broadcast announce");
   this->remote_announce();
-  if (query_due && this->registration_query_pending_ && (this->autonomous_ || this->master_address_confirmed_)) {
+  if (this->registration_query_pending_ && (this->autonomous_ || this->master_address_confirmed_)) {
     this->registration_query_pending_ = false;
     ESP_LOGV(TAG, "Remote announce: sending registration query");
     this->send_ping();
   }
+}
+
+// Our announces still queued, in either framing. With drop, they are removed.
+bool __attribute__((noinline)) ToshibaAbClimate::announce_waiting_(bool drop) {
+  if (this->raw_write_queue_.empty() && this->write_queue_.empty())
+    return false;
+  bool found = false;
+  const std::vector<uint8_t> hm = this->hm_announce_frame_();
+  for (size_t i = this->raw_write_queue_.size(); i > 0; i--) {
+    std::vector<uint8_t> raw = std::move(this->raw_write_queue_.front());
+    this->raw_write_queue_.pop();
+    const bool ours = raw == hm;
+    found |= ours;
+    if (!ours || !drop) this->raw_write_queue_.push(std::move(raw));
+  }
+  for (size_t i = this->write_queue_.size(); i > 0; i--) {
+    const DataFrame frame = this->write_queue_.front();
+    this->write_queue_.pop();
+    const bool ours = frame.source == this->remote_address_ && this->is_remote_announce_frame_(&frame);
+    found |= ours;
+    if (!ours || !drop) this->write_queue_.push(frame);
+  }
+  return found;
+}
+
+void ToshibaAbClimate::restart_announce_rounds_() {
+  this->announce_attempt_ = 0;
+  this->announce_rounds_ = 0;
+  this->announcing_ = false;
+  this->announce_busy_logged_ = false;
+}
+
+// Registration on an HM bus, as a wired remote does it after the unit's power
+// returns: up to three HM announces 1 s apart, then three classic ones 0.75 s
+// apart for a unit that only knows classic, a 5 s pause, and again until the
+// full reply to either arrives; after 80 s a round every 30 s. Called from
+// loop(). Spacing counts from when an announce left its queue, so a busy bus
+// delays one rather than losing it.
+void __attribute__((noinline)) ToshibaAbClimate::hm_announce_step_(uint32_t now) {
+  if (this->data_reader.frame_format() != FrameFormat::HM)
+    return;
+  if (this->announce_ack_received_) {
+    if (this->announcing_) {
+      this->announce_waiting_(true);
+      this->restart_announce_rounds_();
+    }
+    return;
+  }
+  if (this->read_only_ || !this->remote_address_available_ || this->is_initial_frame_send_block_active_(now))
+    return;
+  if (this->announce_waiting_(false)) {
+    this->announce_ms_ = now;
+    return;
+  }
+  const uint32_t since = now - this->announce_ms_;
+  if (this->announce_attempt_ == 2 * HM_ANNOUNCES_PER_ROUND) {
+    // The status question as a last resort: its ACK registers too.
+    if (this->announce_rounds_ >= ANNOUNCE_ROUNDS_BEFORE_QUERY && since >= CLASSIC_ANNOUNCE_SPACING_MS &&
+        this->registration_query_pending_ && (this->autonomous_ || this->master_address_confirmed_)) {
+      this->registration_query_pending_ = false;
+      ESP_LOGD(TAG, "No answer to %u announce rounds: sending the registration query", ANNOUNCE_ROUNDS_BEFORE_QUERY);
+      this->send_ping();
+    }
+    const bool early = (now - this->boot_millis_) < INITIAL_FRAME_SEND_BLOCK_MILLIS * 2 ||
+                       (this->remote_reannounce_pending_ &&
+                        (now - this->remote_reannounce_started_ms_) < REMOTE_REANNOUNCE_TIMEOUT_MILLIS);
+    if (early ? since < ANNOUNCE_ROUND_PAUSE_MS : now - this->announce_round_ms_ < ANNOUNCE_SLOW_ROUND_MS)
+      return;
+    this->announce_attempt_ = 0;
+  } else if (this->announce_attempt_ > 0 &&
+             since < (this->announce_attempt_ <= HM_ANNOUNCES_PER_ROUND ? HM_ANNOUNCE_SPACING_MS
+                                                                       : CLASSIC_ANNOUNCE_SPACING_MS)) {
+    return;
+  }
+
+  if (this->announce_attempt_ < HM_ANNOUNCES_PER_ROUND) {
+    if (!this->enqueue_raw_frame_(this->hm_announce_frame_()))
+      return;
+  } else {
+    const size_t queued = this->write_queue_.size();
+    this->send_command(this->classic_announce_frame_());
+    if (this->write_queue_.size() == queued)
+      return;
+  }
+  if (this->announce_attempt_ == 0) {
+    this->announce_round_ms_ = now;
+    this->announce_busy_logged_ = false;
+  }
+  this->announcing_ = true;
+  this->announce_ms_ = now;
+  if (++this->announce_attempt_ == 2 * HM_ANNOUNCES_PER_ROUND && this->announce_rounds_ < ANNOUNCE_ROUNDS_BEFORE_QUERY)
+    this->announce_rounds_++;
 }
 
 // The remote's 0x15/0x0C status query (send_ping()).
@@ -1124,7 +1216,7 @@ void ToshibaAbClimate::handle_remote_address_collision_(uint8_t address, const c
   this->announce_ack_received_ = false;
   this->remote_reannounce_pending_ = true;
   this->registration_query_pending_ = true;
-  this->hm_announce_count_ = 0;
+  this->restart_announce_rounds_();
   this->remote_reannounce_started_ms_ = millis();
   this->update_frame_validation_();
   ESP_LOGI(TAG, "%s at 0x%02X; switching to remote address 0x%02X and re-registering", reason, old,
@@ -1137,8 +1229,8 @@ void ToshibaAbClimate::handle_remote_address_collision_(uint8_t address, const c
   if (this->is_initial_frame_send_block_active_(millis())) return;
   if (tu2c) {
     this->tu2c_remote_announce();
-  } else {
-    this->remote_announce();
+  } else if (this->data_reader.frame_format() != FrameFormat::HM) {
+    this->remote_announce();  // HM: the next loop() starts the rounds again.
   }
 }
 
@@ -1184,21 +1276,8 @@ std::vector<uint8_t> ToshibaAbClimate::hm_announce_frame_() const {
   return raw;
 }
 
-void ToshibaAbClimate::remote_announce() {
-  // Build and enqueue a short announce/envelope frame from the remote, in the
-  // framing of the bus: u-series masters only answer an HM announce on an HM bus.
-  if (this->data_reader.frame_format() == FrameFormat::HM) {
-    // The raw queue refuses in read-only mode and during a monitor scan;
-    // send_command()'s other guards are repeated here.
-    if (this->is_initial_frame_send_block_active_(millis()) || !this->remote_address_available_) return;
-    ESP_LOGV(TAG, "remote_announce: enqueuing HM announce");
-    if (this->enqueue_raw_frame_(this->hm_announce_frame_()) &&
-        this->hm_announce_count_ < HM_ANNOUNCES_BEFORE_QUERY) {
-      this->hm_announce_count_++;
-    }
-    return;
-  }
-  // Classic: 40:F0:15:02:00:0D:AA -> source=0x40, opcode=0x15, len=2, data={0x00,0x0D}
+// Classic: 40:F0:15:02:00:0D:AA
+DataFrame ToshibaAbClimate::classic_announce_frame_() const {
   DataFrame cmd{};
   cmd.source = this->remote_address_;
   cmd.dest = TOSHIBA_BROADCAST;
@@ -1207,8 +1286,25 @@ void ToshibaAbClimate::remote_announce() {
   cmd.data[0] = 0x00;
   cmd.data[1] = 0x0D;
   cmd.data[cmd.data_length] = cmd.calculate_crc();
+  return cmd;
+}
+
+void ToshibaAbClimate::remote_announce() {
+  // Build and enqueue a short announce/envelope frame from the remote, in the
+  // framing of the bus: u-series masters only answer an HM announce on an HM bus.
+  if (this->data_reader.frame_format() == FrameFormat::HM) {
+    // The raw queue refuses in read-only mode and during a monitor scan;
+    // send_command()'s other guards are repeated here.
+    if (this->is_initial_frame_send_block_active_(millis()) || !this->remote_address_available_) return;
+    ESP_LOGV(TAG, "remote_announce: enqueuing HM announce");
+    this->enqueue_raw_frame_(this->hm_announce_frame_());
+    return;
+  }
+  // Not before auto-detection has settled: a unit answers its next ping in
+  // classic after a classic announce, which on an HM bus would settle it wrongly.
+  if (this->should_auto_detect_frame_format_() && this->data_reader.frame_format() == FrameFormat::NORMAL) return;
   ESP_LOGV(TAG, "remote_announce: enqueuing announce to broadcast (0x%02X)", TOSHIBA_BROADCAST);
-  this->send_command(cmd);
+  this->send_command(this->classic_announce_frame_());
 }
 
 // Periodic wall-remote temperature report, distinct from the independent
@@ -2726,7 +2822,11 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
   // powers up. It does not register; the next tick announces again.
   if (!this->announce_ack_received_ && frame->opcode1 == OPCODE_ACK && frame->dest == this->remote_address_ &&
       frame->data_length == 4 && frame->raw[5] == 0xA3 && frame->raw[7] == 0x0D) {
-    ESP_LOGD(TAG, "Master 0x%02X is busy: announce not accepted yet", frame->source);
+    // The unit is there and starting up. Once a round on an HM bus.
+    if (!this->announce_busy_logged_) {
+      this->announce_busy_logged_ = this->announcing_;
+      ESP_LOGD(TAG, "Master 0x%02X is busy: announce not accepted yet", frame->source);
+    }
   }
   if (frame->source == this->master_address_) {
       if (!this->master_address_confirmed_) {
@@ -4009,6 +4109,8 @@ void ToshibaAbClimate::loop() {
 #else
   const bool rx_pending = this->available() > 0;
 #endif
+  // Before the send block, so a due announce can go in this pass.
+  this->hm_announce_step_(now);
   const bool bus_can_send = !this->read_only_ && !initial_send_block_active && !rx_pending &&
                             !this->is_master_keepalive_silence_active_(now) &&
                             this->has_bus_quiet_time_elapsed_(now) &&

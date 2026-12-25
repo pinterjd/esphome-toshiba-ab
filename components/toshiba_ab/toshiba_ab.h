@@ -1741,6 +1741,10 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   // registers us, and the master's ACK of that query.
   void registration_tick_();
   std::vector<uint8_t> hm_announce_frame_() const;
+  DataFrame classic_announce_frame_() const;
+  void hm_announce_step_(uint32_t now);
+  bool announce_waiting_(bool drop);
+  void restart_announce_rounds_();
   // The HM wire bytes for a queued classic-layout frame, or empty if it goes
   // out as it is.
   static std::vector<uint8_t> hm_wire_from_classic_(const DataFrame &frame);
@@ -2285,11 +2289,22 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   bool remote_reannounce_pending_{false};
   uint32_t remote_reannounce_started_ms_{0};
   // Send one 0x15/0x0C query per registration: with the first announce on a
-  // classic bus, on an HM bus only after unanswered HM announces.
+  // classic bus, on an HM bus only after two unanswered announce rounds.
   bool registration_query_pending_{true};
-  // HM announces queued for the current registration, up to the limit.
-  static constexpr uint8_t HM_ANNOUNCES_BEFORE_QUERY = 3;
-  uint8_t hm_announce_count_{0};
+  // HM bus announce rounds (hm_announce_step_()): HM_ANNOUNCES_PER_ROUND in HM,
+  // then as many classic ones.
+  static constexpr uint8_t HM_ANNOUNCES_PER_ROUND = 3;
+  static constexpr uint32_t HM_ANNOUNCE_SPACING_MS = 1000;
+  static constexpr uint32_t CLASSIC_ANNOUNCE_SPACING_MS = 750;
+  static constexpr uint32_t ANNOUNCE_ROUND_PAUSE_MS = 5000;     // for the first 80 s
+  static constexpr uint32_t ANNOUNCE_SLOW_ROUND_MS = 30000;     // after that, start to start
+  static constexpr uint8_t ANNOUNCE_ROUNDS_BEFORE_QUERY = 2;
+  uint32_t announce_ms_{0};        // when the last announce left the queue
+  uint32_t announce_round_ms_{0};  // when this round started
+  uint8_t announce_attempt_{0};    // announces queued in this round
+  uint8_t announce_rounds_{0};     // full rounds, counted up to the query's two
+  bool announcing_{false};
+  bool announce_busy_logged_{false};
   uint8_t fan_levels_{5};
   bool fan_modes_registered_{false};
   // If true, component will not send any commands to the central unit

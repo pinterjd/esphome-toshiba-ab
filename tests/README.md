@@ -98,9 +98,14 @@ HM registration checks replay the master's ACKs of the board's 0x15/0x0C query
 unblock commands after, but not during, the 40-second listen window. An HM ACK
 to the AWSU52 at 0x40, an ACK from another unit and the head's presence probe do
 not register, and the probe causes no transmission. They also check that the
-end of the listen window sends one announce plus one query, that announcing
-stops once registered, that the 0x0D announce ACK still registers, and that an
+end of the listen window starts the announce rounds, with the query after two of
+them, that announcing stops once registered, that the 0x0D announce ACK still registers, and that an
 address collision with the AWSU52 still moves the board before its ACK arrives.
+HM announce checks run the loop over simulated time: accepted at once, busy twice
+and then accepted, never answered (the schedule, the query, a round every 30 s
+for five minutes, then the unit back), only the classic announce answered, only
+the query answered, an announce held up in the queue, and `frame_format: auto`,
+where nothing classic may go before HM is identified.
 Four-byte command ACK checks replay the wall head's 0x11 command and its
 captured `80 A1 00 4C` reply, and the HM-wrapped `A1 00 00 4C` form addressed to
 0x41: each completes the command after one attempt with no retries. The

@@ -193,7 +193,7 @@ which stays in the converted frame.
 
 ### Transmitting in HM (`hm_transmit_framing: hm`)
 
-By default the board sends classic frames on an HM bus (apart from its announce and raw frames), and the
+By default the board sends classic frames on an HM bus (apart from its HM announce and raw frames), and the
 unit answers each message in the framing it was asked in. With `hm_transmit_framing: hm` each classic
 frame is converted just before it is written:
 
@@ -1115,7 +1115,7 @@ address after the silent period; startup registration requests are not queued
 with an earlier candidate. Collision recovery stays active afterward.
 
 TCC-Link/HM registration: when the silent period ends the board broadcasts its
-announce (repeated every 2 s) in the framing of the bus:
+announce until the unit accepts it:
 
 ```text
 40:F0:15:02:00:0D:AA                       classic, from 0x40
@@ -1125,16 +1125,50 @@ A0 00 15 07 00 00 40 00 F0 00 0D 07 CB     HM, from 0x40
 u-series VRF indoor units (an MMK wall head and an MMD-UB air handler) ignore a
 classic announce on an HM bus but answer the HM one in about 0.2 s. The board
 also has one status query, `SRC:MASTER:15:07:08:0C:81:00:00:48:00` (also its
-30 s keep-alive). On a classic bus it goes with the first announce; on an HM bus
-only once three announces have gone unanswered. Until the remote is registered,
-other commands are dropped for up to 40 s more. Either reply registers it:
+30 s keep-alive).
+
+**Classic bus:** the classic announce every 2 s until 80 s after boot, with the
+status query alongside the first.
+
+**HM bus** (`frame_format: hm`, or `auto` once HM is identified), with either
+`hm_transmit_framing`:
+
+1. the HM announce, up to three times, 1 s apart;
+2. if none was accepted, the classic announce, three times, 0.75 s apart, for a
+   unit that only knows classic;
+3. a 5 s pause, then from 1 again. From 80 s after boot, a round every 30 s
+   instead, for as long as it takes.
+
+It stops as soon as the full reply to either announce arrives. After two full
+rounds with nothing accepted, the status query is also sent, once, and its ACK
+registers the board too. With `auto`, nothing classic is sent before the bus is
+identified: a unit answers its next ping in classic after a classic announce,
+which could settle detection on the wrong format.
+
+This follows a wired remote, **captured** after the indoor unit's power came
+back:
+
+| Time | The remote sent | The unit answered |
+|---|---|---|
+| 41.4 s | HM announce | busy (`A3 00 0D`) |
+| 42.4 s | HM announce | busy |
+| 47.3, 48.0, 48.8 s | classic announce, three times | nothing |
+| 53.9 s | HM announce | the full reply, 0.2 s later |
+
+**Inferred:** that the remote's rounds are three HM and three classic announces
+(the capture may have missed an earlier HM one), and that the pause is 5 s. The
+slower rounds after 80 s, and the status query, are the board's own.
+
+Until the remote is registered, other commands are dropped up to 80 s after
+boot. Either reply registers it:
 
 - an ACK carrying `0x0D` at `raw[5]`, addressed to the board; or
 - an ACK of the query from the configured master, addressed to the board, that
   echoes `0x0C` at `raw[5]`.
 
 HM replies to the announce. "Busy" is seen for a short time after the unit
-powers up and does not register. In the examples below the "accepted" frame is
+powers up and does not register: the unit is there, so the board carries on with
+the round, and logs it once a round. In the examples below the "accepted" frame is
 addressed from unit `0x03` to `0x40`; the "busy" one to `0x40` from unit `0x03`
 is **calculated**, not captured (the captured busy replies came from unit `0x00`):
 
