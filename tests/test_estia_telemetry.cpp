@@ -420,16 +420,21 @@ static void startup_address_checks() {
     if (format == FrameFormat::TU2C) unit.tu2c_remote_announce();
     else if (estia) unit.send_estia_first_gen_zone1(true);
     else unit.remote_announce();
-    assert(unit.write_queue_.empty());  // No startup registrations queued.
+    assert(unit.write_queue_.empty() && unit.raw_write_queue_.empty());  // No startup registrations queued.
     assert(unit.is_initial_frame_send_block_active_(unit.boot_millis_ + 39999));
     assert(!unit.is_initial_frame_send_block_active_(unit.boot_millis_ + 40000));
     unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
     if (format == FrameFormat::TU2C) unit.tu2c_remote_announce();
     else if (estia) unit.send_estia_first_gen_zone1(true);
     else unit.remote_announce();
-    assert(unit.write_queue_.size() == 1);
-    const auto &registration = unit.write_queue_.front();
-    assert((registration.is_tu2c() ? registration.raw[1] : registration.source) == base + 4);
+    if (format == FrameFormat::HM) {
+      assert(unit.write_queue_.empty() && unit.raw_write_queue_.size() == 1);
+      assert(unit.raw_write_queue_.front()[6] == base + 4);
+    } else {
+      assert(unit.write_queue_.size() == 1 && unit.raw_write_queue_.empty());
+      const auto &registration = unit.write_queue_.front();
+      assert((registration.is_tu2c() ? registration.raw[1] : registration.source) == base + 4);
+    }
     // Late collisions still skip addresses remembered during initial listening.
     unit.handle_remote_address_collision_(base + 6, "test");
     unit.handle_remote_address_collision_(base + 5, "test");
@@ -3170,7 +3175,6 @@ static void registration_setup(TestEstia &unit, uint8_t master, uint8_t remote, 
 }
 
 // Normal/HM registration by the master's ACK of the remote's 0x15/0x0C query.
-// u-series masters do not answer the classic-framed announce.
 static void hm_registration_checks() {
   // The head's presence probe as captured on the wire.
   assert(hm_wrap(hex_bytes("A0 00 15 07 00 08 03 00 40 00 08")) ==
@@ -3211,7 +3215,7 @@ static void hm_registration_checks() {
         // Registered: the tick sends neither announce nor query.
         unit.write_queue_ = {};
         unit.registration_tick_();
-        assert(unit.write_queue_.empty());
+        assert(unit.write_queue_.empty() && unit.raw_write_queue_.empty());
         // A second ACK does nothing further.
         assert(unit.receive_data_frame(&ack.frame));
         assert(unit.announce_ack_received_ && unit.write_queue_.empty());
@@ -3219,34 +3223,36 @@ static void hm_registration_checks() {
     }
   }
 
-  // The listen window ends: one announce and one query, then announces only.
+  // The listen window ends: HM announces, then the query after three of them.
   {
     TestEstia unit;
     registration_setup(unit, 0x03, 0x40, true);
     unit.registration_tick_();
-    assert(unit.write_queue_.empty());
+    assert(unit.write_queue_.empty() && unit.raw_write_queue_.empty());
     unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
+    const auto announce_only = [&]() {
+      unit.registration_tick_();
+      assert(unit.write_queue_.empty() && unit.raw_write_queue_.size() == 1);
+      unit.raw_write_queue_.pop();  // Sent.
+    };
+    for (int i = 0; i < 3; ++i) announce_only();
     unit.registration_tick_();  // Master not confirmed yet: announce only.
-    assert(unit.write_queue_.size() == 1 && unit.registration_query_pending_);
-    unit.write_queue_ = {};
+    assert(unit.write_queue_.empty() && unit.registration_query_pending_);
+    unit.raw_write_queue_.pop();
     unit.master_address_confirmed_ = true;
     unit.registration_tick_();
-    assert(unit.write_queue_.size() == 2);
-    const auto announce = unit.write_queue_.front();
-    unit.write_queue_.pop();
-    assert(announce.dest == TOSHIBA_BROADCAST && announce.data[1] == 0x0D);
+    assert(unit.raw_write_queue_.size() == 1 && unit.write_queue_.size() == 1);
+    unit.raw_write_queue_.pop();
     const auto query = unit.write_queue_.front();
     unit.write_queue_.pop();
     assert(unit.is_registration_query_(query));
     const uint8_t expected[] = {0x40, 0x03, 0x15, 0x07, 0x08, 0x0C, 0x81, 0x00, 0x00, 0x48, 0x00, 0x9C};
     assert(query.size() == sizeof(expected) && std::memcmp(query.raw, expected, sizeof(expected)) == 0);
-    unit.registration_tick_();
-    assert(unit.write_queue_.size() == 1 && unit.write_queue_.front().data[1] == 0x0D);
-    unit.write_queue_ = {};
+    announce_only();
     const auto ack = hm_wire_frame(hex_bytes("03:40:18:08:80:0C:04:03:00:00:48:00:90"));
     assert(unit.receive_data_frame(&ack) && unit.announce_ack_received_);
     unit.registration_tick_();
-    assert(unit.write_queue_.empty());
+    assert(unit.write_queue_.empty() && unit.raw_write_queue_.empty());
     // The existing 0x0D announce ACK still registers.
     TestEstia classic;
     registration_setup(classic, 0x03, 0x40, false);
@@ -3545,6 +3551,202 @@ static void hm_raw_echo_checks() {
     // Sent by us: swallowed. Otherwise it is another remote at our address.
     assert((unit.remote_address_ == 0x40) == sent);
   }
+}
+
+// The board announces in HM on an HM bus. Frames are wire bytes, replies go
+// through the real reader.
+static const char *const HM_ANNOUNCE_40 = "A0 00 15 07 00 00 40 00 F0 00 0D 07 CB";
+static const char *const HM_ANNOUNCE_41 = "A0 00 15 07 00 00 41 00 F0 00 0D 0C 8F";
+static const char *const HM_BUSY_03_40 = "A0 00 18 09 00 08 03 00 40 00 A3 00 0D B4 51";
+static const char *const HM_BUSY_00_41 = "A0 00 18 09 00 08 00 00 41 00 A3 00 0D 17 7B";
+
+static DataFrame hm_accepted(uint8_t master) {
+  auto wire = hex_bytes(master == 0x03 ? "A0 00 18 27 00 08 03 00 40 00 0D 08 03"
+                                       : "A0 00 18 27 00 08 00 00 41 00 0D 08 00");
+  wire.insert(wire.end(), 30, 0xFE);
+  const auto crc = hex_bytes(master == 0x03 ? "87 21" : "0B A5");
+  wire.insert(wire.end(), crc.begin(), crc.end());
+  const auto f = hm_wire_frame(wire);
+  assert(f.is_hm_wrapped() && f.validate_hm_crc16());
+  return f;
+}
+
+struct AnnounceUnit : TestEstia {
+  RecordingUart uart;
+  // remote == 0 leaves the address automatic (0x40).
+  AnnounceUnit(uint8_t master, uint8_t remote) {
+    set_uart_parent(&uart);
+    registration_setup(*this, master, remote, false);
+    master_address_confirmed_ = true;
+  }
+  void transmit() {
+    last_received_frame_millis_ = millis() - 1000;
+    last_sent_frame_millis_ = millis() - 1000;
+    loop();
+  }
+  // One tick queues one announce and no query; send it.
+  void announce(const char *wire) {
+    const size_t sent = uart.writes.size();
+    registration_tick_();
+    assert(write_queue_.empty() && raw_write_queue_.size() == 1);
+    transmit();
+    assert(uart.writes.size() == sent + 1 && uart.writes.back() == hex_bytes(wire));
+  }
+  void receive(const char *wire) {
+    const auto f = hm_wire_frame(hex_bytes(wire));
+    assert(receive_data_frame(&f));
+  }
+  bool command_allowed() {
+    send_command(hm_wire_frame(hex_bytes("40:03:11:0B:08:4C:09:2A:6A:00:55:55:00:00:00:54")));
+    return write_queue_.size() == 1;
+  }
+};
+
+static void hm_announce_bytes_checks() {
+  struct Case {
+    uint8_t master, remote;
+    const char *wire;
+  };
+  for (const auto &c : {Case{0x03, 0x40, HM_ANNOUNCE_40}, Case{0x00, 0x41, HM_ANNOUNCE_41}}) {
+    AnnounceUnit unit(c.master, c.remote);
+    unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS + 1000;
+    unit.registration_tick_();
+    unit.remote_announce();
+    assert(unit.write_queue_.empty() && unit.raw_write_queue_.empty());
+    unit.transmit();
+    assert(unit.uart.writes.empty());
+    unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
+    unit.announce(c.wire);
+  }
+}
+
+static void hm_announce_accepted_checks() {
+  for (const uint8_t master : {0x03, 0x00}) {
+    const uint8_t remote = master == 0x03 ? 0x40 : 0x41;
+    AnnounceUnit unit(master, remote);
+    unit.announce(remote == 0x40 ? HM_ANNOUNCE_40 : HM_ANNOUNCE_41);
+    assert(!unit.command_allowed());
+    const auto reply = hm_accepted(master);
+    assert(unit.is_announce_ack_frame_(&reply));
+    assert(unit.receive_data_frame(&reply) && unit.announce_ack_received_);
+    for (int i = 0; i < 5; ++i) {
+      unit.registration_tick_();
+      assert(unit.write_queue_.empty() && unit.raw_write_queue_.empty());
+    }
+    assert(unit.command_allowed());
+  }
+  // An answer addressed to another remote.
+  for (const uint8_t master : {0x03, 0x00}) {
+    const uint8_t remote = master == 0x03 ? 0x41 : 0x40;
+    AnnounceUnit unit(master, remote);
+    unit.announce(remote == 0x40 ? HM_ANNOUNCE_40 : HM_ANNOUNCE_41);
+    const auto reply = hm_accepted(master);
+    assert(unit.receive_data_frame(&reply) && !unit.announce_ack_received_);
+    assert(!unit.command_allowed());
+  }
+}
+
+static void hm_announce_busy_checks() {
+  for (const uint8_t master : {0x03, 0x00}) {
+    const uint8_t remote = master == 0x03 ? 0x40 : 0x41;
+    const char *announce = remote == 0x40 ? HM_ANNOUNCE_40 : HM_ANNOUNCE_41;
+    AnnounceUnit unit(master, remote);
+    unit.announce(announce);
+    const auto busy = hm_wire_frame(hex_bytes(master == 0x03 ? HM_BUSY_03_40 : HM_BUSY_00_41));
+    assert(busy.is_hm_wrapped() && busy.validate_hm_crc16() && !unit.is_announce_ack_frame_(&busy));
+    // Converted: 03 40 18 04 80 A3 00 0D.
+    assert(busy.data_length == 4 && busy.raw[5] == 0xA3 && busy.raw[7] == 0x0D);
+    assert(unit.receive_data_frame(&busy) && !unit.announce_ack_received_);
+    unit.announce(announce);
+    const auto reply = hm_accepted(master);
+    assert(unit.receive_data_frame(&reply) && unit.announce_ack_received_);
+    unit.registration_tick_();
+    assert(unit.write_queue_.empty() && unit.raw_write_queue_.empty());
+  }
+}
+
+static void hm_announce_fallback_checks() {
+  // Silence and "busy" both count as unanswered.
+  for (const bool busy : {false, true}) {
+    AnnounceUnit unit(0x03, 0x40);
+    for (int i = 0; i < 3; ++i) {
+      unit.announce(HM_ANNOUNCE_40);
+      if (busy) unit.receive(HM_BUSY_03_40);
+    }
+    unit.registration_tick_();
+    assert(unit.raw_write_queue_.size() == 1 && unit.write_queue_.size() == 1);
+    assert(unit.is_registration_query_(unit.write_queue_.front()));
+    unit.transmit();
+    unit.transmit();
+    assert(unit.uart.writes.size() == 5 && unit.write_queue_.empty());
+    for (int i = 0; i < 3; ++i) unit.announce(HM_ANNOUNCE_40);  // The query only once.
+    unit.receive("03:40:18:08:80:0C:04:03:00:00:48:00:90");
+    assert(unit.announce_ack_received_);
+  }
+  // An announce still waiting for the bus is not another unanswered one.
+  AnnounceUnit unit(0x03, 0x40);
+  for (int i = 0; i < 6; ++i) unit.registration_tick_();
+  assert(unit.raw_write_queue_.size() == 1 && unit.write_queue_.empty());
+}
+
+static void hm_announce_echo_checks() {
+  AnnounceUnit unit(0x03, 0);
+  assert(unit.remote_address_ == 0x40);
+  unit.announce(HM_ANNOUNCE_40);
+  unit.receive(HM_ANNOUNCE_40);
+  assert(unit.remote_address_ == 0x40 && !unit.announce_ack_received_);
+  // The same bytes after the echo window are a wired remote's: address taken.
+  unit.last_tx_frame_millis_ = millis() - ToshibaAbClimate::ECHO_MATCH_WINDOW_MS - 1;
+  unit.receive(HM_ANNOUNCE_40);
+  assert(unit.remote_address_ == 0x41 && !unit.announce_ack_received_);
+}
+
+static void hm_announce_collision_checks() {
+  const auto other = hex_bytes("A0 00 15 09 00 00 40 08 00 00 07 00 C2 F3 DC");
+  AnnounceUnit unit(0x00, 0);
+  for (int i = 0; i < 2; ++i) unit.announce(HM_ANNOUNCE_40);
+  unit.registration_tick_();  // Third announce still queued.
+  assert(unit.enqueue_raw_frame_(other));
+  unit.last_tx_frame_millis_ = millis() - ToshibaAbClimate::ECHO_MATCH_WINDOW_MS - 1;
+  unit.receive(HM_ANNOUNCE_40);  // The wired remote.
+  assert(unit.remote_address_ == 0x41 && !unit.announce_ack_received_ && unit.write_queue_.empty());
+  assert(unit.raw_write_queue_.size() == 2 && unit.raw_write_queue_.front() == other);
+  unit.uart.writes.clear();
+  unit.transmit();
+  unit.transmit();
+  assert(unit.uart.writes.size() == 2 && unit.uart.writes[0] == other);
+  assert(unit.uart.writes[1] == hex_bytes(HM_ANNOUNCE_41));
+  // The count started again: two more announces before the query.
+  for (int i = 0; i < 2; ++i) unit.announce(HM_ANNOUNCE_41);
+  unit.registration_tick_();
+  assert(unit.write_queue_.size() == 1 && unit.is_registration_query_(unit.write_queue_.front()));
+}
+
+static void hm_announce_read_only_checks() {
+  AnnounceUnit unit(0x03, 0x40);
+  unit.set_read_only(true);
+  for (int i = 0; i < 6; ++i) unit.registration_tick_();
+  unit.remote_announce();
+  assert(unit.write_queue_.empty() && unit.raw_write_queue_.empty());
+  unit.transmit();
+  assert(unit.uart.writes.empty());
+  // Nothing was counted while nothing could be sent.
+  unit.set_read_only(false);
+  unit.announce(HM_ANNOUNCE_40);
+}
+
+static void classic_announce_checks() {
+  AnnounceUnit unit(0x03, 0x40);
+  unit.set_frame_format(FrameFormat::NORMAL);
+  unit.set_master_address(0x03);
+  unit.master_address_confirmed_ = true;
+  unit.registration_tick_();
+  assert(unit.raw_write_queue_.empty() && unit.write_queue_.size() == 2);
+  unit.transmit();
+  unit.transmit();
+  assert(unit.uart.writes.size() == 2);
+  assert(unit.uart.writes[0] == hex_bytes("40 F0 15 02 00 0D AA"));
+  assert(unit.uart.writes[1] == hex_bytes("40 03 15 07 08 0C 81 00 00 48 00 9C"));
 }
 
 static void hm_dn_reply_checks() {
@@ -6260,6 +6462,14 @@ int main() {
   hm_four_byte_command_ack_checks();
   hm_captured_wire_checks();
   hm_raw_echo_checks();
+  hm_announce_bytes_checks();
+  hm_announce_accepted_checks();
+  hm_announce_busy_checks();
+  hm_announce_fallback_checks();
+  hm_announce_echo_checks();
+  hm_announce_collision_checks();
+  hm_announce_read_only_checks();
+  classic_announce_checks();
   target_range_checks();
   hm_monitor_checks();
   setting_mode_checks();

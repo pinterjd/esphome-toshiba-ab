@@ -997,13 +997,16 @@ void ToshibaAbClimate::registration_tick_() {
     this->tu2c_remote_announce();
     return;
   }
+  // Masters also ACK the remote's ordinary 0x15/0x0C query, addressed to it, so
+  // it backs up the announce and need not wait for the 30 s keep-alive. On a
+  // classic bus it goes with the first announce; on an HM bus, whose master
+  // answers the HM announce, only once HM_ANNOUNCES_BEFORE_QUERY of those went
+  // unanswered ("busy" included). Like the keep-alive, it needs a confirmed
+  // master unless autonomous; until then the next tick retries.
+  const bool query_due = format != FrameFormat::HM || this->hm_announce_count_ >= HM_ANNOUNCES_BEFORE_QUERY;
   ESP_LOGV(TAG, "Remote announce: sending broadcast announce");
   this->remote_announce();
-  // Masters that do not answer this classic-framed announce still ACK the
-  // remote's ordinary 0x15/0x0C query, addressed to it: send one now so registration does not
-  // wait for the 30 s keep-alive interval. Like the keep-alive, it needs a
-  // confirmed master unless autonomous; until then the next tick retries.
-  if (this->registration_query_pending_ && (this->autonomous_ || this->master_address_confirmed_)) {
+  if (query_due && this->registration_query_pending_ && (this->autonomous_ || this->master_address_confirmed_)) {
     this->registration_query_pending_ = false;
     ESP_LOGV(TAG, "Remote announce: sending registration query");
     this->send_ping();
@@ -1016,9 +1019,8 @@ bool ToshibaAbClimate::is_registration_query_(const DataFrame &frame) const {
          frame.opcode1 == OPCODE_ERROR_HISTORY && frame.data_length >= 2 && frame.data[1] == OPCODE2_PING_PONG;
 }
 
-// u-series masters do not answer the classic-framed announce (they do answer an
-// HM-framed one), but they ACK every 0x15/0x0C query from a registered remote,
-// addressed to it:
+// The fallback when the announce goes unanswered: u-series masters ACK every
+// 0x15/0x0C query from a registered remote, addressed to it:
 //   classic       03 40 18 08 80 0C 04 03 00 00 48 00
 //   HM converted  00 41 18 08 80 0C 84 03 00 00 48 00
 // Called for ACKs from the configured master only.
@@ -1076,6 +1078,15 @@ void ToshibaAbClimate::handle_remote_address_collision_(uint8_t address, const c
   // Nothing queued under a collided address may be sent after listening ends.
   this->write_queue_ = {};
   this->last_unconfirmed_command_.reset();
+  if (this->data_reader.frame_format() == FrameFormat::HM) {
+    // Our HM announce waits in the raw queue; other raw frames stay.
+    const std::vector<uint8_t> announce = this->hm_announce_frame_();
+    std::queue<std::vector<uint8_t>> retained;
+    for (; !this->raw_write_queue_.empty(); this->raw_write_queue_.pop()) {
+      if (this->raw_write_queue_.front() != announce) retained.push(std::move(this->raw_write_queue_.front()));
+    }
+    this->raw_write_queue_ = std::move(retained);
+  }
   if (a0) {
     // Discard frames carrying the collided controller identity. The separate
     // demand interface uses a fixed address and must retain its heartbeat.
@@ -1113,6 +1124,7 @@ void ToshibaAbClimate::handle_remote_address_collision_(uint8_t address, const c
   this->announce_ack_received_ = false;
   this->remote_reannounce_pending_ = true;
   this->registration_query_pending_ = true;
+  this->hm_announce_count_ = 0;
   this->remote_reannounce_started_ms_ = millis();
   this->update_frame_validation_();
   ESP_LOGI(TAG, "%s at 0x%02X; switching to remote address 0x%02X and re-registering", reason, old,
@@ -1130,9 +1142,31 @@ void ToshibaAbClimate::handle_remote_address_collision_(uint8_t address, const c
   }
 }
 
+// A0 00 15 07 00 00 SRC 00 F0 00 0D + CRC-16, high byte first.
+std::vector<uint8_t> ToshibaAbClimate::hm_announce_frame_() const {
+  std::vector<uint8_t> raw{0xA0, 0x00, OPCODE_ERROR_HISTORY, 0x07, 0x00, 0x00,
+                           this->remote_address_, 0x00, TOSHIBA_BROADCAST, 0x00, 0x0D};
+  const uint16_t crc = crc16_mcrf4xx(raw.data(), raw.size());
+  raw.push_back(crc >> 8);
+  raw.push_back(crc & 0xFF);
+  return raw;
+}
+
 void ToshibaAbClimate::remote_announce() {
-  // Build and enqueue a short announce/envelope frame from the remote.
-  // Example format: 40:F0:15:02:00:0D:AA -> source=0x40, opcode=0x15, len=2, data={0x00,0x0D}
+  // Build and enqueue a short announce/envelope frame from the remote, in the
+  // framing of the bus: u-series masters only answer an HM announce on an HM bus.
+  if (this->data_reader.frame_format() == FrameFormat::HM) {
+    // The raw queue refuses in read-only mode and during a monitor scan;
+    // send_command()'s other guards are repeated here.
+    if (this->is_initial_frame_send_block_active_(millis()) || !this->remote_address_available_) return;
+    ESP_LOGV(TAG, "remote_announce: enqueuing HM announce");
+    if (this->enqueue_raw_frame_(this->hm_announce_frame_()) &&
+        this->hm_announce_count_ < HM_ANNOUNCES_BEFORE_QUERY) {
+      this->hm_announce_count_++;
+    }
+    return;
+  }
+  // Classic: 40:F0:15:02:00:0D:AA -> source=0x40, opcode=0x15, len=2, data={0x00,0x0D}
   DataFrame cmd{};
   cmd.source = this->remote_address_;
   cmd.dest = TOSHIBA_BROADCAST;
@@ -2677,6 +2711,12 @@ void ToshibaAbClimate::invalidate_estia_first_gen_fault_() {
 
 void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
   this->observe_setting_session_(frame);
+  // "Busy" answer to our announce (80 A3 00 0D), seen shortly after the unit
+  // powers up. It does not register; the next tick announces again.
+  if (!this->announce_ack_received_ && frame->opcode1 == OPCODE_ACK && frame->dest == this->remote_address_ &&
+      frame->data_length == 4 && frame->raw[5] == 0xA3 && frame->raw[7] == 0x0D) {
+    ESP_LOGD(TAG, "Master 0x%02X is busy: announce not accepted yet", frame->source);
+  }
   if (frame->source == this->master_address_) {
       if (!this->master_address_confirmed_) {
         this->master_address_confirmed_ = true;

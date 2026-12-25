@@ -1042,17 +1042,34 @@ reserved temperature-sensor address where applicable (Estia retains its full
 address after the silent period; startup registration requests are not queued
 with an earlier candidate. Collision recovery stays active afterward.
 
-TCC-Link/HM registration: when the silent period ends the board broadcasts the
-announce `SRC:F0:15:02:00:0D` (repeated every 2 s) and sends one status query
-`SRC:MASTER:15:07:08:0C:81:00:00:48:00` (also its 30 s keep-alive). Until the
-remote is registered, other commands are dropped for up to 40 s more. Either reply registers it:
+TCC-Link/HM registration: when the silent period ends the board broadcasts its
+announce (repeated every 2 s) in the framing of the bus:
+
+```text
+40:F0:15:02:00:0D:AA                       classic, from 0x40
+A0 00 15 07 00 00 40 00 F0 00 0D 07 CB     HM, from 0x40
+```
+
+u-series VRF indoor units (a RAV wall head and an MMD-UB air handler) ignore a
+classic announce on an HM bus but answer the HM one in about 0.2 s. The board
+also has one status query, `SRC:MASTER:15:07:08:0C:81:00:00:48:00` (also its
+30 s keep-alive). On a classic bus it goes with the first announce; on an HM bus
+only once three announces have gone unanswered. Until the remote is registered,
+other commands are dropped for up to 40 s more. Either reply registers it:
 
 - an ACK carrying `0x0D` at `raw[5]`, addressed to the board; or
 - an ACK of the query from the configured master, addressed to the board, that
-  echoes `0x0C` at `raw[5]`. u-series VRF indoor units (a RAV wall head and an
-  MMD-UB air handler) don't answer the board's classic-framed announce (they do
-  answer an HM-framed one) but ACK every query, replying in the framing they were
-  asked in:
+  echoes `0x0C` at `raw[5]`.
+
+HM replies to the announce. "Busy" is seen for a short time after the unit
+powers up and does not register:
+
+```text
+A0 00 18 27 00 08 03 00 40 00 0D 08 03 FE(×30) 87 21     accepted, unit 0x03 to 0x40
+A0 00 18 09 00 08 03 00 40 00 A3 00 0D B4 51             busy
+```
+
+u-series units also ACK every query, replying in the framing they were asked in:
 
 ```text
 03:40:18:08:80:0C:04:03:00:00:48:00:90        classic, to the board at 0x40
