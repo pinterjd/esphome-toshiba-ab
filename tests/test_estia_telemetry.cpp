@@ -3782,23 +3782,92 @@ static void hm_announce_queued_checks() {
   assert(unit.sent_log.empty() && unit.raw_write_queue_.empty() && unit.write_queue_.empty());
 }
 
-// frame_format: auto. Nothing classic goes before the bus is identified, so no
-// classic ping of the unit's can be the answer to our own classic announce.
-static void hm_announce_auto_checks() {
-  AnnounceUnit unit(0x00, 0x41);
-  unit.set_frame_format_auto();
-  assert(unit.data_reader.frame_format() == FrameFormat::NORMAL && !unit.frame_format_confirmed_);
-  for (int i = 0; i < 4; ++i) unit.registration_tick_();
-  unit.remote_announce();
-  unit.run(20000);
-  assert(unit.sent_log.empty() && unit.write_queue_.empty() && unit.raw_write_queue_.empty());
-  unit.confirm_frame_format_(FrameFormat::HM, "test");
-  unit.run(3100);
-  assert(unit.sent_log.size() == 4 && unit.sent_log[0].wire == hex_bytes(HM_ANNOUNCE_41));
-  assert(unit.sent_log[3].wire == hex_bytes("41 F0 15 02 00 0D AB"));
-  const auto ping = hm_wire_frame(hex_bytes("00:FE:10:02:00:8A:66"));
-  unit.receive_data_frame(&ping);
-  assert(unit.data_reader.frame_format() == FrameFormat::HM);
+// frame_format: auto with master: auto, through the real loop(). The unit pings
+// every 5 s; a classic one accepts the first announce it hears.
+struct AutoBoard : TestEstia {
+  RecordingUart uart;
+  std::vector<std::pair<uint32_t, std::vector<uint8_t>>> sent;
+  uint32_t clock{0};
+  std::optional<uint32_t> registered_at;
+  AutoBoard() {
+    set_uart_parent(&uart);
+    set_frame_format_auto();
+    boot_millis_ = millis();
+    can_read_packet = true;  // past the first quiet gap on the bus
+  }
+  // From boot, in 50 ms steps, with the 2 s registration tick.
+  void run(uint32_t ms, const std::vector<uint8_t> &ping, const char *accept) {
+    for (const uint32_t end = clock + ms; clock < end; clock += 50) {
+      if (clock % 5000 == 1000) uart.rx.insert(uart.rx.end(), ping.begin(), ping.end());
+      if (clock % 2000 == 0) registration_tick_();
+      const size_t before = uart.writes.size();
+      last_sent_frame_millis_ = millis() - 1000;
+      last_received_frame_millis_ = millis() - 1000;
+      last_master_keepalive_ms_.reset();
+      loop();
+      for (size_t i = before; i < uart.writes.size(); ++i) {
+        sent.push_back({clock, uart.writes[i]});
+        if (accept != nullptr && uart.writes[i].size() > 6 && uart.writes[i][1] == 0xF0) {
+          const auto reply = hex_bytes(accept);
+          uart.rx.insert(uart.rx.end(), reply.begin(), reply.end());
+        }
+      }
+      if (announce_ack_received_ && !registered_at) registered_at = clock;
+      boot_millis_ -= 50;
+      last_tx_frame_millis_ -= 50;
+      announce_ms_ -= 50;
+      announce_round_ms_ -= 50;
+    }
+  }
+  size_t classic_announces() const {
+    size_t n = 0;
+    for (const auto &s : sent) n += s.second.size() > 6 && s.second[1] == 0xF0 && s.second[2] == 0x15;
+    return n;
+  }
+};
+
+// A classic unit at 0x03: announced to at 40 s and registered by its answer, the
+// same frames at the same times as on call-level.
+static void auto_classic_unit_checks() {
+  AutoBoard board;
+  board.run(120000, hex_bytes("03 FE 10 02 80 8A E5"), "03 40 18 02 80 0D D4");
+  assert(board.classic_announces() == 1);
+  assert(board.sent[0].second == hex_bytes("40 F0 15 02 00 0D AA"));
+  assert(board.sent[0].first >= 40000 && board.sent[0].first <= 40100);
+  assert(board.registered_at && *board.registered_at <= board.sent[0].first + 200);
+  assert(board.master_address_ == 0x03 && board.frame_format_confirmed_ &&
+         board.data_reader.frame_format() == FrameFormat::NORMAL);
+}
+
+// HM units: once any wrapped frame with a good CRC has been heard, no classic
+// announce until the bus is identified.
+static void auto_hm_unit_checks() {
+  // At 0x03: master: auto does not identify HM from its frames, so nothing is
+  // announced at all.
+  {
+    AutoBoard board;
+    board.run(300000, hm_wrap(hex_bytes("A0 00 10 07 00 08 03 00 FE 00 8A")), nullptr);
+    assert(board.hm_frame_seen_ && board.classic_announces() == 0 && !board.frame_format_confirmed_);
+  }
+  // At 0x00: identified by its first frame, then HM announces first.
+  {
+    AutoBoard board;
+    board.run(45000, hm_wrap(hex_bytes("A0 00 10 07 00 08 00 00 FE 00 8A")), nullptr);
+    assert(board.frame_format_confirmed_ && board.data_reader.frame_format() == FrameFormat::HM);
+    assert(board.sent[0].second == hex_bytes(HM_ANNOUNCE_40) && board.sent[0].first <= 40100);
+  }
+  // Any address counts (here a wired remote's frame), before or after 40 s; a
+  // bad CRC does not.
+  {
+    AutoBoard board;
+    auto remote = hm_wrap(hex_bytes("A0 00 15 07 00 00 41 00 F0 00 0D"));
+    board.run(120000, remote, nullptr);
+    assert(board.hm_frame_seen_ && board.classic_announces() == 0);
+    AutoBoard noisy;
+    remote.back() ^= 1;
+    noisy.run(41000, remote, nullptr);
+    assert(!noisy.hm_frame_seen_ && noisy.classic_announces() == 1);
+  }
 }
 
 static void hm_announce_echo_checks() {
@@ -7002,7 +7071,8 @@ int main() {
   hm_announce_silent_checks();
   hm_announce_classic_only_checks();
   hm_announce_queued_checks();
-  hm_announce_auto_checks();
+  auto_classic_unit_checks();
+  auto_hm_unit_checks();
   hm_announce_echo_checks();
   hm_announce_collision_checks();
   hm_announce_read_only_checks();

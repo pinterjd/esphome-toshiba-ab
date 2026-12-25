@@ -338,6 +338,10 @@ void ToshibaAbClimate::watch_auto_frame_format_byte_(uint8_t byte) {
     candidate.set_estia(true);
     candidate.set_estia_len(this->auto_a0_buffer_[3]);
     const uint16_t src = (stored > 4) ? ((candidate.raw[3] << 8) | candidate.raw[4]) : 0;
+    // An A0:00 frame with a good CRC-16, from anyone: this may be an HM bus, so
+    // no classic announce until it is known (see registration_tick_()). Checked
+    // here because the reader, still reading classic, stops a byte short.
+    if (stored >= 10 && candidate.validate_estia_crc()) this->hm_frame_seen_ = true;
     if (candidate.validate_estia_crc() && src == 0x0800) {
       this->confirm_frame_format_(FrameFormat::A0, "valid A0 frame from master");
     }
@@ -990,8 +994,8 @@ void ToshibaAbClimate::registration_tick_() {
              this->remote_address_, REMOTE_REANNOUNCE_TIMEOUT_MILLIS / 1000);
   }
   const uint32_t boot_elapsed = now - this->boot_millis_;
-  if (this->should_auto_detect_frame_format_() && format == FrameFormat::NORMAL)
-    return;  // nothing classic before the bus is identified
+  if (this->should_auto_detect_frame_format_() && this->hm_frame_seen_)
+    return;  // perhaps an HM bus: nothing classic before it is identified
   if (this->announce_ack_received_ || boot_elapsed < INITIAL_FRAME_SEND_BLOCK_MILLIS ||
       (boot_elapsed >= INITIAL_FRAME_SEND_BLOCK_MILLIS * 2 && !this->remote_reannounce_pending_)) {
     return;
@@ -1300,9 +1304,9 @@ void ToshibaAbClimate::remote_announce() {
     this->enqueue_raw_frame_(this->hm_announce_frame_());
     return;
   }
-  // Not before auto-detection has settled: a unit answers its next ping in
-  // classic after a classic announce, which on an HM bus would settle it wrongly.
-  if (this->should_auto_detect_frame_format_() && this->data_reader.frame_format() == FrameFormat::NORMAL) return;
+  // Not while auto-detection is open on what may be an HM bus: a unit answers its
+  // next ping in classic after a classic announce, which could settle it wrongly.
+  if (this->should_auto_detect_frame_format_() && this->hm_frame_seen_) return;
   ESP_LOGV(TAG, "remote_announce: enqueuing announce to broadcast (0x%02X)", TOSHIBA_BROADCAST);
   this->send_command(this->classic_announce_frame_());
 }

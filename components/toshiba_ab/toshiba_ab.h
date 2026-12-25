@@ -2305,6 +2305,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   uint8_t announce_rounds_{0};     // full rounds, counted up to the query's two
   bool announcing_{false};
   bool announce_busy_logged_{false};
+  // frame_format: auto: a CRC-valid A0:00 frame has been seen since boot.
+  bool hm_frame_seen_{false};
   uint8_t fan_levels_{5};
   bool fan_modes_registered_{false};
   // If true, component will not send any commands to the central unit

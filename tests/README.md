@@ -104,8 +104,11 @@ address collision with the AWSU52 still moves the board before its ACK arrives.
 HM announce checks run the loop over simulated time: accepted at once, busy twice
 and then accepted, never answered (the schedule, the query, a round every 30 s
 for five minutes, then the unit back), only the classic announce answered, only
-the query answered, an announce held up in the queue, and `frame_format: auto`,
-where nothing classic may go before HM is identified.
+the query answered and an announce held up in the queue.
+`frame_format: auto` with `master: auto` runs real bytes through `loop()`: a
+classic unit at `0x03` is announced to at 40 s and registered at once; with an HM
+unit no classic announce goes before the bus is identified, and a frame with a
+bad CRC does not hold it back.
 Four-byte command ACK checks replay the wall head's 0x11 command and its
 captured `80 A1 00 4C` reply, and the HM-wrapped `A1 00 00 4C` form addressed to
 0x41: each completes the command after one attempt with no retries. The

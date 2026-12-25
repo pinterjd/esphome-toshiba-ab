@@ -1141,9 +1141,24 @@ status query alongside the first.
 
 It stops as soon as the full reply to either announce arrives. After two full
 rounds with nothing accepted, the status query is also sent, once, and its ACK
-registers the board too. With `auto`, nothing classic is sent before the bus is
-identified: a unit answers its next ping in classic after a classic announce,
-which could settle detection on the wrong format.
+registers the board too.
+
+**`auto`, bus not yet identified:** a unit answers its next ping in classic after
+a classic announce, which could settle detection on the wrong format. So once any
+`A0 00` frame with a correct CRC-16 has been heard since boot, from any address,
+no classic announce (or the status question sent with it) goes until the bus is
+identified. If none has been heard, the classic announce goes at 40 s as on a
+classic bus, so a classic unit is found as before.
+
+Limits:
+
+- **`master: auto` with an HM unit that isn't at `0x00`:** its frames don't
+  identify HM (only a master at `0x00` or the configured one does), so the board
+  announces nothing and doesn't register. A classic announce never registered it
+  either. Set `frame_format: hm`, or `master:` to the unit's address.
+- An HM unit not yet heard by 40 s gets the classic announce, and could then
+  answer its next ping in classic. The same after a reboot of the board, if it
+  had just sent a classic announce.
 
 This follows a wired remote, **captured** after the indoor unit's power came
 back:
