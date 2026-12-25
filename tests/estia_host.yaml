@@ -65,6 +65,9 @@ climate:
     indoor_units: {name: HM Indoor Units}
     remote_count: {name: HM Remote Count}
     remote_addresses: {name: HM Remote Addresses}
+    # Defines USE_TOSHIBA_AB_CALL_LEVEL for the call level tests.
+    call_level:
+      name: HM Call Level
     cool_min_temperature: 64°F
     heat_max_temperature: 78°F
     functions:

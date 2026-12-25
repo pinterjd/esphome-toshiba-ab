@@ -189,4 +189,19 @@ with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
     result = attempt(38, {"frame_format": "hm", "cool_min_temperature": 18,
                           "visual": {"min_temperature": 20, "max_temperature": 30}})
     assert result.returncode == 0 and "cool_min_temperature" in result.stdout + result.stderr
+    # call_level: absent emits nothing; present defines it, 60 s by default, 30 s at least.
+    source = generate(temp, 40, {"frame_format": "hm"})
+    assert "set_call_level" not in source
+    assert "USE_TOSHIBA_AB_CALL_LEVEL" not in (temp / "build-40/src/esphome/core/defines.h").read_text()
+    source = generate(temp, 41, {"frame_format": "hm", "call_level": {"name": "Call Level"}})
+    assert "set_call_level_sensor(" in source and "set_call_level_interval" not in source
+    assert "USE_TOSHIBA_AB_CALL_LEVEL" in (temp / "build-41/src/esphome/core/defines.h").read_text()
+    for index, fmt in ((42, "auto"), (43, "normal")):
+        source = generate(temp, index, {"frame_format": fmt, "call_level": {"name": "L", "update_interval": "30s"}})
+        assert "set_call_level_interval(30000)" in source
+    result = attempt(44, {"frame_format": "hm", "call_level": {"name": "L", "update_interval": "29s"}})
+    assert result.returncode != 0 and "update_interval" in result.stdout + result.stderr
+    for fmt in ("a0", "estia", "tu2c"):
+        result = attempt(45, {"frame_format": fmt, "call_level": {"name": "L"}})
+        assert result.returncode != 0 and "call_level requires" in result.stdout + result.stderr, fmt
 print("Monitor configuration checks passed")

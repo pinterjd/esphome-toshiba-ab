@@ -643,6 +643,29 @@ MMK-UB service manual and the MMD-UB installation, operation and maintenance man
 The frames are captured. `A2` and `A3` have the same meaning as the status byte in `1A` monitor
 replies; reading `A3` as busy is inferred.
 
+### Call level (`E8 … 94`)
+
+A read-only question: how hard the indoor unit is calling for heat or cooling. The answer is a level
+from 0 to 15; 0 means it isn't calling. The wired remote asks about once a minute. Seen only on a
+u-series VRF system. The optional `call_level` sensor asks it.
+
+| | Board at `0x40`, unit `0x03` (captured) | Board at `0x41`, unit `0x00` (calculated) |
+|---|---|---|
+| Ask, classic | `40 03 15 06 08 E8 00 01 00 94 25` | `41 00 15 06 08 E8 00 01 00 94 27` |
+| Answer, classic | `03 40 18 06 80 E8 00 01 00 00 34` (level 0) | `00 41 18 06 80 E8 00 01 00 0F 39` (level 15) |
+| Answer, HM | `A0 00 18 0B 00 08 03 00 40 00 E8 00 01 00 00 18 56` (level 0) | |
+
+- **Captured:** the answer comes in the framing of the question, in about 0.1 s.
+- **The answer does not say which question it belongs to.** The wired remote also asks the same request
+  with another last byte: `9E` (two data bytes in the answer), `92` and `93` (one data byte, like `94`).
+  A client has to take the answer only while its own question is outstanding.
+- **Captured:** on the air handler bus the wired remote at `0x40` asks the question itself, and its
+  answers are addressed to `0x40`, for example `A0 00 18 0B 00 08 00 00 40 00 E8 00 01 00 0F 36 A6`.
+- **Captured:** for about a minute after a setting session the unit answers "busy", `80 A3 00 E8`.
+- **Inferred, not seen:** "not available" would be `80 A2 00 E8`.
+- **Observed:** levels 0, 3, 8, 11, 12, 13, 14 and 15 on the air handler. The level follows this unit's
+  own call, not the compressor, and is 0 during a mode conflict. What the steps mean is not known.
+
 ### Check codes
 
 **Captured** 2026-12-22 on the ducted air handler (master `0x00`) and the wall head (master `0x03`).
@@ -1050,7 +1073,7 @@ announce (repeated every 2 s) in the framing of the bus:
 A0 00 15 07 00 00 40 00 F0 00 0D 07 CB     HM, from 0x40
 ```
 
-u-series VRF indoor units (a RAV wall head and an MMD-UB air handler) ignore a
+u-series VRF indoor units (an MMK wall head and an MMD-UB air handler) ignore a
 classic announce on an HM bus but answer the HM one in about 0.2 s. The board
 also has one status query, `SRC:MASTER:15:07:08:0C:81:00:00:48:00` (also its
 30 s keep-alive). On a classic bus it goes with the first announce; on an HM bus
@@ -1062,7 +1085,9 @@ other commands are dropped for up to 40 s more. Either reply registers it:
   echoes `0x0C` at `raw[5]`.
 
 HM replies to the announce. "Busy" is seen for a short time after the unit
-powers up and does not register:
+powers up and does not register. In the examples below the "accepted" frame is
+addressed from unit `0x03` to `0x40`; the "busy" one to `0x40` from unit `0x03`
+is **calculated**, not captured (the captured busy replies came from unit `0x00`):
 
 ```text
 A0 00 18 27 00 08 03 00 40 00 0D 08 03 FE(×30) 87 21     accepted, unit 0x03 to 0x40

@@ -82,6 +82,7 @@ CONF_MONITOR_CODE_TABLE = "monitor_code_table"
 MONITOR_UNITS = {"legacy": 0, "fahrenheit": 1, "celsius": 2}
 CONF_SETTING_MODE = "setting_mode"
 CONF_MONITOR_SCAN = "monitor_scan"
+CONF_CALL_LEVEL = "call_level"
 CONF_BUTTON = "button"
 CONF_STOP_BUTTON = "stop_button"
 CONF_PROGRESS = "progress"
@@ -443,11 +444,27 @@ def _validate_wall_mounted_louvre(config):
                     "Home Assistant can't reach it", key, config[key], vmin, vmax)
     if CONF_FUNCTIONS in config and config[CONF_FRAME_FORMAT] not in ("auto", "n", "normal", "tcc-link", "hm"):
         raise cv.Invalid("functions requires a Normal or HM bus (frame_format: auto, normal or hm)")
+    if CONF_CALL_LEVEL in config and config[CONF_FRAME_FORMAT] not in ("auto", "n", "normal", "tcc-link", "hm"):
+        raise cv.Invalid("call_level requires a Normal or HM bus (frame_format: auto, normal or hm)")
     if CONF_SILENT_MODE in config and config[CONF_FRAME_FORMAT] != "estia":
         raise cv.Invalid("silent_mode requires frame_format: estia (first-generation R410A)")
     if (CONF_FAULT_CODE in config or CONF_FAULT_ACTIVE in config) and config[CONF_FRAME_FORMAT] not in ("estia", "hm"):
         raise cv.Invalid("fault_code and fault_active require frame_format: estia (first-generation R410A) or hm")
     return config
+
+
+# How hard the unit is calling for heat or cooling, 0-15 (Normal/HM).
+CALL_LEVEL_SCHEMA = sensor.sensor_schema(
+    accuracy_decimals=0,
+    state_class=STATE_CLASS_MEASUREMENT,
+    icon="mdi:gauge",
+).extend(
+    {
+        cv.Optional(CONF_UPDATE_INTERVAL, default="60s"): cv.All(
+            cv.positive_time_period_milliseconds, cv.Range(min=cv.TimePeriod(seconds=30))
+        ),
+    }
+)
 
 
 def _monitor_scan_schema(value):
@@ -794,6 +811,7 @@ CONFIG_SCHEMA = cv.All(
         cv.Optional(CONF_SETTING_MODE): binary_sensor.binary_sensor_schema(),
         # One-shot scan of monitor codes 0x00-0xFF, one log line per code (Normal/HM only).
         cv.Optional(CONF_MONITOR_SCAN): _monitor_scan_schema,
+        cv.Optional(CONF_CALL_LEVEL): CALL_LEVEL_SCHEMA,
         # Valid TA and regular temperature report range, °C (Normal/HM).
         cv.Optional(CONF_INTAKE_AIR_VALID_RANGE, default={}): _valid_range(0.0, 45.0),
         cv.Optional(CONF_SETTING_MODE_SETTLE_TIME, default="60s"): cv.positive_time_period_milliseconds,
@@ -1176,6 +1194,13 @@ async def to_code(config):
         if (scan[CONF_REPLY_TIMEOUT].total_milliseconds, scan[CONF_SPACING].total_milliseconds) != (5000, 2000):
             cg.add(var.set_monitor_scan_timing(
                 scan[CONF_REPLY_TIMEOUT].total_milliseconds, scan[CONF_SPACING].total_milliseconds))
+    if CONF_CALL_LEVEL in config:
+        call_level = config[CONF_CALL_LEVEL]
+        cg.add_define("USE_TOSHIBA_AB_CALL_LEVEL")
+        sens = await sensor.new_sensor(call_level)
+        cg.add(var.set_call_level_sensor(sens))
+        if call_level[CONF_UPDATE_INTERVAL].total_milliseconds != 60000:
+            cg.add(var.set_call_level_interval(call_level[CONF_UPDATE_INTERVAL].total_milliseconds))
     if CONF_SETTING_MODE in config:
         sens = await binary_sensor.new_binary_sensor(config[CONF_SETTING_MODE])
         cg.add(var.set_setting_mode_binary_sensor(sens))

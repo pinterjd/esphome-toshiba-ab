@@ -532,6 +532,24 @@ each `update_interval` (15 s by default) as well as on change, so the 60 s stale
 three missed updates. The consumer needs no `encryption:` of its own, and the provider needs no
 `ping_pong_enable`.
 
+### Call level
+
+How hard the indoor unit is calling for heat or cooling, from 0 (not calling) to 15. Off unless
+configured. It has only been seen on a u-series VRF system.
+
+```yaml
+    call_level:
+      name: "Call Level"
+      update_interval: 60s     # default 60 s, minimum 30 s
+```
+
+The board asks the unit with a read-only query, on Normal and HM buses only (`frame_format: auto`,
+`normal` or `hm`; with `auto`, once the bus is identified). It asks only once the unit has registered
+it, never when read-only, during a setting session or a monitor scan, and it skips a round while a
+command is waiting. The sensor turns unknown after three unanswered questions, after three "not
+available" answers (it then asks every 30 minutes), or when asking has been stopped for more than
+three intervals. Details in [docs/frame_formats.md](docs/frame_formats.md#call-level-e8--94).
+
 ### Setpoint limits per mode
 
 ESPHome's `visual: min_temperature` / `max_temperature` is one range for every mode. These optional
