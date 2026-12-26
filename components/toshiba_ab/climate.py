@@ -807,12 +807,13 @@ CONFIG_SCHEMA = cv.All(
         # Default scales of HM monitor codes: none (TA and TCJ as temperatures,
         # the rest raw x scale) or the u-series VRF service manual's table.
         cv.Optional(CONF_MONITOR_CODE_TABLE, default="none"): cv.one_of("none", "vrf_u_series", lower=True),
-        # On while a wired remote's field-setting session runs or settles (Normal/HM).
+        # On while a wired remote's field-setting session runs or settles (Normal/HM). This, a power restore
+        # option or a hint turns the session guard on; without them it is off.
         cv.Optional(CONF_SETTING_MODE): binary_sensor.binary_sensor_schema(),
         # One-shot scan of monitor codes 0x00-0xFF, one log line per code (Normal/HM only).
         cv.Optional(CONF_MONITOR_SCAN): _monitor_scan_schema,
         cv.Optional(CONF_CALL_LEVEL): CALL_LEVEL_SCHEMA,
-        # Valid TA and regular temperature report range, °C (Normal/HM).
+        # Range of the TA and external sensor values the regular temperature report may send, °C (Normal/HM).
         cv.Optional(CONF_INTAKE_AIR_VALID_RANGE, default={}): _valid_range(0.0, 45.0),
         cv.Optional(CONF_SETTING_MODE_SETTLE_TIME, default="60s"): cv.positive_time_period_milliseconds,
         # Turn the unit back on after a setting session if it was on before (Normal/HM).
@@ -1201,6 +1202,10 @@ async def to_code(config):
         cg.add(var.set_call_level_sensor(sens))
         if call_level[CONF_UPDATE_INTERVAL].total_milliseconds != 60000:
             cg.add(var.set_call_level_interval(call_level[CONF_UPDATE_INTERVAL].total_milliseconds))
+    if config.get(CONF_RESTORE_POWER_AFTER_SETTING_MODE) or any(
+        key in config for key in (CONF_SETTING_MODE, CONF_RESTORE_POWER_SWITCH, CONF_SETTING_MODE_HINT)
+    ):
+        cg.add(var.set_setting_mode_guard(True))
     if CONF_SETTING_MODE in config:
         sens = await binary_sensor.new_binary_sensor(config[CONF_SETTING_MODE])
         cg.add(var.set_setting_mode_binary_sensor(sens))

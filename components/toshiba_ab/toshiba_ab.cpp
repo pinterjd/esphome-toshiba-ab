@@ -494,6 +494,9 @@ void ToshibaAbClimate::handle_pending_command_ack_(const DataFrame *frame) {
   if (this->is_ack_for_pending_command_(frame)) {
     if (this->restore_in_flight_)
       this->restore_acked_ = true;
+#ifdef USE_TOSHIBA_AB_FUNCTIONS
+    this->function_command_acked_(*this->last_unconfirmed_command_);
+#endif
     ESP_LOGD(TAG, "Command ACK received for opcode 0x%02X after %u attempt(s)",
              command_opcode_for_ack_log(*this->last_unconfirmed_command_),
              static_cast<unsigned>(this->last_unconfirmed_command_attempts_));
@@ -997,45 +1000,8 @@ void ToshibaAbClimate::registration_tick_() {
     this->tu2c_remote_announce();
     return;
   }
-  // Masters also ACK the remote's ordinary 0x15/0x0C query, addressed to it, so
-  // it backs up the announce and need not wait for the 30 s keep-alive. On a
-  // classic bus it goes with the first announce; on an HM bus, whose master
-  // answers the HM announce, only once HM_ANNOUNCES_BEFORE_QUERY of those went
-  // unanswered ("busy" included). Like the keep-alive, it needs a confirmed
-  // master unless autonomous; until then the next tick retries.
-  const bool query_due = format != FrameFormat::HM || this->hm_announce_count_ >= HM_ANNOUNCES_BEFORE_QUERY;
   ESP_LOGV(TAG, "Remote announce: sending broadcast announce");
   this->remote_announce();
-  if (query_due && this->registration_query_pending_ && (this->autonomous_ || this->master_address_confirmed_)) {
-    this->registration_query_pending_ = false;
-    ESP_LOGV(TAG, "Remote announce: sending registration query");
-    this->send_ping();
-  }
-}
-
-// The remote's 0x15/0x0C status query (send_ping()).
-bool ToshibaAbClimate::is_registration_query_(const DataFrame &frame) const {
-  return frame.source == this->remote_address_ && frame.dest == this->master_address_ &&
-         frame.opcode1 == OPCODE_ERROR_HISTORY && frame.data_length >= 2 && frame.data[1] == OPCODE2_PING_PONG;
-}
-
-// The fallback when the announce goes unanswered: u-series masters ACK every
-// 0x15/0x0C query from a registered remote, addressed to it:
-//   classic       03 40 18 08 80 0C 04 03 00 00 48 00
-//   HM converted  00 41 18 08 80 0C 84 03 00 00 48 00
-// Called for ACKs from the configured master only.
-void __attribute__((noinline)) ToshibaAbClimate::handle_registration_query_ack_(const DataFrame *frame) {
-  const FrameFormat format = this->data_reader.frame_format();
-  if (this->announce_ack_received_ || (format != FrameFormat::NORMAL && format != FrameFormat::HM) ||
-      !this->remote_address_available_ || frame->dest != this->remote_address_ || frame->data_length < 2 ||
-      frame->raw[5] != OPCODE2_PING_PONG ||
-      this->is_initial_frame_send_block_active_(millis())) {
-    return;
-  }
-  this->announce_ack_received_ = true;
-  this->remote_reannounce_pending_ = false;
-  this->update_frame_validation_();
-  ESP_LOGI(TAG, "Registered with master 0x%02X via query ACK", frame->source);
 }
 
 // 0x15 from the master. When a registered remote goes silent the u-series
@@ -1123,7 +1089,6 @@ void ToshibaAbClimate::handle_remote_address_collision_(uint8_t address, const c
   }
   this->announce_ack_received_ = false;
   this->remote_reannounce_pending_ = true;
-  this->registration_query_pending_ = true;
   this->hm_announce_count_ = 0;
   this->remote_reannounce_started_ms_ = millis();
   this->update_frame_validation_();
@@ -1155,15 +1120,15 @@ std::vector<uint8_t> ToshibaAbClimate::hm_announce_frame_() const {
 void ToshibaAbClimate::remote_announce() {
   // Build and enqueue a short announce/envelope frame from the remote, in the
   // framing of the bus: u-series masters only answer an HM announce on an HM bus.
-  if (this->data_reader.frame_format() == FrameFormat::HM) {
+  // Should HM_ANNOUNCES_BEFORE_CLASSIC of those go unanswered ("busy" included),
+  // every other one is classic, as the RBC-AWSU52 falls back too.
+  const bool hm = this->data_reader.frame_format() == FrameFormat::HM;
+  if (hm && (this->hm_announce_count_ < HM_ANNOUNCES_BEFORE_CLASSIC || this->hm_announce_count_ % 2 == 0)) {
     // The raw queue refuses in read-only mode and during a monitor scan;
     // send_command()'s other guards are repeated here.
     if (this->is_initial_frame_send_block_active_(millis()) || !this->remote_address_available_) return;
     ESP_LOGV(TAG, "remote_announce: enqueuing HM announce");
-    if (this->enqueue_raw_frame_(this->hm_announce_frame_()) &&
-        this->hm_announce_count_ < HM_ANNOUNCES_BEFORE_QUERY) {
-      this->hm_announce_count_++;
-    }
+    if (this->enqueue_raw_frame_(this->hm_announce_frame_())) this->hm_announce_count_++;
     return;
   }
   // Classic: 40:F0:15:02:00:0D:AA -> source=0x40, opcode=0x15, len=2, data={0x00,0x0D}
@@ -1176,7 +1141,9 @@ void ToshibaAbClimate::remote_announce() {
   cmd.data[1] = 0x0D;
   cmd.data[cmd.data_length] = cmd.calculate_crc();
   ESP_LOGV(TAG, "remote_announce: enqueuing announce to broadcast (0x%02X)", TOSHIBA_BROADCAST);
+  const size_t queued = this->write_queue_.size();
   this->send_command(cmd);
+  if (hm && this->write_queue_.size() != queued) this->hm_announce_count_++;
 }
 
 // Periodic wall-remote temperature report, distinct from the independent
@@ -1523,27 +1490,34 @@ void ToshibaAbClimate::publish_polled_sensor_value_(uint8_t id, uint16_t raw, bo
 
 void ToshibaAbClimate::publish_polled_sensor_state_(uint8_t id, float value) {
   if (id == 0x02) {
-    // TU2C keeps its unfiltered TA.
-    if (this->data_reader.frame_format() != FrameFormat::TU2C && !this->accept_intake_air_(value, 0))
-      return;
-    this->intake_air_temperature_ = value;
+    this->intake_air_backoff_.misses = 0;
+    // Always published; the checks only decide what the regular temperature
+    // report may send back to the unit. TU2C keeps its unfiltered TA there too.
+    if (this->data_reader.frame_format() == FrameFormat::TU2C || this->accept_intake_air_(value, 0))
+      this->intake_air_temperature_ = value;
     if (this->intake_air_temperature_sensor_ != nullptr)
       this->intake_air_temperature_sensor_->publish_state(value);
   }
   for (auto &ps : this->polled_sensors_) {
-    if (ps.id == id && ps.sensor != nullptr && this->accept_polled_value_(ps, value * ps.scale, 0, false))
+    if (ps.id != id)
+      continue;
+    ps.backoff.misses = 0;  // any value ends the A2 back-off
+    if (ps.sensor != nullptr && this->accept_polled_value_(ps, value * ps.scale, 0, false))
       ps.sensor->publish_state(value * ps.scale);
   }
 }
 
 // TA plausibility (Normal/HM): valid range, then a jump filter. A step of
 // more than 8 °C from the last accepted value is held and accepted only if
-// the next reading is within 1 °C of it. Rejected or held readings are not
-// published and do not replace the last good value. The first rejection of
-// an episode logs at INFO, repeats at VERBOSE.
+// the next reading is within 1 °C of it. This guards intake_air_temperature_,
+// the value the regular temperature report sends back to the unit: rejected or
+// held readings don't replace it. They are still published. The first
+// rejection of an episode logs at INFO, repeats at VERBOSE.
 bool ToshibaAbClimate::accept_intake_air_(float value, uint16_t raw) {
   const char *why = nullptr;
-  if (!std::isfinite(value) || value < this->intake_air_valid_min_ || value > this->intake_air_valid_max_) {
+  if (!std::isfinite(value)) {
+    why = "not available";
+  } else if (value < this->intake_air_valid_min_ || value > this->intake_air_valid_max_) {
     why = "outside the valid range";
   } else if (std::isfinite(this->intake_air_temperature_) &&
              std::fabs(value - this->intake_air_temperature_) > TA_JUMP_HOLD_C) {
@@ -1556,9 +1530,9 @@ bool ToshibaAbClimate::accept_intake_air_(float value, uint16_t raw) {
   }
   if (why != nullptr) {
     if (!this->intake_air_rejecting_) {
-      ESP_LOGI(TAG, "TA (0x02) raw=0x%04X %.1f °C rejected: %s", raw, value, why);
+      ESP_LOGI(TAG, "TA (0x02) raw=0x%04X %.1f °C not used for the temperature report: %s", raw, value, why);
     } else {
-      ESP_LOGV(TAG, "TA (0x02) raw=0x%04X %.1f °C rejected: %s", raw, value, why);
+      ESP_LOGV(TAG, "TA (0x02) raw=0x%04X %.1f °C not used for the temperature report: %s", raw, value, why);
     }
     this->intake_air_rejecting_ = true;
     return false;
@@ -1592,18 +1566,17 @@ bool ToshibaAbClimate::accept_polled_value_(PolledSensor &ps, float value, uint1
 // with its own scale, and end any A2 back-off for the code.
 void ToshibaAbClimate::publish_hm_monitor_value_(uint8_t id, uint16_t raw) {
   const MonitorUnit unit = this->monitor_unit_;
-  // TA is a temperature, so FF E1 means "not available", and its value
-  // passes the TA plausibility checks before it is stored or published.
-  bool ta_ok = true;
+  // TA is a temperature, so FF E1 means "not available" and is never
+  // published. Any other value is; only one that passes the TA plausibility
+  // checks is stored for the regular temperature report.
+  const bool ta_missing = id == 0x02 && raw == MONITOR_TEMPERATURE_SENTINEL;
   if (id == 0x02) {
     this->intake_air_backoff_.misses = 0;
     const float ta = hm_monitor_temperature(raw, unit);
-    ta_ok = this->accept_intake_air_(raw == MONITOR_TEMPERATURE_SENTINEL ? NAN : ta, raw);
-    if (ta_ok) {
+    if (this->accept_intake_air_(ta_missing ? NAN : ta, raw))
       this->intake_air_temperature_ = ta;
-      if (this->intake_air_temperature_sensor_ != nullptr)
-        this->intake_air_temperature_sensor_->publish_state(ta);
-    }
+    if (!ta_missing && this->intake_air_temperature_sensor_ != nullptr)
+      this->intake_air_temperature_sensor_->publish_state(ta);
   }
   for (auto &ps : this->polled_sensors_) {
     if (ps.id != id)
@@ -1616,7 +1589,7 @@ void ToshibaAbClimate::publish_hm_monitor_value_(uint8_t id, uint16_t raw) {
     const float value = ps.mode == MonitorScale::AUTO ? hm_monitor_value(scale, raw, unit) * ps.scale
                                                       : hm_monitor_value(scale, raw, unit);
     const bool sentinel = scale == MonitorScale::TEMPERATURE && raw == MONITOR_TEMPERATURE_SENTINEL;
-    if (ta_ok && this->accept_polled_value_(ps, value, raw, sentinel) && ps.sensor != nullptr)
+    if (!ta_missing && this->accept_polled_value_(ps, value, raw, sentinel) && ps.sensor != nullptr)
       ps.sensor->publish_state(value);
   }
   ESP_LOGD(TAG, "Monitor id=0x%02X raw=0x%04X (HM)", id, raw);
@@ -1724,8 +1697,9 @@ void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
   }
 
   // A3: the unit is busy (HM: 80 EF 00 80 00 A3 00 2C; classic: 80 EF 80 00 A3).
-  if (this->setting_guard_applies_() && frame->data_length >= 6 &&
-      frame->data[1] == 0xEF && frame->data[frame->is_hm_wrapped() ? 5 : 4] == 0xA3) {
+  // Only seen on HM buses: a classic one handles it only with the guard on.
+  if ((this->data_reader.frame_format() == FrameFormat::HM || this->setting_guard_applies_()) &&
+      frame->data_length >= 6 && frame->data[1] == 0xEF && frame->data[frame->is_hm_wrapped() ? 5 : 4] == 0xA3) {
     this->note_monitor_busy_(prev_id);
     this->sensor_query_outstanding_ = false;
     this->last_sensor_query_id_ = 0xFF;
@@ -2388,6 +2362,9 @@ void ToshibaAbClimate::setup() {
 #ifdef USE_TOSHIBA_AB_SETPOINT_LIMITS
   this->limits_tick_(millis());
 #endif
+#ifdef USE_TOSHIBA_AB_CALL_LEVEL
+  this->call_level_tick_(millis());
+#endif
 });
   this->publish_setting_mode_(false);
 #ifdef USE_TOSHIBA_AB_FUNCTIONS
@@ -2774,8 +2751,6 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
             this->update_frame_validation_();
             ESP_LOGI(TAG, "Received announce ACK (0x0D) from 0x%02X, stopping announce", frame->source);
           }
-        } else {
-          this->handle_registration_query_ack_(frame);
         }
         break;
       }
@@ -4010,9 +3985,6 @@ void ToshibaAbClimate::loop() {
 #ifdef USE_TOSHIBA_AB_MONITOR_SCAN
   this->monitor_scan_tick_(scan_millis(), bus_can_send);
 #endif
-#ifdef USE_TOSHIBA_AB_CALL_LEVEL
-  this->call_level_tick_(now);
-#endif
   if (bus_can_send) {
     // Do not start a sensor reply timeout while transmission is held off.
 #ifdef USE_TOSHIBA_AB_CALL_LEVEL
@@ -4918,12 +4890,11 @@ void ToshibaAbClimate::send_command(const struct DataFrame command) {
     return;
   }
 
-  if ((format == FrameFormat::NORMAL || format == FrameFormat::HM) && !this->announce_ack_received_ &&
-      (millis() - this->boot_millis_) < INITIAL_FRAME_SEND_BLOCK_MILLIS * 2) {
+  if ((format == FrameFormat::NORMAL || format == FrameFormat::HM) && this->awaiting_registration_()) {
     const bool is_announce = command.source == this->remote_address_ && command.dest == TOSHIBA_BROADCAST &&
                              command.opcode1 == OPCODE_ERROR_HISTORY && command.data_length == 2 &&
                              command.data[1] == 0x0D;
-    if (!is_announce && !this->is_registration_query_(command)) {
+    if (!is_announce) {
       ESP_LOGW(TAG, "Dropping Normal/HM command while awaiting announce ACK or boot grace period");
       return;
     }

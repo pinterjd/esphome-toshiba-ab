@@ -368,7 +368,9 @@ at exit, the master's `10/62` echo and `95`/`98`. The `12`, `13` and `17` frames
 HM-wrapped; the component matches their tails at the same positions in classic framing too, but that
 form is inferred.
 
-The component never sends any of these frames. With `frame_format` `normal` or `hm` it watches for them:
+The component never sends any of these frames. With `frame_format` `normal` or `hm`, and one of the
+session options configured (see the [README](../README.md#field-setting-sessions-u-series-vrf)), it
+watches for them:
 
 - **Starts the guard:** `10/61` from a remote, `12/61` or `12/64` from a remote, the `17` waiting frame,
   `13/80 … 64 01`, or an `A3` reply to the board's own query. An `A3` starts it only if no session
@@ -486,11 +488,14 @@ converts the AWSU52's frame to `08 54 04 20 00 00 00`, the classic layout (mode 
 function and value).
 
 **Read-back, air-handler layout only.** The master's status carries `… 6A 00 55 55 <A> 00 00 <B> 76 6E …`
-(`0x1C`, from the target temperature on; `0x58` has two bytes more before `55 55`). `<A>` is `40`
-normal and `41` with energy saving on (bit 0), in both `0x1C` and `0x58`. `<B>` goes `00`→`40` with
+(`0x1C`, from the target temperature on; `0x58` has two bytes more before `55 55`). In cool and fan
+mode the pair is `33 33` instead of `55 55`. `<A>` bit 0 is energy saving (`40` → `41`) and bit 6
+(`40`) night operation, in both `0x1C` and `0x58`. Night operation followed each of four changes on
+2026-12-20 within about a second, three from the AWSU52 and one from the board, and matched the last
+command in every later status, in heat and in cool. `<B>` goes `00`→`40` with
 soft cooling on (`0x1C`, 15:10:47 → `00` at 15:11:04); its position in `0x58` is unverified, so only
 `0x1C` is read. The wall head's status (`81 35 44 00 00 67 00 50 00 …`) has no `55 55` block and
-nothing is read from it. Night operation has no read-back.
+nothing is read from it.
 
 ### Energy-saving percentage (indoor DN C2)
 
@@ -1074,15 +1079,12 @@ A0 00 15 07 00 00 40 00 F0 00 0D 07 CB     HM, from 0x40
 ```
 
 u-series VRF indoor units (an MMK wall head and an MMD-UB air handler) ignore a
-classic announce on an HM bus but answer the HM one in about 0.2 s. The board
-also has one status query, `SRC:MASTER:15:07:08:0C:81:00:00:48:00` (also its
-30 s keep-alive). On a classic bus it goes with the first announce; on an HM bus
-only once three announces have gone unanswered. Until the remote is registered,
-other commands are dropped for up to 40 s more. Either reply registers it:
-
-- an ACK carrying `0x0D` at `raw[5]`, addressed to the board; or
-- an ACK of the query from the configured master, addressed to the board, that
-  echoes `0x0C` at `raw[5]`.
+classic announce on an HM bus but answer the HM one in about 0.2 s. After three
+unanswered HM announces every other one is classic, for HM units that answer
+only that; the RBC-AWSU52 falls back to classic announces too. An ACK carrying
+`0x0D` at `raw[5]`, addressed to the board, registers it. Until then other
+commands are dropped, for up to 40 s more: units accept commands from a remote
+they never answered.
 
 HM replies to the announce. "Busy" is seen for a short time after the unit
 powers up and does not register. In the examples below the "accepted" frame is
@@ -1094,14 +1096,15 @@ A0 00 18 27 00 08 03 00 40 00 0D 08 03 FE(×30) 87 21     accepted, unit 0x03 to
 A0 00 18 09 00 08 03 00 40 00 A3 00 0D B4 51             busy
 ```
 
-u-series units also ACK every query, replying in the framing they were asked in:
+u-series units also ACK the 30 s status query, replying in the framing they were
+asked in. That is contact, not a registration:
 
 ```text
 03:40:18:08:80:0C:04:03:00:00:48:00:90        classic, to the board at 0x40
 00:40:18:08:80:0C:84:03:00:00:48:00           HM-converted, to a wired remote at 0x40
 ```
 
-ACKs received during the silent period never register. When a registered remote
+Announce ACKs received during the silent period never register. When a registered remote
 goes quiet, the u-series head probes it with an HM frame, converted `03:40:15:02:80:08`
 (three times about 1.2 s apart, then once 30 s later) until its queries resume.
 The component logs this at DEBUG and does not answer it.

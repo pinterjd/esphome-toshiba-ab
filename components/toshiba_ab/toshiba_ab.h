@@ -1650,6 +1650,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void send_regular_remote_temperature_();
   void set_always_report_temperature(bool enabled) { always_report_temperature_ = enabled; }
   void set_intake_air_temperature_sensor(sensor::Sensor *sensor) { intake_air_temperature_sensor_ = sensor; }
+  // Field-setting session guard, off unless one of its options is configured.
+  void set_setting_mode_guard(bool enabled) { setting_guard_enabled_ = enabled; }
   // On while a wired remote's field-setting session runs or settles.
   void set_setting_mode_binary_sensor(binary_sensor::BinarySensor *sensor) { setting_mode_binary_sensor_ = sensor; }
   void set_setting_mode_settle_time(uint32_t ms) { setting_mode_settle_ms_ = ms; }
@@ -1710,7 +1712,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   // monitor_code_table: vrf_u_series scales unscaled codes from the u-series
   // service manual's table; none (default) decodes only TA and TCJ.
   void set_monitor_code_table_vrf(bool vrf) { monitor_code_table_vrf_ = vrf; }
-  // Valid TA (and regular temperature report) range, °C; default 0-45.
+  // Range of the TA the regular temperature report may use, °C; default 0-45.
   void set_intake_air_valid_range(float min, float max) {
     intake_air_valid_min_ = min;
     intake_air_valid_max_ = max;
@@ -1725,12 +1727,14 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   bool is_tu2c_registration_ack_(const DataFrame *frame) const;
   bool is_tu2c_registration_query_(const DataFrame &frame) const;
   bool is_announce_ack_frame_(const DataFrame *frame) const;
-  // Normal/HM registration: the 2 s announce tick, the query whose ACK
-  // registers us, and the master's ACK of that query.
+  // Normal/HM registration: the 2 s announce tick.
   void registration_tick_();
+  // Commands wait for the announce's ACK, but not for ever: an indoor unit
+  // accepts them from a remote it never answered.
+  bool awaiting_registration_() const {
+    return !announce_ack_received_ && millis() - boot_millis_ < INITIAL_FRAME_SEND_BLOCK_MILLIS * 2;
+  }
   std::vector<uint8_t> hm_announce_frame_() const;
-  bool is_registration_query_(const DataFrame &frame) const;
-  void handle_registration_query_ack_(const DataFrame *frame);
   void log_master_query_(const DataFrame *frame);
   bool is_presence_probe_(const DataFrame *frame) const {
     return frame->data_length == 2 && frame->data[0] == this->command_mode_write_ && frame->data[1] == 0x08 &&
@@ -1916,9 +1920,10 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   // sensors  ******************************************
   binary_sensor::BinarySensor *filter_alert_sensor_{nullptr};
 
-  // Field-setting session guard (setting_mode.cpp), Normal/HM only.
+  // Field-setting session guard (setting_mode.cpp), opt-in, Normal/HM only.
   enum class SettingGuard : uint8_t { IDLE = 0, IN_SESSION = 1, EXITED = 2, SETTLING = 3 };
   SettingGuard setting_guard_{SettingGuard::IDLE};
+  bool setting_guard_enabled_{false};
   bool setting_guard_a3_only_{false};
   bool setting_guard_ever_cleared_{false};
   bool monitor_busy_{false};
@@ -2039,13 +2044,20 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void function_frame_seen_(const DataFrame *frame);
   void function_status_seen_(const DataFrame *frame);
   void function_set_(uint8_t index, bool on);
+  void function_command_acked_(const DataFrame &frame);
   void function_command_failed_(const DataFrame &frame);
+  void function_confirm_(uint8_t index, bool on);
+  bool function_readback_held_(uint8_t index) const;
   bool function_stale_(const DataFrame &frame) const;
   switch_::Switch *function_switch_[3]{nullptr, nullptr, nullptr};
+  // Last command sent or seen on the bus.
   bool function_known_[3]{false, false, false};
   bool function_on_[3]{false, false, false};
-  bool function_prev_known_[3]{false, false, false};  // before the last command, for a failed ACK
-  bool function_prev_on_[3]{false, false, false};
+  // What the unit last confirmed: an ACK, another remote's frame or its status.
+  bool function_confirmed_known_[3]{false, false, false};
+  bool function_confirmed_on_[3]{false, false, false};
+  bool function_pending_[3]{false, false, false};  // own command not yet ACKed or given up
+  uint32_t function_changed_ms_[3]{0, 0, 0};       // last command sent, ACKed or seen
   uint32_t night_resend_ms_{0};
   uint32_t night_on_ms_{0};  // last night-operation "on" seen on the bus or sent
   sensor::Sensor *energy_saving_percent_sensor_{nullptr};
@@ -2271,11 +2283,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   // have elapsed by the time an existing wall remote is first observed.
   bool remote_reannounce_pending_{false};
   uint32_t remote_reannounce_started_ms_{0};
-  // Send one 0x15/0x0C query per registration: with the first announce on a
-  // classic bus, on an HM bus only after unanswered HM announces.
-  bool registration_query_pending_{true};
-  // HM announces queued for the current registration, up to the limit.
-  static constexpr uint8_t HM_ANNOUNCES_BEFORE_QUERY = 3;
+  // Announces queued on an HM bus for the current registration (remote_announce()).
+  static constexpr uint8_t HM_ANNOUNCES_BEFORE_CLASSIC = 3;
   uint8_t hm_announce_count_{0};
   uint8_t fan_levels_{5};
   bool fan_modes_registered_{false};

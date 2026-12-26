@@ -64,12 +64,14 @@ query sent, no monitor value published and HA commands dropped from the first
 enter frame until settle after the second exit, the garbage `FF E1` reply
 dropped uncounted, and the guard clearing once. They also cover `A3` (busy
 back-off and the guard it starts), both failsafes, the wall-head bus where only
-the master's exit echo is seen (the 0x55 report is held), and that TU2C, Estia
-and A0 ignore the frames.
+the master's exit echo is seen (the 0x55 report is held), that without the
+option Normal and HM ignore the frames and keep sending commands, and that TU2C,
+Estia and A0 ignore them.
 Plausibility checks replay the wall head's `FF E1` replies to TA and TCJ
 (nothing published, the 0x55 report keeps the last good TA and never sends
-0x08) and cover the TA range, the jump filter (an outlier is held then
-dropped; a confirmed step is accepted), the 10-minute last-good age, an
+0x08). They check that every other TA is published while the TA range and the
+jump filter (an outlier is held then dropped; a confirmed step is accepted)
+decide only what the report may send, the 10-minute last-good age, an
 out-of-range external sensor falling back to TA, `valid_range` on another
 code, and the sentinel applying only to temperature codes.
 Power-restore checks replay both buses. On the air handler: two back-to-back
@@ -87,20 +89,19 @@ that showed no session blocks inference.
 Legacy-default checks replay HM-wrapped and classic-framed replies with no
 monitor options set and compare every published value, as float bits, with
 the output of 54e83ca's code for the same replies. They also check that the
-`FF E1` sentinel and the TA range still apply, and that a named scale works
+`FF E1` sentinel and the TA range (for the report) still apply, and that a named scale works
 without a code table.
 Initial binary-sensor checks verify that Filter Alert and Remote Error publish
 their first decoded value, including false, and that a 0x1C status (which does
 not carry the filter flag) publishes nothing.
-HM registration checks replay the master's ACKs of the board's 0x15/0x0C query
-(the wall head's classic reply to 0x40, the air handler's classic reply to
-0x41 and an HM-wrapped reply to 0x41) and verify they register the board and
-unblock commands after, but not during, the 40-second listen window. An HM ACK
-to the AWSU52 at 0x40, an ACK from another unit and the head's presence probe do
-not register, and the probe causes no transmission. They also check that the
-end of the listen window sends one announce plus one query, that announcing
-stops once registered, that the 0x0D announce ACK still registers, and that an
-address collision with the AWSU52 still moves the board before its ACK arrives.
+HM registration checks replay the master's ACKs of the board's 0x15/0x0C
+keep-alive (the wall head's classic reply to 0x40, the air handler's classic
+reply to 0x41 and an HM-wrapped reply to 0x41) and verify that they don't
+register the board, which goes on announcing and holds commands until 80 s after
+boot. The 0x0D announce ACK registers and ends the announces, the head's presence
+probe neither registers nor causes a transmission, and an address collision with
+the AWSU52 still moves the board. Announce checks cover the switch to every other
+announce being classic after three unanswered HM ones, silent or busy.
 Four-byte command ACK checks replay the wall head's 0x11 command and its
 captured `80 A1 00 4C` reply, and the HM-wrapped `A1 00 00 4C` form addressed to
 0x41: each completes the command after one attempt with no retries. The

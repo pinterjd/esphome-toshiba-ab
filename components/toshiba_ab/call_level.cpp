@@ -29,7 +29,7 @@ bool ToshibaAbClimate::call_level_blocked_() const {
   if (this->scan_.active)
     return true;
 #endif
-  return this->read_only_ || !this->announce_ack_received_ || !this->remote_address_available_ ||
+  return this->read_only_ || this->awaiting_registration_() || !this->remote_address_available_ ||
          this->setting_guard_active_();
 }
 
@@ -38,7 +38,7 @@ void ToshibaAbClimate::call_level_unknown_() {
     this->call_level_sensor_->publish_state(NAN);
 }
 
-// Every loop: the answer timeout, and how long asking has been blocked.
+// Every second: the answer timeout, and how long asking has been blocked.
 void ToshibaAbClimate::call_level_tick_(uint32_t now) {
   if (this->call_level_sensor_ == nullptr)
     return;

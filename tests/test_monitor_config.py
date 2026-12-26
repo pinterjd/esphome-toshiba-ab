@@ -64,6 +64,15 @@ with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
     assert "set_setting_mode_settle_time(90000)" in source
     source = generate(temp, 4, {"frame_format": "hm"})
     assert "set_setting_mode" not in source
+    # The session guard is on only with one of the options that need it.
+    for index, options in enumerate(({"setting_mode": {"name": "S"}}, {"restore_power_after_setting_mode": True},
+                                     {"restore_power_switch": "R"}, {"setting_mode_hint": "hint"}), 50):
+        source = generate(temp, index, {"frame_format": "hm", **options},
+                          {"binary_sensor": [{"platform": "template", "id": "hint"}]})
+        assert source.count("set_setting_mode_guard(true)") == 1, options
+    source = generate(temp, 54, {"frame_format": "hm", "restore_power_after_setting_mode": False,
+                                 "setting_mode_settle_time": "90s"})
+    assert "set_setting_mode_guard" not in source
     # intake_air_valid_range: default 0-45 emits nothing; a custom range is
     # passed through. valid_range on a sensors: entry, open ends as NAN.
     source = generate(temp, 5, {"frame_format": "hm", "intake_air_valid_range": {"min": 5, "max": 40},
