@@ -1,6 +1,7 @@
 // The scan engine: asks a run of numbers one at a time and logs one line per
 // answer. Normal/HM only. It serves
-//  - monitor_scan: every monitor code of a range (tag tcc_link.scan), and
+//  - monitor_scan: every monitor code of a range (tag tcc_link.scan), or every
+//    indoor or outdoor E8 number (tag e8_scan), and
 //  - snapshot: the listed monitor, E8 and outdoor E8 numbers, as fast as the
 //    bus allows (tag e8_scan).
 // Regular polling is paused while it runs; commands and the board's 0x55
@@ -257,6 +258,7 @@ void ToshibaAbClimate::start_scan_(ScanKind kind) {
   // already out has been answered or given up.
   s.next_ms = now;
   s.total = 0xFF;  // 00 to FE
+  s.source = kind == ScanKind::OUTDOOR_E8 ? ReadSource::OUTDOOR_E8 : ReadSource::E8;
 #ifdef USE_TOSHIBA_AB_SNAPSHOT
   if (kind == ScanKind::SNAPSHOT) {
     s.total = 0;
@@ -279,6 +281,10 @@ __attribute__((noinline)) void ToshibaAbClimate::scan_log_state_(const char *whe
 }
 
 void ToshibaAbClimate::start_monitor_scan() { this->start_scan_(ScanKind::MONITOR); }
+
+void ToshibaAbClimate::start_e8_scan(ReadSource source) {
+  this->start_scan_(source == ReadSource::OUTDOOR_E8 ? ScanKind::OUTDOOR_E8 : ScanKind::E8);
+}
 
 void ToshibaAbClimate::stop_monitor_scan() {
   if (!this->scan_.active) {

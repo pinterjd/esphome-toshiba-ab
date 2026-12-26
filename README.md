@@ -551,6 +551,7 @@ SCAN done answered=41 a2=180 a3=0 timeout=35 other=0 elapsed=612s
 |---|---|---|
 | `button` | required | Starts the scan. |
 | `stop_button` | none | Aborts a running scan. |
+| `e8_button` / `outdoor_e8_button` | none | Scans every indoor or outdoor E8 number (see below). |
 | `progress` | none | Text sensor: `0x3A/0xFF`, `done: 41 answered`, `aborted: setting mode`, `refused: …`. |
 | `reply_timeout` | `5s` | Wait for one reply (1–60 s). |
 | `spacing` | `1s` | Minimum gap between queries (1–60 s). |
@@ -585,6 +586,25 @@ python3 tools/parse_monitor_scan.py esphome.log -o scan.csv
 
 writes a CSV with the code, result, raw value (hex and decimal), the raw read as whole °F in °C and
 as ÷10, and the code's name from `docs/frame_formats.md`, and prints a summary.
+
+#### Scan every E8 number
+
+`e8_button` and `outdoor_e8_button` ask `00`–`FE` of indoor or outdoor E8 in the same way:
+
+```yaml
+    monitor_scan:
+      button: Scan Monitor Codes
+      e8_button: Scan E8
+      outdoor_e8_button: Scan Outdoor E8
+      stop_button: Stop Monitor Scan
+```
+
+The lines are those of a `snapshot:` (tag `e8_scan`), with `scan E8` or `scan outdoor E8` in the start and
+end lines. `reply_timeout` and `spacing` apply; a busy number is asked again once after 10 s, and one with
+no answer is not asked again. A full scan takes about 6 minutes if nearly every number answers, so commands
+and the temperature report go out meanwhile. As a snapshot, it doesn't run with a fault code showing, and
+with either button configured the board stops its own traffic while a setting session is detected. The
+answers are not parsed by `tools/parse_monitor_scan.py`.
 
 ### Field-setting sessions (u-series VRF)
 

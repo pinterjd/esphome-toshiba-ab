@@ -161,7 +161,8 @@ sensor, and nothing with the switch off. `tests/test_read_list_config.py` checks
 `snapshot:` checks run on the same simulated bus (`tests/test_bus_sim.h`): a full list; lost, late, busy and
 refused answers; five misses; each reason to stop; a command and a temperature report in the middle; polling
 before and after; another remote asking its own questions; a message half received; and the hourly turns.
-The load and timing checks also print what they measure.
+The load and timing checks also print what they measure. The same file checks `monitor_scan:`'s E8 and
+outdoor E8 buttons over `00`–`FE`.
 
 ## Estia R32 telemetry
 

@@ -90,4 +90,13 @@ with tempfile.TemporaryDirectory(prefix="read-list-config-", dir=work) as temp:
     for index, frame_format in enumerate(("a0", "tu2c", "estia"), 70):
         refused(temp, index, {"frame_format": frame_format, "snapshot": {"button": "S", "e8": [1]}})
 
+    # monitor_scan's E8 buttons, which also turn on the setting-mode guard.
+    source, defines = generate(temp, 80, {"frame_format": "hm", "monitor_scan": {"button": "Scan"}})
+    assert "ToshibaAbE8ScanButton" not in source and "set_setting_mode_guard" not in source
+    source, defines = generate(temp, 81, {"frame_format": "hm", "monitor_scan": {
+        "button": "Scan", "e8_button": "Scan E8", "outdoor_e8_button": "Scan outdoor E8"}})
+    assert source.count("ToshibaAbE8ScanButton(") == 2 and "set_setting_mode_guard(true)" in source
+    for name in ("E8", "OUTDOOR_E8"):
+        assert f"toshiba_ab::ReadSource::{name});" in source, name
+
 print("Read list config checks passed")

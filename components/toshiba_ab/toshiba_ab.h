@@ -1725,6 +1725,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   }
   void start_monitor_scan();
   void stop_monitor_scan();
+  // Every number 00 to FE of indoor or outdoor E8.
+  void start_e8_scan(ReadSource source);
 #endif
 #ifdef USE_TOSHIBA_AB_SNAPSHOT
   // snapshot: now and then the listed numbers, as fast as the bus allows.
@@ -2646,6 +2648,16 @@ class ToshibaAbMonitorScanButton : public button::Button {
   }
   ToshibaAbClimate *climate_;
   bool stop_;
+};
+
+class ToshibaAbE8ScanButton : public button::Button {
+ public:
+  ToshibaAbE8ScanButton(ToshibaAbClimate *climate, ReadSource source) : climate_(climate), source_(source) {}
+
+ protected:
+  void press_action() override { climate_->start_e8_scan(source_); }
+  ToshibaAbClimate *climate_;
+  ReadSource source_;
 };
 #endif
 

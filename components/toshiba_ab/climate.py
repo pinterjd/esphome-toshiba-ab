@@ -89,6 +89,9 @@ CONF_SNAPSHOT = "snapshot"
 CONF_QUIET_TIME = "quiet_time"
 CONF_BUTTON = "button"
 CONF_STOP_BUTTON = "stop_button"
+CONF_E8_BUTTON = "e8_button"
+CONF_OUTDOOR_E8_BUTTON = "outdoor_e8_button"
+E8_SCAN_BUTTONS = {CONF_E8_BUTTON: "E8", CONF_OUTDOOR_E8_BUTTON: "OUTDOOR_E8"}
 CONF_PROGRESS = "progress"
 CONF_REPLY_TIMEOUT = "reply_timeout"
 CONF_SPACING = "spacing"
@@ -278,6 +281,7 @@ ToshibaAbVentSwitch =  toshiba_ab_ns.class_(
 )
 
 ToshibaAbMonitorScanButton = toshiba_ab_ns.class_("ToshibaAbMonitorScanButton", button.Button)
+ToshibaAbE8ScanButton = toshiba_ab_ns.class_("ToshibaAbE8ScanButton", button.Button)
 ToshibaAbSnapshotButton = toshiba_ab_ns.class_("ToshibaAbSnapshotButton", button.Button)
 ToshibaAbReadSwitch = toshiba_ab_ns.class_("ToshibaAbReadSwitch", switch.Switch, cg.Component)
 ToshibaAbRestorePowerSwitch = toshiba_ab_ns.class_(
@@ -518,6 +522,14 @@ def _monitor_scan_schema(value):
                 button.button_schema(ToshibaAbMonitorScanButton, entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
                 key=CONF_NAME,
             ),
+            # Every indoor or outdoor E8 number, 0x00 to 0xFE.
+            **{
+                cv.Optional(key): cv.maybe_simple_value(
+                    button.button_schema(ToshibaAbE8ScanButton, entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
+                    key=CONF_NAME,
+                )
+                for key in E8_SCAN_BUTTONS
+            },
             cv.Optional(CONF_PROGRESS): cv.maybe_simple_value(
                 text_sensor.text_sensor_schema(entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
                 key=CONF_NAME,
@@ -1292,6 +1304,9 @@ async def to_code(config):
         await button.new_button(scan[CONF_BUTTON], var, False)
         if CONF_STOP_BUTTON in scan:
             await button.new_button(scan[CONF_STOP_BUTTON], var, True)
+        for key, source in E8_SCAN_BUTTONS.items():
+            if key in scan:
+                await button.new_button(scan[key], var, getattr(ReadSource, source))
         if CONF_PROGRESS in scan:
             progress = await text_sensor.new_text_sensor(scan[CONF_PROGRESS])
             cg.add(var.set_monitor_scan_progress(progress))
@@ -1323,7 +1338,7 @@ async def to_code(config):
                 cg.add(var.add_snapshot(getattr(ReadSource, source), number))
     if config.get(CONF_RESTORE_POWER_AFTER_SETTING_MODE) or any(
         key in config for key in (CONF_SETTING_MODE, CONF_RESTORE_POWER_SWITCH, CONF_SETTING_MODE_HINT, CONF_SNAPSHOT)
-    ):
+    ) or any(key in config.get(CONF_MONITOR_SCAN, {}) for key in E8_SCAN_BUTTONS):
         cg.add(var.set_setting_mode_guard(True))
     if CONF_SETTING_MODE in config:
         sens = await binary_sensor.new_binary_sensor(config[CONF_SETTING_MODE])

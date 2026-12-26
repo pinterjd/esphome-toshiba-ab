@@ -84,7 +84,7 @@ static std::optional<Question> question_of(const std::vector<uint8_t> &w) {
     return Question{ReadSource::MONITOR, w[11]};
   if (w[2] == 0x17 && w[3] == 9 && w[8] == 0xE8)
     return Question{ReadSource::OUTDOOR_E8, w[12]};
-  if (w[2] == 0x15 && w[3] == 6 && w[5] == 0xE8 && w[7] == 0x01 && w[9] != 0x9E)
+  if (w[2] == 0x15 && w[3] == 6 && w[5] == 0xE8 && w[7] == 0x01)
     return Question{ReadSource::E8, w[9]};
   return {};
 }

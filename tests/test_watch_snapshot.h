@@ -618,7 +618,78 @@ static void time_checks() {
   }
 }
 
+// monitor_scan's E8 buttons: 00 to FE of one source.
+static void e8_scan_checks() {
+  for (const ReadSource source : {ReadSource::E8, ReadSource::OUTDOOR_E8}) {
+    const bool outdoor = source == ReadSource::OUTDOOR_E8;
+    const std::string kind = outdoor ? "out E8" : "E8", name = outdoor ? "scan outdoor E8" : "scan E8";
+    Board board(0x03, 0x40);
+    text_sensor::TextSensor progress;
+    std::vector<std::string> states;
+    progress.add_on_state_callback([&](const std::string &s) { states.push_back(s); });
+    board.set_monitor_scan_progress(&progress);
+    board.behaviour = [](const Question &q, unsigned attempt) {
+      Answer a;
+      if (q.number == 0x10) a.kind = Answer::A2;
+      if (q.number == 0x11 && attempt == 1) a.kind = Answer::A3;
+      if (q.number == 0x12) a.kind = Answer::NONE;
+      return a;
+    };
+    board.sensor(ReadSource::MONITOR, 0x68, 20000, 1000);
+    board.run(5000);
+    const size_t before = board.sent.size();
+    board.start_e8_scan(source);
+    const uint32_t from = board.elapsed();
+    board.run(60000);
+    {
+      auto call = board.make_call();
+      call.set_target_temperature(24.0f);
+      call.perform();
+    }
+    while (board.scan_.active) board.step();
+    const uint32_t took = board.elapsed() - from;
+    assert(board.scan_.end == 1 && board.collisions == 0);
+    // 00 to FE once each (11 twice), and none of the sensor's questions meanwhile.
+    const auto asked = questions_from(board, before);
+    assert(asked.size() == 256);
+    for (const auto &q : asked) assert(q.first.source == source && q.first.number != 0xFF);
+    for (unsigned n = 0; n < 0xFF; ++n) assert(board.count(source, n) == (n == 0x11 ? 2u : 1u));
+    assert(board.lines("[e8_scan] " + kind + " 10 not available") == 1);
+    assert(board.lines("[e8_scan] " + kind + " 12 no answer") == 1);
+    assert(board.lines(value_line({source, 0x11})) == 1 && board.lines(value_line({source, 0xFE})) == 1);
+    assert(board.has("[e8_scan] start " + name + ": heap 0 free, 0 largest block\n"));
+    assert(board.has("end " + name + ": asked 255, value 253, not available 1, busy 0, no answer 1, complete;"));
+    // The command and the temperature reports went out during it.
+    size_t commands = 0, reports = 0;
+    for (size_t i = before; i < board.sent.size(); ++i) {
+      commands += board.sent[i].wire[2] == 0x11;
+      reports += board.sent[i].wire[2] == 0x55;
+    }
+    assert(commands == 1 && reports >= 8 && took > 180000);
+    board.run(30000);
+    assert(states.front() == (outdoor ? "outdoor E8 1/255" : "E8 1/255") && states.back() == "done: 253 answered");
+    assert(board.polled[0]->values.size() >= 2 && board.sensor_query_timeouts_ == 0);
+    std::cout << "Full " << name << ": " << took / 1000 << " s" << std::endl;
+  }
+  // The same reasons stop it, and the stop button.
+  {
+    Board board;
+    board.hm_check_code_ = 0x43;
+    board.start_e8_scan(ReadSource::E8);
+    assert(!board.scan_.active && board.has("scan E8 not started: a fault code is showing\n"));
+    board.hm_check_code_ = 0;
+    board.start_e8_scan(ReadSource::OUTDOOR_E8);
+    board.run(5000);
+    board.start_e8_scan(ReadSource::E8);
+    assert(board.has("scan E8 not started: a scan is already running\n"));
+    board.stop_monitor_scan();
+    assert(!board.scan_.active && board.has("stopped: stopped;"));
+  }
+  std::cout << "E8 scan checks passed\n";
+}
+
 static void snapshot_checks() {
+  e8_scan_checks();
   snapshot_full_checks();
   snapshot_answer_checks();
   snapshot_stop_checks();
