@@ -518,11 +518,10 @@ climate:
       progress: Monitor Scan Progress
 ```
 
-While a scan runs the board sends its scan queries and, between them, its usual room temperature
-report and keep-alive: without the report a u-series head raises E03 after about three minutes. TA
-can't be polled during a scan, so the report keeps using the last reading from before it. Regular
-monitor polling, `report_sensor_temp` frames and commands from Home Assistant are held (a command
-from Home Assistant is dropped, with a warning). Scan replies are not published to any sensor and do not
+While a scan runs, regular polling is paused and raw frames are held. Commands, `report_sensor_temp`
+frames, the room temperature report and the keep-alive still go out, ahead of the next scan query:
+without the report a u-series head raises E03 after about three minutes. TA can't be polled during a
+scan, so the report keeps using the last reading from before it. Scan replies are not published to any sensor and do not
 count toward the A2 back-off. The scan aborts, and does not resume, if a field-setting session
 starts, if `read_only` is turned on or if the bus format changes; it will not start while one of
 those applies, while another scan runs or before the board is registered. A reply that arrives

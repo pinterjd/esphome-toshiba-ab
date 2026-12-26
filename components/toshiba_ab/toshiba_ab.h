@@ -1942,7 +1942,6 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   bool observe_hm_check_code_(const DataFrame *frame);
   void observe_hm_check_marker_(const DataFrame *frame);
   void set_hm_check_code_(int16_t code);
-  void send_contact_frame_(const DataFrame &command);
   uint32_t intake_air_age_ms_() const;
   void invalidate_estia_first_gen_fault_();
   DataFrame make_estia_first_gen_fault_query_() const;
@@ -2024,7 +2023,6 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
     uint32_t reply_timeout_ms{MONITOR_SCAN_REPLY_TIMEOUT_MS};
     uint32_t spacing_ms{MONITOR_QUERY_SPACING_MS};
   } scan_;
-  bool scan_tx_ok_{false};  // set only while the scan's own query is enqueued
   text_sensor::TextSensor *scan_progress_{nullptr};
   const char *monitor_scan_refusal_() const;
   void monitor_scan_tick_(uint32_t now, bool bus_can_send);
@@ -2032,7 +2030,6 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void monitor_scan_finish_code_(uint32_t now);
   void monitor_scan_abort_(const char *reason);
   void monitor_scan_publish_progress_(const char *text);
-  bool monitor_scan_blocks_tx_() const { return scan_.active && !scan_tx_ok_; }
 #endif
 
   // Power restore after a setting session (setting_mode.cpp).

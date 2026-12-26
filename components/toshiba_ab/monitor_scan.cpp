@@ -1,8 +1,9 @@
 // Monitor-code scan: asks the unit for every monitor code once (Normal/HM)
 // and logs one parseable line per code. It uses the board's ordinary monitor
-// query (send_sensor_query). The only other frames sent while it runs are the
-// board's regular 0x55 temperature report and 15/0C query
-// (send_contact_frame_), without which a head raises E03. Replies do
+// query (send_sensor_query). Regular polling is paused while it runs; commands
+// and the board's 0x55 temperature report (without which a head raises E03)
+// still go out, ahead of the next query. Their replies are 1C/58 status and 18
+// ACK frames, never the 0x1A a scan takes. Raw frames are held. Replies do
 // not echo the code, so a reply is credited to the code in flight only while
 // a query is outstanding; a late one is dropped.
 #include "toshiba_ab.h"
@@ -58,6 +59,8 @@ static ScanReply decode_scan_reply(const DataFrame *frame, uint8_t write_mode) {
   if (len < 5 || d[0] != write_mode || d[1] != 0xEF || d[2] != write_mode || d[3] != 0x00)
     return {ScanResult::OTHER, 0};
   const uint8_t status = d[4];
+  if ((status == 0xA2 || status == 0xA3) && len >= 7 && d[6] != MARKER_MONITOR)
+    return {ScanResult::OTHER, 0};
   if (status == 0xA2)
     return {ScanResult::A2, 0};
   if (status == 0xA3)
@@ -301,9 +304,7 @@ __attribute__((noinline)) void ToshibaAbClimate::monitor_scan_tick_(uint32_t now
     this->monitor_scan_finish_code_(now);
   } else if (bus_can_send && static_cast<int32_t>(now - s.next_ms) >= 0 && this->write_queue_.empty() &&
              this->raw_write_queue_.empty() && !this->last_unconfirmed_command_.has_value()) {
-    this->scan_tx_ok_ = true;
     this->send_sensor_query(s.code);
-    this->scan_tx_ok_ = false;
     s.awaiting = true;
     s.query_ms = now;
     s.dirty = false;

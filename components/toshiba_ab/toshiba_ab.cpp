@@ -957,7 +957,7 @@ void ToshibaAbClimate::send_ping() { // Sends a PING command to the master unit,
 
   const uint8_t tail[] = { OPCODE2_READ_STATUS, 0x00, 0x00, 0x48, 0x00 };
   write_read_envelope(&cmd, this->remote_address_, this->master_address_, this->command_mode_read_, OPCODE2_PING_PONG, tail, sizeof(tail));
-  this->send_contact_frame_(cmd);
+  this->send_command(cmd);
 }
 
 void ToshibaAbClimate::send_read_block(uint8_t opcode2, uint16_t start, uint16_t length) {  //used to read a block of data from the master unit
@@ -1340,21 +1340,7 @@ void ToshibaAbClimate::send_regular_remote_temperature_() {
     cmd.data[4] = 0x00;
     cmd.data[cmd.data_length] = cmd.calculate_crc();
   }
-  this->send_contact_frame_(cmd);
-}
-
-// The board's regular contact with the unit: unlike everything else, it goes
-// on during a monitor scan, between the scan's queries. Without the 0x55
-// report a head raises E03 after about three minutes. Replies are 1C/58
-// status and 18 ACK frames, never the 0x1A a scan takes.
-void ToshibaAbClimate::send_contact_frame_(const DataFrame &command) {
-#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
-  this->scan_tx_ok_ = true;
-  this->send_command(command);
-  this->scan_tx_ok_ = false;
-#else
-  this->send_command(command);
-#endif
+  this->send_command(cmd);
 }
 
 void ToshibaAbClimate::tu2c_remote_announce() {
@@ -4819,13 +4805,6 @@ void ToshibaAbClimate::control(const climate::ClimateCall &call) {
       this->commanded_off_ms_ = millis();
     }
   }
-#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
-  if (this->scan_.active) {
-    ESP_LOGW(TAG, "Monitor scan running, command not sent");
-    this->publish_state();
-    return;
-  }
-#endif
   if (this->setting_guard_active_() && this->setting_guard_applies_()) {
     ESP_LOGW(TAG, "Setting mode active, command not sent");
     this->publish_state();  // Show the unit's actual state, not the dropped change.
@@ -5128,9 +5107,6 @@ void ToshibaAbClimate::set_read_only(bool en) {
 
 bool ToshibaAbClimate::enqueue_command_(const DataFrame &command) {
   if (this->read_only_) return false;
-#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
-  if (this->monitor_scan_blocks_tx_()) return false;  // a scan sends only its own queries
-#endif
 
   std::queue<DataFrame> queued = this->write_queue_;
   const size_t command_size = command.size();
@@ -5176,7 +5152,7 @@ bool ToshibaAbClimate::enqueue_raw_frame_(const std::vector<uint8_t> &raw_frame)
   if (!this->remote_address_available_ && this->is_a0_controller_frame_(raw_frame)) return false;
   if (this->read_only_) return false;
 #ifdef USE_TOSHIBA_AB_MONITOR_SCAN
-  if (this->scan_.active) return false;  // a monitor scan sends only its own queries
+  if (this->scan_.active) return false;  // raw frames could ask for anything, and be taken for the scan's answer
 #endif
 
   std::queue<std::vector<uint8_t>> queued = this->raw_write_queue_;

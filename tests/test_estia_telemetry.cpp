@@ -5141,15 +5141,15 @@ static void monitor_scan_checks() {
 
     // Regular polling is paused for the whole scan.
     assert(!unit.enqueue_sensor_query_(0x02) && !unit.enqueue_sensor_query_(0x08));
-    // HA commands, external-sensor reports and raw frames stay held. The regular 0x55
-    // report and 15/0C query do not: see contact_during_scan_checks().
+    // Commands and external-sensor reports go out during a scan; raw frames are held.
     {
       auto call = unit.make_call();
       call.set_target_temperature(24.0f);
       call.perform();
       unit.send_remote_temp(21.0f);
       assert(!unit.send_raw_frame_from_text("A0 00 15 0C"));
-      assert(unit.write_queue_.empty() && unit.raw_write_queue_.empty());
+      assert(unit.write_queue_.size() == 2 && unit.raw_write_queue_.empty());
+      unit.write_queue_ = {};
     }
     unit.drain_sensor_query_queue_();
     assert(unit.write_queue_.empty());
@@ -5426,7 +5426,7 @@ static void monitor_scan_checks() {
   {
     TestEstia unit;
     setup_air_handler(unit);
-    assert(!unit.scan_.active && !unit.monitor_scan_blocks_tx_());
+    assert(!unit.scan_.active);
     sensor::Sensor intake;
     unit.set_intake_air_temperature_sensor(&intake);
     unit.last_sensor_query_id_ = 0x02;
@@ -6386,7 +6386,7 @@ static void contact_during_scan_checks() {
   assert(age < TA_LAST_GOOD_MAX_AGE_MS);
   unit.intake_air_good_ms_ -= 3600000;  // as if an hour passed
   assert(contact() == 111);
-  assert(!unit.send_raw_frame_from_text("A0 00 15 0C"));  // the block is back on
+  assert(!unit.send_raw_frame_from_text("A0 00 15 0C"));  // raw frames are held
 
   // The unit's answers (the 15/0C ACK and a status) leave the scan's query waiting.
   const auto ack = hm_wire_frame(hm_wrap(hex_bytes("A0 00 18 0B 00 08 00 00 41 00 0C 00 00 48 00")));
