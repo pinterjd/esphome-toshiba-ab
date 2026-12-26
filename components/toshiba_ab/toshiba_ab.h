@@ -1694,11 +1694,6 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void set_uncommanded_off_window(uint32_t ms) { uncommanded_off_window_ms_ = ms; }
   void set_restore_power_switch(switch_::Switch *sw) { restore_power_switch_ = sw; }
   void set_restore_power_switch_state(bool on);
-#ifdef USE_TOSHIBA_AB_CALL_LEVEL
-  // call_level: how hard the unit is calling for heat or cooling (Normal/HM).
-  void set_call_level_sensor(sensor::Sensor *sensor) { call_level_sensor_ = sensor; }
-  void set_call_level_interval(uint32_t ms) { call_level_interval_ms_ = ms; }
-#endif
 #ifdef USE_TOSHIBA_AB_MONITOR_SCAN
   // monitor_scan: query every monitor code once and log one line per code.
   void set_monitor_scan_progress(text_sensor::TextSensor *sensor) { scan_progress_ = sensor; }
@@ -1990,24 +1985,6 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void setting_guard_clear_(uint32_t now, bool settled);
   void note_monitor_busy_(uint8_t id, ReadSource source = ReadSource::MONITOR);
 
-#ifdef USE_TOSHIBA_AB_CALL_LEVEL
-  // Call level (call_level.cpp), Normal/HM only.
-  sensor::Sensor *call_level_sensor_{nullptr};
-  uint32_t call_level_interval_ms_{60000};
-  uint32_t call_level_asked_ms_{0};  // last round, sent or skipped
-  uint32_t call_level_blocked_ms_{0};
-  uint8_t call_level_silent_{0};   // unanswered questions in a row
-  uint8_t call_level_refused_{0};  // "not available" answers in a row
-  bool call_level_started_{false};
-  bool call_level_outstanding_{false};
-  bool call_level_is_blocked_{false};
-  bool call_level_warned_{false};
-  bool call_level_blocked_() const;
-  void call_level_unknown_();
-  void call_level_tick_(uint32_t now);
-  bool call_level_send_(uint32_t now);
-  void call_level_reply_(const DataFrame *frame);
-#endif
 
 #ifdef USE_TOSHIBA_AB_MONITOR_SCAN
   // Monitor-code scan (monitor_scan.cpp), Normal/HM only. No per-code table:

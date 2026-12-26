@@ -2389,9 +2389,6 @@ void ToshibaAbClimate::dump_config() {
   LOG_SENSOR("  ", "RX Error Events", this->rx_error_events_sensor_);
   LOG_SENSOR("  ", "RX Error Events During TX", this->rx_error_events_tx_sensor_);
   LOG_SENSOR("  ", "TX Echo Mismatches", this->tx_echo_mismatches_sensor_);
-#ifdef USE_TOSHIBA_AB_CALL_LEVEL
-  LOG_SENSOR("  ", "Call Level", this->call_level_sensor_);
-#endif
   ESP_LOGCONFIG(TAG, "  Reader diagnostics: enabled (30s updates)");
   ESP_LOGCONFIG(TAG, "  Filter alert sensor: %s", this->filter_alert_sensor_ ? "yes" : "no");
   LOG_SELECT("  ", "Wall-mounted louvre", this->wall_mounted_louvre_select_);
@@ -2627,9 +2624,6 @@ void ToshibaAbClimate::setup() {
 #endif
 #ifdef USE_TOSHIBA_AB_SETPOINT_LIMITS
   this->limits_tick_(millis());
-#endif
-#ifdef USE_TOSHIBA_AB_CALL_LEVEL
-  this->call_level_tick_(millis());
 #endif
 });
   this->publish_setting_mode_(false);
@@ -3001,9 +2995,6 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
         log_data_frame("ACK", frame);
         this->handle_pending_command_ack_(frame);
         this->take_e8_answer_(frame);
-#ifdef USE_TOSHIBA_AB_CALL_LEVEL
-        this->call_level_reply_(frame);
-#endif
 
         // Check for an announce ACK addressed to this remote: 6th raw byte == 0x0D (index 5).
         // When this is received after boot, the remote can stop announcing itself.
@@ -4261,11 +4252,7 @@ void ToshibaAbClimate::loop() {
 #endif
   if (bus_can_send) {
     // Do not start a sensor reply timeout while transmission is held off.
-#ifdef USE_TOSHIBA_AB_CALL_LEVEL
-    // A due call level question goes out alone; monitor queries wait a pass.
-    if (!this->call_level_send_(now))
-#endif
-      this->drain_sensor_query_queue_();
+    this->drain_sensor_query_queue_();
     optional<DataFrame> frame_to_send{};
     bool sending_fault_refresh = false;
 

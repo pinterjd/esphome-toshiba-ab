@@ -288,20 +288,18 @@ static void hm_query_checks() {
       assert(!unit.sensor_query_outstanding_ && unit.last_sensor_query_id_ == 0xFF);
     }
   }
-#ifdef USE_TOSHIBA_AB_CALL_LEVEL
+  // An E8 number, as a sensors: entry.
   for (const bool hm_reply : {true, false}) {
     SendUnit unit;
     unit.set_hm_transmit_framing(true);
     sensor::Sensor level;
-    unit.call_level_sensor_ = &level;
-    unit.confirm_frame_format_(FrameFormat::HM, "test");
-    const auto wire = send_one_hm(unit, [&]() { assert(unit.call_level_send_(millis())); });
+    unit.add_polled_sensor(0x94, 1.0f, 0, &level, 0, ReadSource::E8);
+    const auto wire = send_one_hm(unit, [&]() { unit.send_sensor_query(0x94, ReadSource::E8); });
     assert(wire == hex_bytes(WIRED_REMOTE_PAIRS[2].hm));
     const char *answer = "00:40:18:06:80:E8:00:01:00:05";
     const auto reply = hm_reply ? registration_hm(answer) : classic_reply(answer);
     assert(unit.receive_data_frame(&reply) && level.state == 5);
   }
-#endif
   // The rest: sent once in HM, echo recognized.
   SendUnit unit;
   unit.set_hm_transmit_framing(true);

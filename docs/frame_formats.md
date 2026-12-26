@@ -508,7 +508,7 @@ time and `54 04 00` at the end. Saving a window that already contains the curren
 With a 24-hour window (start = end) it re-sent `54 04 20` every minute, each one ACKed.
 
 **Open question: the AWSU52 "POWER" bar display** (10 bars). The `E8 … 9E` query is not it: its reply is
-the filter hours count above. The `E8 … 94` query is still undecoded.
+the filter hours count above. The `E8 … 94` query is the [call level](#call-level-e8--94).
 
 ### Function frames (`11/54`)
 
@@ -757,7 +757,7 @@ raw − 104 °C above (161 is 57 °C).
 
 A read-only question: how hard the indoor unit is calling for heat or cooling. The answer is a level
 from 0 to 15; 0 means it isn't calling. The wired remote asks about once a minute. Seen only on a
-u-series VRF system. The optional `call_level` sensor asks it.
+u-series VRF system. Read it with a [`source: e8`](#e8-reads-indoor-and-outdoor) entry for `0x94`.
 
 | | Board at `0x40`, unit `0x03` (captured) | Board at `0x41`, unit `0x00` (calculated) |
 |---|---|---|
