@@ -434,7 +434,7 @@ An answer has up to six bytes, and an entry can take some of them:
   different formula here and uses one byte: raw / 2 − 24 °C up to 160, raw − 104 °C above.
 - **An answer that doesn't fit the entry** isn't published. It is logged once per entry.
 - **Several entries may use one number** with different bytes: one answer updates them all.
-- **Same queue as the monitor codes:** one question at a time, at least 2 s apart, in turn (up to 32
+- **Same queue as the monitor codes:** one question at a time, at least 1 s apart, in turn (up to 32
   waiting), with the same pause after "busy", the same 30-minute back-off after three "not available", and
   nothing during a setting session, a power restore or a monitor scan, or when read-only.
 - **`frame_format`** must be `auto`, `normal` or `hm`. With `auto`, the first question waits until the bus is
@@ -471,7 +471,7 @@ SCAN done answered=41 a2=180 a3=0 timeout=35 other=0 elapsed=612s
 | `stop_button` | none | Aborts a running scan. |
 | `progress` | none | Text sensor: `0x3A/0xFF`, `done: 41 answered`, `aborted: setting mode`, `refused: …`. |
 | `reply_timeout` | `5s` | Wait for one reply (1–60 s). |
-| `spacing` | `2s` | Minimum gap between queries (2–60 s). |
+| `spacing` | `1s` | Minimum gap between queries (1–60 s). |
 | `first_code` / `last_code` | `0x00` / `0xFE` | Range to scan. Code `0xFF` clears the outdoor unit's check code, so it is never queried: it logs `SCAN code=0xFF result=skipped`. |
 
 ```yaml
@@ -494,8 +494,8 @@ starts, if `read_only` is turned on or if the bus format changes; it will not st
 those applies, while another scan runs or before the board is registered. A reply that arrives
 after its code timed out is dropped, but one that arrives after the *next* query was sent cannot be
 told apart (replies carry no code), which is why the spacing is kept. A full
-scan of 256 codes takes about 9 minutes if every code answers promptly (about 2.1 s each), about 30
-minutes if none answers (7 s each), and at worst about 73 minutes (every code busy once, then
+scan of 256 codes takes about 5 minutes if every code answers promptly (about 1.1 s each), about 26
+minutes if none answers (6 s each), and at worst about 68 minutes (every code busy once, then
 silent). Keep the logger at INFO for `tcc_link.scan`, save the log, then:
 
 ```sh

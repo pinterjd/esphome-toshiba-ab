@@ -1629,7 +1629,7 @@ void ToshibaAbClimate::drain_sensor_query_queue_() {
   if (this->scan_.active) return;
 #endif
   if (this->write_queue_.size() >= WRITE_QUEUE_THROTTLE) return;
-  // One Normal/HM query at a time, and no more often than every 2 s; none
+  // One Normal/HM query at a time, and no more often than every 1 s; none
   // during a setting session or for 60 s after an A3 (busy) reply. Pending
   // queries wait.
   const FrameFormat format = this->data_reader.frame_format();

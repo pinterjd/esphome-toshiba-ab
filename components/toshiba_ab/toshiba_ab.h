@@ -604,7 +604,7 @@ inline float hm_sensor_value(uint8_t id, uint16_t raw, MonitorUnit unit) {
 // MONITOR_QUERY_SPACING_MS apart.
 static constexpr uint8_t MONITOR_BACKOFF_MISSES = 3;
 static constexpr uint32_t MONITOR_BACKOFF_INTERVAL_MS = 30UL * 60UL * 1000UL;
-static constexpr uint32_t MONITOR_QUERY_SPACING_MS = 2000;
+static constexpr uint32_t MONITOR_QUERY_SPACING_MS = 1000;
 // On an HM u-series bus, selecting monitor code 0xFF on the AWSU52 clears the
 // outdoor unit's check code (the display counts down and the error is gone):
 // it is a command, and is never queried.

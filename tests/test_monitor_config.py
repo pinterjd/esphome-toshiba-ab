@@ -119,8 +119,8 @@ with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
     assert "set_monitor_scan_range(0x00, 0xFF)" in generate(
         temp, 18, {"frame_format": "hm", "monitor_scan": {"button": "Scan", "last_code": 0xFF}})
     assert "set_monitor_scan_range(0x10, 0x7F)" in source and "set_monitor_scan_timing(8000, 3000)" in source
-    # Invalid: spacing under the 2 s monitor spacing, first_code above last_code, no button.
-    for bad in ({"button": "Scan", "spacing": "1s"}, {"button": "Scan", "first_code": 0x20, "last_code": 0x10},
+    # Invalid: spacing under the 1 s monitor spacing, first_code above last_code, no button.
+    for bad in ({"button": "Scan", "spacing": "500ms"}, {"button": "Scan", "first_code": 0x20, "last_code": 0x10},
                 {"button": "Scan", "reply_timeout": "0.5s"}, {"progress": "P"}):
         try:
             generate(temp, 13, {"frame_format": "hm", "monitor_scan": bad})

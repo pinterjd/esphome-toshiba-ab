@@ -519,9 +519,9 @@ def _monitor_scan_schema(value):
                 cv.Range(min=cv.TimePeriod(seconds=1), max=cv.TimePeriod(seconds=60)),
             ),
             # Minimum gap between queries; never below the regular monitor spacing.
-            cv.Optional(CONF_SPACING, default="2s"): cv.All(
+            cv.Optional(CONF_SPACING, default="1s"): cv.All(
                 cv.positive_time_period_milliseconds,
-                cv.Range(min=cv.TimePeriod(seconds=2), max=cv.TimePeriod(seconds=60)),
+                cv.Range(min=cv.TimePeriod(seconds=1), max=cv.TimePeriod(seconds=60)),
             ),
             cv.Optional(CONF_FIRST_CODE, default=0x00): cv.hex_uint8_t,
             # 0xFF clears the outdoor unit's check code: skipped even if asked for.
@@ -1226,7 +1226,7 @@ async def to_code(config):
             cg.add(var.set_monitor_scan_progress(progress))
         if (scan[CONF_FIRST_CODE], scan[CONF_LAST_CODE]) != (0x00, 0xFE):
             cg.add(var.set_monitor_scan_range(scan[CONF_FIRST_CODE], scan[CONF_LAST_CODE]))
-        if (scan[CONF_REPLY_TIMEOUT].total_milliseconds, scan[CONF_SPACING].total_milliseconds) != (5000, 2000):
+        if (scan[CONF_REPLY_TIMEOUT].total_milliseconds, scan[CONF_SPACING].total_milliseconds) != (5000, 1000):
             cg.add(var.set_monitor_scan_timing(
                 scan[CONF_REPLY_TIMEOUT].total_milliseconds, scan[CONF_SPACING].total_milliseconds))
     if config.get(CONF_RESTORE_POWER_AFTER_SETTING_MODE) or any(

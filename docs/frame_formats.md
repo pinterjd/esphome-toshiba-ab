@@ -249,7 +249,7 @@ Status `2C` carries a 16-bit value (high byte first); `A2` means the unit has no
 The reply carries no code, so it is matched to the board's own outstanding query, and only when
 addressed to the board: a wired remote on the same bus (for example an RBC-AWSU52 at `0x40` beside
 the board at `0x41`) polls the same unit, and its replies leave the board's query pending. The
-board keeps one query outstanding and sends them at least 2 s apart.
+board keeps one query outstanding and sends them at least 1 s apart.
 
 The value is the service-monitor value, in the units of the unit's service manual. On UL u-series
 VRF models every temperature is whole °F: TA (`0x02`, intake air) `0x48` is 72 °F (22.2 °C), and
@@ -374,7 +374,7 @@ Single-split and non-VRF units use a different code list (see `complete_example.
 #### Scanning for codes
 
 `monitor_scan:` (README) queries every code `0x00`–`0xFF` once with this same query, one at a time and
-at least 2 s apart, and logs `SCAN code=0x.. result=ok|a2|a3|timeout|other` lines that
+at least 1 s apart, and logs `SCAN code=0x.. result=ok|a2|a3|timeout|other` lines that
 `tools/parse_monitor_scan.py` turns into a CSV. Replies are taken as the `80 EF 00 80 00 <st> <hi> <lo>`
 data of a `0x1A` addressed to the board (either framing, see [Structure](#structure)), where
 `<st>` is `2C` (value), `A2` (not available) or `A3` (busy). A reply to a code that timed out is

@@ -5137,7 +5137,7 @@ static void monitor_scan_checks() {
     unit.start_monitor_scan();
     assert(unit.scan_.active);
     assert(unit.pending_count_ == 0);  // regular polling dropped
-    assert(sim.has("SCAN start first=0x00 last=0x09 reply_timeout=5000ms spacing=2000ms"));
+    assert(sim.has("SCAN start first=0x00 last=0x09 reply_timeout=5000ms spacing=1000ms"));
 
     // Regular polling is paused for the whole scan.
     assert(!unit.enqueue_sensor_query_(0x02) && !unit.enqueue_sensor_query_(0x08));
@@ -5161,17 +5161,17 @@ static void monitor_scan_checks() {
     const uint8_t order[] = {0, 1, 2, 3, 4, 4, 5, 5, 6, 7, 8, 9};
     assert(sim.queries.size() == sizeof(order));
     for (size_t i = 0; i < sizeof(order); ++i) assert(sim.queries[i].code == order[i]);
-    // Spacing: never under 2 s; 10 s after an A3; 7 s after a timeout (5 s + 2 s).
+    // Spacing: never under 1 s; 10 s after an A3; 6 s after a timeout (5 s + 1 s).
     for (size_t i = 1; i < sim.queries.size(); ++i) {
       const uint32_t gap = sim.queries[i].t - sim.queries[i - 1].t;
       assert(gap >= MONITOR_QUERY_SPACING_MS);
       if (sim.queries[i].code == sim.queries[i - 1].code) assert(gap == 130 + 10000);  // A3 retry
     }
-    assert(sim.queries[1].t - sim.queries[0].t == 118 + 2000);
-    assert(sim.queries[9].t - sim.queries[8].t == 5000 + 2000);   // 06 -> 07
-    assert(sim.queries[10].t - sim.queries[9].t == 5000 + 2000);  // 07 -> 08: the late reply came in between
+    assert(sim.queries[1].t - sim.queries[0].t == 118 + 1000);
+    assert(sim.queries[9].t - sim.queries[8].t == 5000 + 1000);   // 06 -> 07
+    assert(sim.queries[10].t - sim.queries[9].t == 5000 + 1000);  // 07 -> 08: the late reply came in between
     // The first query waits one spacing after the press.
-    assert(sim.queries[0].t == 3000);
+    assert(sim.queries[0].t == 2000);
 
     // Exactly one line per code, in the documented format.
     assert(sim.has("SCAN code=0x00 result=ok raw=0x002B ms=118"));

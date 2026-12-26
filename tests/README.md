@@ -56,7 +56,7 @@ unknown code) plus the manual-only power and energy scales, every `scale:` name
 and a numeric factor, `celsius` and a negative value. They verify the A2
 back-off (three in a row, the 30-minute retry, reset on success), that replies
 to the AWSU52 at 0x40 (HM, A2 and classic-framed) leave the board's query
-outstanding, that a reply with no query outstanding is ignored, the 2-second
+outstanding, that a reply with no query outstanding is ignored, the 1-second
 query spacing, and that classic TCC-Link keeps its raw-times-factor decoding.
 Setting-mode checks replay the captured AWSU52 field-menu frames (CRC-checked
 by the HM reader) on the air handler bus: two back-to-back sessions, with no
@@ -127,7 +127,7 @@ no address.
 Monitor-scan checks (`monitor_scan:`, built into the host tree by `tests/estia_host.yaml` and run with a
 simulated clock) replay a scan over an air-handler bus with every kind of answer (value, A2, A3 then a
 value, A3 twice, no reply, a reply that arrives after its timeout, and an unrecognised status) and a
-classic wall-head bus. They verify that only the standard monitor query is ever queued, the 2 s spacing,
+classic wall-head bus. They verify that only the standard monitor query is ever queued, the 1 s spacing,
 the 5 s timeout and the 10 s A3 wait, that a late reply is never credited to the next code, the exact log
 lines and counts, that regular polling is held and resumes, that no sensor, A2 back-off or A3 pause is
 touched, the abort on a `10/61` session frame (and no resume afterwards), on the stop button and on
