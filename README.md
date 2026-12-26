@@ -359,14 +359,14 @@ answer "not available" three times in a row are asked again only every 30 minute
 units may use a different code list (see `complete_example.yaml`); on u-series VRF, `0x61` is not
 a monitor code and outdoor air is `0x19`.
 
-With `frame_format: normal` or `hm`, implausible readings are not published:
+With `frame_format: normal` or `hm`:
 
-- **TA (`0x02`, intake air):** a value outside `intake_air_valid_range` (default 0–45 °C) is
-  rejected. A step of more than 8 °C from the last accepted value is held, and accepted only if the
-  next reading is within 1 °C of it. A rejected TA keeps the last good value for the regular
-  temperature report.
+- **TA (`0x02`, intake air):** every reading is published, but only a plausible one is used for the
+  regular temperature report to the unit (below). A value outside `intake_air_valid_range` (default
+  0–45 °C) is not used. A step of more than 8 °C from the last value used is held, and used only if
+  the next reading is within 1 °C of it.
 - **Temperature codes:** on HM, the raw value `FF E1` (−31 °F) means "not available" and is never
-  published.
+  published or used.
 - **Any `sensors:` entry:** an optional `valid_range` (in published units) drops values outside it.
 
 The first rejection in a row is logged at INFO with the code and raw value, and repeats at VERBOSE.
@@ -382,7 +382,7 @@ The first rejection in a row is logged at INFO with the code and raw value, and 
 
 The regular temperature report (`0x55`, sent by the header remote or with
 `always_report_temperature`) uses the external sensor if its value is in that range. Otherwise it
-uses the last accepted TA − 0.5 °C if that is under 10 minutes old, and otherwise the target
+uses the last plausible TA − 0.5 °C if that is under 10 minutes old, and otherwise the target
 temperature. A value outside the range is never sent: with none of the three available, the report
 is skipped.
 
@@ -452,8 +452,11 @@ in the system, and they come back off. Opening the field menu alone doesn't. Cha
 percentage starts a session too, but stopped only the air handler in the captures. A session was also
 captured on 2026-12-20 while clock sync was being toggled, but turning it off on 2026-12-22 sent
 nothing. Energy saving, soft cooling, night operation and Silent mode don't start one. While a session
-runs, monitor replies are garbage. With
-`frame_format: normal` or `hm`, the component detects the session from the bus
+runs, monitor replies are garbage.
+
+The guard against this is off by default. With `frame_format: normal` or `hm`, configuring
+`setting_mode`, `restore_power_after_setting_mode: true`, `restore_power_switch` or
+`setting_mode_hint` turns it on. The component then detects the session from the bus
 ([frame details](docs/frame_formats.md#field-setting-sessions-rbc-awsu52-field-menu)) and holds its
 monitor queries, its regular temperature report and Home Assistant commands until the units have
 settled. It never sends setting frames itself. At the exit marker the regular temperature report
@@ -462,9 +465,9 @@ master's reply to it (one more goes out after 20 s without a status).
 
 | Option | Default | Meaning |
 |---|---|---|
-| `setting_mode` | none | Optional binary sensor: on while a session runs or settles. |
+| `setting_mode` | none | Optional binary sensor, and turns the guard on: on while a session runs or settles. |
 | `setting_mode_settle_time` | `60s` | Wait after the first status following the session's exit. |
-| `intake_air_valid_range` | `{min: 0, max: 45}` | Valid TA and regular temperature report range, °C ([above](#read-unit-sensors-service-monitor-codes)). |
+| `intake_air_valid_range` | `{min: 0, max: 45}` | Range of the values the regular temperature report may send, °C ([above](#read-unit-sensors-service-monitor-codes)). |
 | `sensors:` … `valid_range` | open | Per-entry valid range in published units. |
 | `restore_power_after_setting_mode` | `false` | Turn the unit back on after a session if it was on before. |
 | `restore_power_switch` | none | Optional switch to turn the restore off at runtime (restores to on by default). |
@@ -556,8 +559,8 @@ configured. It has only been seen on a u-series VRF system.
 ```
 
 The board asks the unit with a read-only query, on Normal and HM buses only (`frame_format: auto`,
-`normal` or `hm`; with `auto`, once the bus is identified). It asks only once the unit has registered
-it, never when read-only, during a setting session or a monitor scan, and it skips a round while a
+`normal` or `hm`; with `auto`, once the bus is identified). It starts once the unit has registered the
+board, or 80 s after boot if it never answers, and never asks when read-only, during a setting session or a monitor scan, and it skips a round while a
 command is waiting. The sensor turns unknown after three unanswered questions, after three "not
 available" answers (it then asks every 30 minutes), or when asking has been stopped for more than
 three intervals. Details in [docs/frame_formats.md](docs/frame_formats.md#call-level-e8--94).
@@ -619,19 +622,20 @@ climate:
 ```
 
 The switches follow every `11/54` frame on the bus, from any remote, ACKed or not. Where the status
-reads back the setting, the status wins: on an air handler's status (`55 55 <energy saving> 00 00
-<soft cooling> 76 6E`) energy saving is read from `0x1C` and `0x58`, and soft cooling from `0x1C`. A
+reads back the setting, the status wins: on an air handler's status (`<pair> <flags> 00 00
+<soft cooling> 76 6E`, the pair `55 55` or, in cool and fan mode, `33 33`) night operation and energy
+saving are read from `0x1C` and `0x58`, and soft cooling from `0x1C`. A status is ignored while a
+command waits for its ACK and for 3 s after any command, because it can still show the old setting. A
 wall head's status has no such block, so there the switches follow frames and your own commands only.
-The air handler's status also carries night operation (bit `40` of the energy-saving byte), but the
-component does not read it yet: the Night Operation switch shows what was last sent or seen. A command that
-is not acknowledged puts the switch back. While a setting session runs, switch commands are dropped
+A command that is not acknowledged puts the switch back to what the unit last confirmed. While a setting session runs, switch commands are dropped
 with a warning, like Home Assistant's. The switches don't restore their state at boot (a restored "on"
 would be sent to the unit); they show unknown until a frame or a command.
 
 Another remote's change is final: an OFF from the AWSU52 turns the switch off and publishes it, and
 the `resend_interval` stops until you turn the switch on again. A re-send that is already queued, or
 waiting for its ACK, is dropped. An ON seen from another remote restarts the interval. The board logs
-the change at DEBUG (`Night operation set OFF by remote 0x40; re-send stopped`).
+the change at DEBUG (`Night operation set OFF by remote 0x40; re-send stopped`). If the status shows
+night operation off without any such command, the switch shows it and the re-sends go on.
 
 `energy_saving_percent` only shows the percentage set on the wired remote (`11/07 C2 <percent>`). The
 component doesn't offer setting it. It is unknown until the first such frame, and restored from flash

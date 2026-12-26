@@ -802,13 +802,46 @@ static void intake_air_temperature_checks() {
   long_reply.data_length = 9;
   const uint8_t long_data[] = {0x80, 0xEF, 0x00, 0x2C, 0x08, 0x00, 0x02, 0xFF, 0xFE};
   std::copy(std::begin(long_data), std::end(long_data), long_reply.data);
-  // -2 °C is outside the default TA range and a jump from 27; widen the
-  // range and drop the last good value to test signed decoding alone.
-  unit.set_intake_air_valid_range(-40.0f, 60.0f);
-  unit.intake_air_temperature_ = NAN;
   unit.process_sensor_value_(&long_reply);
   near(intake.state, -2.0f);
   near(yaml_ta.state, -4.0f);
+  // Out of range and a jump: published, but not kept for the temperature report.
+  near(unit.intake_air_temperature_, 27.0f);
+  for (uint8_t ta : {50, 72}) {
+    short_reply.data[6] = ta;
+    unit.last_sensor_query_id_ = 0x02;
+    unit.sensor_query_outstanding_ = true;
+    unit.process_sensor_value_(&short_reply);
+    near(intake.state, ta);
+    near(yaml_ta.state, 2.0f * ta);
+    near(unit.intake_air_temperature_, 27.0f);
+  }
+
+  // The A2 back-off counts misses in a row on a classic bus too.
+  DataFrame no_reading{};
+  no_reading.source = 0x00;
+  no_reading.data_length = 5;
+  const uint8_t a2[] = {0x80, 0xEF, 0x80, 0x00, 0xA2};
+  std::copy(std::begin(a2), std::end(a2), no_reading.data);
+  sensor::Sensor rpm;
+  unit.add_polled_sensor(0x6A, 1.0f, 0, &rpm);
+  const auto answer = [&unit](uint8_t id, const DataFrame &f) {
+    unit.last_sensor_query_id_ = id;
+    unit.sensor_query_outstanding_ = true;
+    unit.process_sensor_value_(&f);
+  };
+  for (const uint8_t id : {uint8_t(0x02), uint8_t(0x6A)}) {
+    for (int i = 0; i < 6; ++i) {  // Each miss is followed by a reading.
+      answer(id, no_reading);
+      assert(unit.monitor_backoff_(id)->misses == 1);
+      answer(id, short_reply);
+      assert(unit.monitor_backoff_(id)->misses == 0);
+    }
+    for (int i = 0; i < 3; ++i) answer(id, no_reading);
+    assert(!unit.enqueue_sensor_query_(id));  // Three in a row: every 30 minutes.
+    answer(id, short_reply);
+    assert(unit.enqueue_sensor_query_(id));
+  }
 
   TestEstia tu;
   tu.set_frame_format(FrameFormat::TU2C);
@@ -3184,93 +3217,55 @@ static void registration_setup(TestEstia &unit, uint8_t master, uint8_t remote, 
   unit.boot_millis_ = listening ? millis() : millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
 }
 
-// Normal/HM registration by the master's ACK of the remote's 0x15/0x0C query.
+// Only the ACK of an announce registers the board; the 40-80 s window and a
+// remote address change around it.
 static void hm_registration_checks() {
   // The head's presence probe as captured on the wire.
   assert(hm_wrap(hex_bytes("A0 00 15 07 00 08 03 00 40 00 08")) ==
          hex_bytes("A0 00 15 07 00 08 03 00 40 00 08 27 92"));
   const auto command = hm_wire_frame(hex_bytes("40:03:11:0B:08:4C:09:2A:6A:00:55:55:00:00:00:54"));
+  // The master's ACK of the 30 s 0x15/0x0C keep-alive is not a registration:
+  // the wall head's and the air handler's classic form, and the HM one.
   struct Ack {
     uint8_t master, remote;
     DataFrame frame;
-    bool registers;
   };
   const Ack acks[] = {
-      // Wall head: classic reply to the board's classic query.
-      {0x03, 0x40, hm_wire_frame(hex_bytes("03:40:18:08:80:0C:04:03:00:00:48:00:90")), true},
-      // Air handler: classic reply to the board at 0x41.
-      {0x00, 0x41, hm_wire_frame(hex_bytes("00:41:18:08:80:0C:84:03:00:00:48:00:12")), true},
-      // HM reply addressed to us: 0x0C at raw[4].
-      {0x00, 0x41, registration_hm("00:41:18:08:80:0C:84:03:00:00:48:00"), true},
-      // HM reply to the AWSU52 at 0x40.
-      {0x00, 0x41, registration_hm("00:40:18:08:80:0C:84:03:00:00:48:00"), false},
-      // A reply from another unit.
-      {0x03, 0x40, hm_wire_frame(hex_bytes("00:40:18:08:80:0C:84:03:00:00:48:00:13")), false},
+      {0x03, 0x40, hm_wire_frame(hex_bytes("03:40:18:08:80:0C:04:03:00:00:48:00:90"))},
+      {0x00, 0x41, hm_wire_frame(hex_bytes("00:41:18:08:80:0C:84:03:00:00:48:00:12"))},
+      {0x00, 0x41, registration_hm("00:41:18:08:80:0C:84:03:00:00:48:00")},
   };
   for (const auto &ack : acks) {
-    assert(ack.frame.raw[5] == OPCODE2_PING_PONG);
-    for (bool listening : {true, false}) {
+    for (const auto format : {FrameFormat::HM, FrameFormat::NORMAL}) {
+      if (format == FrameFormat::NORMAL && ack.frame.is_hm_wrapped()) continue;
       TestEstia unit;
-      registration_setup(unit, ack.master, ack.remote, listening);
-      unit.send_command(command);
-      assert(unit.write_queue_.empty());  // Dropped while unregistered.
+      registration_setup(unit, ack.master, ack.remote, false);
+      unit.set_frame_format(format);
+      unit.set_master_address(ack.master);
       unit.remote_reannounce_pending_ = true;
       assert(unit.receive_data_frame(&ack.frame));
-      const bool registered = ack.registers && !listening;
-      assert(unit.announce_ack_received_ == registered);
-      assert(unit.remote_reannounce_pending_ == !registered);
+      assert(!unit.announce_ack_received_ && unit.remote_reannounce_pending_);
       unit.send_command(command);
-      assert(unit.write_queue_.size() == (registered && !listening ? 1u : 0u));
-      if (registered) {
-        // Registered: the tick sends neither announce nor query.
-        unit.write_queue_ = {};
-        unit.registration_tick_();
-        assert(unit.write_queue_.empty() && unit.raw_write_queue_.empty());
-        // A second ACK does nothing further.
-        assert(unit.receive_data_frame(&ack.frame));
-        assert(unit.announce_ack_received_ && unit.write_queue_.empty());
-      }
+      assert(unit.write_queue_.empty());  // Still held.
+      unit.registration_tick_();
+      unit.hm_announce_step_(millis());
+      assert(unit.write_queue_.size() + unit.raw_write_queue_.size() == 1);  // Still announcing.
+      // Never answered: commands go out after 80 s all the same.
+      unit.write_queue_ = {};
+      unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS * 2;
+      unit.send_command(command);
+      assert(unit.write_queue_.size() == 1);
     }
   }
-
-  // The listen window ends: two rounds of HM and classic announces, then the query.
+  // The announce's ACK registers.
   {
-    TestEstia unit;
-    registration_setup(unit, 0x03, 0x40, true);
-    const auto step = [&]() { unit.announce_ms_ = millis() - 6000; unit.hm_announce_step_(millis()); };
-    step();
-    assert(unit.write_queue_.empty() && unit.raw_write_queue_.empty());
-    unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
-    const auto announce_only = [&]() {
-      step();
-      assert(unit.raw_write_queue_.size() + unit.write_queue_.size() == 1);
-      unit.raw_write_queue_ = {};  // Sent.
-      unit.write_queue_ = {};
-    };
-    for (int i = 0; i < 12; ++i) announce_only();
-    step();  // Master not confirmed yet: the next round's first announce only.
-    assert(unit.write_queue_.empty() && unit.registration_query_pending_);
-    unit.raw_write_queue_ = {};
-    unit.master_address_confirmed_ = true;
-    for (int i = 0; i < 5; ++i) announce_only();
-    unit.announce_ms_ = millis() - 800;  // The query goes well before the next round.
-    unit.hm_announce_step_(millis());
-    assert(unit.raw_write_queue_.empty() && unit.write_queue_.size() == 1);
-    const auto query = unit.write_queue_.front();
-    unit.write_queue_.pop();
-    assert(unit.is_registration_query_(query));
-    const uint8_t expected[] = {0x40, 0x03, 0x15, 0x07, 0x08, 0x0C, 0x81, 0x00, 0x00, 0x48, 0x00, 0x9C};
-    assert(query.size() == sizeof(expected) && std::memcmp(query.raw, expected, sizeof(expected)) == 0);
-    announce_only();
-    const auto ack = hm_wire_frame(hex_bytes("03:40:18:08:80:0C:04:03:00:00:48:00:90"));
-    assert(unit.receive_data_frame(&ack) && unit.announce_ack_received_);
-    step();
-    assert(unit.write_queue_.empty() && unit.raw_write_queue_.empty());
-    // The existing 0x0D announce ACK still registers.
     TestEstia classic;
     registration_setup(classic, 0x03, 0x40, false);
     const auto announce_ack = hm_wire_frame(hex_bytes("03:40:18:02:80:0D:D4"));
     assert(classic.receive_data_frame(&announce_ack) && classic.announce_ack_received_);
+    classic.registration_tick_();
+    classic.hm_announce_step_(millis());
+    assert(classic.write_queue_.empty() && classic.raw_write_queue_.empty());
   }
 
   // The head's presence probe neither registers nor causes any TX.
@@ -3298,13 +3293,12 @@ static void hm_registration_checks() {
     const auto ack = registration_hm("00:40:18:08:80:0C:84:03:00:00:48:00");
     assert(unit.receive_data_frame(&ack));
     assert(unit.remote_address_ == 0x41 && !unit.announce_ack_received_);
-    const auto ours = hm_wire_frame(hex_bytes("00:41:18:08:80:0C:84:03:00:00:48:00:12"));
-    assert(unit.receive_data_frame(&ours) && unit.announce_ack_received_);
-    // A later collision at our address re-registers, query included.
+    unit.announce_ack_received_ = true;
+    // A later collision at our address re-registers.
     const auto clash = registration_hm("41:00:15:07:08:0C:81:00:00:48:00");
     assert(unit.receive_data_frame(&clash));
     assert(unit.remote_address_ == 0x43 && !unit.announce_ack_received_);
-    assert(unit.remote_reannounce_pending_ && unit.registration_query_pending_);
+    assert(unit.remote_reannounce_pending_);
   }
 }
 
@@ -3467,6 +3461,7 @@ static void hm_monitor_setup(TestEstia &unit) {
   unit.set_monitor_temperature_unit(uint8_t(MonitorUnit::FAHRENHEIT));
   unit.set_monitor_code_table_vrf(true);
   unit.set_restore_power_after_setting_mode(true);
+  unit.set_setting_mode_guard(true);
 }
 
 // Answer the board's outstanding query for `id` with `reply`.
@@ -3482,12 +3477,12 @@ static void hm_monitor_answer(TestEstia &unit, uint8_t id, const DataFrame &repl
 static void hm_captured_wire_checks() {
   const auto wire = [](const char *text) { return hm_wire_frame(hex_bytes(text)); };
 
-  // The master's ACK of the 15/0C query registers the board.
+  // The master's ACK of the 15/0C query doesn't register the board.
   {
     TestEstia unit;
     registration_setup(unit, 0x00, 0x40, false);
     const auto ack = wire("A0 00 18 0D 00 08 00 00 40 00 0C 84 03 00 00 48 00 2D FE");
-    assert(unit.receive_data_frame(&ack) && unit.announce_ack_received_);
+    assert(unit.receive_data_frame(&ack) && !unit.announce_ack_received_);
   }
 
   // A remote's HM announce counts for address collision detection.
@@ -3701,7 +3696,6 @@ static void hm_announce_busy_checks() {
 }
 
 static const char *const CLASSIC_ANNOUNCE_40 = "40 F0 15 02 00 0D AA";
-static const char *const CLASSIC_QUERY_40 = "40 03 15 07 08 0C 81 00 00 48 00 9C";
 
 // A whole round starting at `start`, from the log at `first`.
 static void expect_round(const AnnounceUnit &unit, size_t first, uint32_t start) {
@@ -3714,8 +3708,8 @@ static void expect_round(const AnnounceUnit &unit, size_t first, uint32_t start)
   }
 }
 
-// Never answered: the schedule, the query as a last resort, then a round every
-// 30 s for as long as it takes, and registration when the unit is back.
+// Never answered: the schedule, then a round every 30 s for as long as it takes,
+// and registration when the unit is back.
 static void hm_announce_silent_checks() {
   for (const bool hm_framing : {false, true}) {
     AnnounceUnit unit(0x03, 0x40);
@@ -3723,14 +3717,8 @@ static void hm_announce_silent_checks() {
     unit.run(300000);
     // Rounds 9.5 s apart for the first 80 s after boot (40 s on), then 30 s.
     const uint32_t rounds[] = {0, 9500, 19000, 28500, 38000, 68000, 98000, 128000, 158000, 188000, 218000, 248000, 278000};
-    expect_round(unit, 0, 0);
-    expect_round(unit, 6, 9500);
-    const auto &query = unit.sent_log[12];
-    // The query is framed like any command.
-    assert(hm_framing ? query.wire.size() > 12 && query.wire[0] == 0xA0 : query.wire == hex_bytes(CLASSIC_QUERY_40));
-    assert(query.at >= 14500 && query.at <= 15500);
-    size_t first = 13;
-    for (size_t i = 2; i < sizeof(rounds) / sizeof(rounds[0]); ++i, first += 6) expect_round(unit, first, rounds[i]);
+    size_t first = 0;
+    for (size_t i = 0; i < sizeof(rounds) / sizeof(rounds[0]); ++i, first += 6) expect_round(unit, first, rounds[i]);
     assert(unit.sent_log.size() == first && !unit.announce_ack_received_);
     assert(unit.command_allowed());  // As before, once 80 s have passed.
     unit.write_queue_ = {};
@@ -3744,7 +3732,8 @@ static void hm_announce_silent_checks() {
   }
 }
 
-// A unit that only knows classic, and one that only answers the status question.
+// A unit that only knows classic, and one that only answers the keep-alive: its
+// ACK is not a registration.
 static void hm_announce_classic_only_checks() {
   AnnounceUnit unit(0x03, 0x40);
   unit.run(3100);  // Three HM, the first classic.
@@ -3760,11 +3749,11 @@ static void hm_announce_classic_only_checks() {
 
   AnnounceUnit asked(0x03, 0x40);
   asked.run(15600);
-  assert(asked.sent_log.size() == 13);
+  assert(asked.sent_log.size() == 12);
   asked.receive("03:40:18:08:80:0C:04:03:00:00:48:00:90");
-  assert(asked.announce_ack_received_);
-  asked.run(60000);
-  assert(asked.sent_log.size() == 13);
+  assert(!asked.announce_ack_received_ && !asked.command_allowed());
+  asked.run(10000);
+  assert(asked.sent_log.size() > 12);
 }
 
 // An announce still waiting for the bus is not sent again, nor passed over.
@@ -3922,12 +3911,11 @@ static void classic_announce_checks() {
   unit.set_master_address(0x03);
   unit.master_address_confirmed_ = true;
   unit.registration_tick_();
-  assert(unit.raw_write_queue_.empty() && unit.write_queue_.size() == 2);
+  // The announce alone, no status query with it.
+  assert(unit.raw_write_queue_.empty() && unit.write_queue_.size() == 1);
   unit.transmit();
-  unit.transmit();
-  assert(unit.uart.writes.size() == 2);
+  assert(unit.uart.writes.size() == 1);
   assert(unit.uart.writes[0] == hex_bytes("40 F0 15 02 00 0D AA"));
-  assert(unit.uart.writes[1] == hex_bytes("40 03 15 07 08 0C 81 00 00 48 00 9C"));
 }
 
 static void hm_dn_reply_checks() {
@@ -4358,6 +4346,7 @@ static void setting_mode_checks() {
     unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
     unit.announce_ack_received_ = true;
     unit.read_only_ = false;
+    unit.set_setting_mode_guard(true);
     unit.target_temperature = 22.0f;
     unit.send_regular_remote_temperature_();
     assert(unit.write_queue_.size() == 1);
@@ -4377,10 +4366,46 @@ static void setting_mode_checks() {
     assert(unit.write_queue_.size() == 1);
   }
 
+  // Off unless configured: the frames change nothing and commands go out.
+  for (auto format : {FrameFormat::NORMAL, FrameFormat::HM}) {
+    TestEstia unit;
+    hm_monitor_setup(unit);
+    unit.set_frame_format(format);
+    unit.set_master_address(0x00);
+    unit.set_restore_power_after_setting_mode(false);
+    unit.set_setting_mode_guard(false);
+    for (uint8_t opcode2 : {0x61, 0x62}) {
+      DataFrame f{};
+      f.source = 0x40;
+      f.dest = 0xFE;
+      f.opcode1 = OPCODE_PING;
+      f.data_length = 2;
+      f.data[1] = opcode2;
+      f.data[2] = f.calculate_crc();
+      assert(unit.receive_data_frame(&f));
+      assert(!unit.setting_guard_active_() && !unit.setting_session_seen_);
+    }
+    unit.tcc_state.power = 1;
+    unit.tcc_state.mode = MODE_HEAT;
+    unit.tcc_state.target_temp = 20;
+    auto call = unit.make_call();
+    call.set_target_temperature(22);
+    unit.control(call);
+    assert(!unit.write_queue_.empty());
+    unit.write_queue_ = {};
+    if (format == FrameFormat::HM) {  // A3 still pauses polling, without starting the guard.
+      unit.last_sensor_query_id_ = 0x02;
+      unit.sensor_query_outstanding_ = true;
+      assert(feed(unit, AH_A3));
+      assert(unit.monitor_busy_active_(millis()) && !unit.setting_guard_active_());
+    }
+  }
+
   // Other formats: none of this applies.
   for (auto format : {FrameFormat::TU2C, FrameFormat::ESTIA, FrameFormat::A0}) {
     TestEstia unit;
     unit.set_frame_format(format);
+    unit.set_setting_mode_guard(true);
     DataFrame f{};
     f.source = 0x40;
     f.dest = 0xFE;
@@ -4400,6 +4425,7 @@ static void u_series(TestEstia &unit) {
   unit.set_monitor_temperature_unit(uint8_t(MonitorUnit::FAHRENHEIT));
   unit.set_monitor_code_table_vrf(true);
   unit.set_restore_power_after_setting_mode(true);
+  unit.set_setting_mode_guard(true);
 }
 
 static uint8_t report_payload(float c) { return static_cast<uint8_t>(std::lround((c + 35.0f) * 2.0f)); }
@@ -4482,28 +4508,37 @@ static void plausibility_checks() {
       assert(unit.receive_data_frame(
           &static_cast<const DataFrame &>(hm_monitor_reply(0x00, 0x41, static_cast<uint16_t>(c)))));
     };
-    ta(46);  // Above 45: rejected before any good value.
-    assert(published.empty() && std::isnan(unit.intake_air_temperature_));
-    ta(-1);
-    assert(published.empty());
-    ta(22);
-    assert(published.size() == 1);
-    ta(35);  // +13: held.
-    assert(published.size() == 1);
-    near(unit.intake_air_temperature_, 22.0f);
-    ta(23);  // Not confirmed: the outlier is dropped, 23 accepted.
-    assert(published.size() == 2);
-    near(published.back(), 23.0f);
-    ta(33);  // +10: held,
-    ta(34);  // confirmed within 1 °C: the step is accepted.
-    assert(published.size() == 3);
-    near(published.back(), 34.0f);
-    ta(30);
-    near(published.back(), 30.0f);
+    // Every reading is published; `kept` is what the temperature report may use.
+    auto expect = [&](int16_t c, float kept) {
+      const size_t before = published.size();
+      ta(c);
+      assert(published.size() == before + 1);
+      near(published.back(), c);
+      if (std::isnan(kept))
+        assert(std::isnan(unit.intake_air_temperature_));
+      else
+        near(unit.intake_air_temperature_, kept);
+    };
+    expect(46, NAN);  // Above 45.
+    expect(-1, NAN);
+    expect(22, 22);
+    expect(35, 22);  // +13: held.
+    expect(23, 23);  // Not confirmed: the outlier is dropped, 23 accepted.
+    expect(33, 23);  // +10: held,
+    expect(34, 34);  // confirmed within 1 °C: the step is accepted.
+    expect(30, 30);
     // A configured range applies.
     unit.set_intake_air_valid_range(10.0f, 31.0f);
-    ta(32);
-    near(published.back(), 30.0f);
+    expect(32, 30);
+    unit.set_remote_address(0x40);
+    unit.write_queue_ = {};
+    unit.send_regular_remote_temperature_();
+    assert(unit.write_queue_.size() == 1 && unit.write_queue_.front().data[3] == report_payload(29.5f));
+    // FF E1 is not a reading: neither published nor kept.
+    const size_t before = published.size();
+    ta(static_cast<int16_t>(0xFFE1));
+    assert(published.size() == before);
+    near(unit.intake_air_temperature_, 30.0f);
   }
 
   // valid_range on another code, and the sentinel on non-TA temperature codes.
@@ -4706,6 +4741,7 @@ static void power_restore_checks() {
     unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
     unit.announce_ack_received_ = true;
     unit.read_only_ = false;
+    unit.set_setting_mode_guard(true);
     unit.target_temperature = 22.0f;
     assert(feed_frame(unit, status_with_power(HEAD_STATUS_OFF, true)));
   };
@@ -5865,7 +5901,9 @@ static void function_checks() {
     f.saving.control(true);
     expect_frame(sent(f.unit), 0x01, 0x01);
     f.saving.control(false);
-    expect_frame(sent(f.unit), 0x01, 0x00);
+    const auto saving_off = sent(f.unit);
+    expect_frame(saving_off, 0x01, 0x00);
+    f.unit.function_command_acked_(saving_off);
     f.soft.control(true);
     expect_frame(sent(f.unit), 0x10, 0x80);
     assert(f.soft.state && !f.night.state && !f.saving.state);
@@ -5940,6 +5978,7 @@ static void function_checks() {
     // Tracked on from the bus, read back off.
     assert(feed(f.unit, (std::string(prefix) + " 01 01 00 00 00 C5 20").c_str()));
     assert(f.saving.state);
+    f.unit.function_changed_ms_[1] = f.unit.function_changed_ms_[0] = millis() - 3000;
     auto off = status_with(AH_STATUS_OFF, "55 55 40", "55 55 40");
     assert(f.unit.receive_data_frame(&off));
     assert(!f.saving.state);
@@ -5960,11 +5999,78 @@ static void function_checks() {
     auto ext_soft = status_with(ext, "55 55 41 00 00 00 76 6E", "55 55 40 00 00 40 76 6E");
     assert(f.unit.receive_data_frame(&ext_soft));
     assert(!f.saving.state && !f.soft.state);
-    // The head bus layout has no 55 55 block: nothing is read back.
+    // Cool and fan mode carry 33 33 instead; a mixed pair is not the block.
+    auto cool = status_with(AH_STATUS_OFF, "55 55 40 00 00 00 76 6E", "33 33 41 00 00 40 76 6E");
+    assert(f.unit.receive_data_frame(&cool));
+    assert(f.saving.state && f.soft.state && f.night.state);
+    auto mixed = status_with(AH_STATUS_OFF, "55 55 40", "55 33 00");
+    assert(f.unit.receive_data_frame(&mixed));
+    assert(f.saving.state && f.soft.state && f.night.state);
+    // Night operation: 0x40 of the same byte as energy saving, in 0x1C and 0x58.
+    auto night_off = status_with(AH_STATUS_OFF, "55 55 40", "55 55 00");
+    assert(f.unit.receive_data_frame(&night_off));
+    assert(!f.night.state && !f.saving.state && !f.soft.state);
+    assert(f.unit.receive_data_frame(&ext_on));
+    assert(f.night.state && f.saving.state);
+    // The head bus layout has no such block: nothing is read back.
     f.unit.function_on_[1] = f.unit.function_known_[1] = true;
     f.saving.publish_state(true);
     assert(feed(f.unit, HEAD_STATUS_OFF));
     assert(f.saving.state);
+  }
+  {
+    // A status sent before the unit took the command doesn't undo it.
+    Fn f;
+    setup(f);
+    auto feed_status = [&](const char *flags) {
+      std::string text = setting_frames::AH_STATUS_OFF;
+      text.replace(text.find("55 55 40"), 8, std::string("55 55 ") + flags);
+      auto wire = hex_bytes(text.c_str());
+      wire.resize(wire.size() - 2);
+      const auto status = hm_wire_frame(hm_wrap(wire));
+      assert(f.unit.receive_data_frame(&status));
+    };
+    f.night.control(true);
+    feed_status("00");  // queued
+    assert(f.night.state && !f.unit.function_stale_(f.unit.write_queue_.front()));
+    f.unit.function_command_acked_(sent(f.unit));
+    feed_status("00");  // just ACKed
+    assert(f.night.state && f.unit.function_confirmed_on_[0]);
+    f.unit.function_changed_ms_[0] -= 3000;
+    feed_status("40");
+    assert(f.night.state);
+    // The unit drops it by itself: shown, and resend_interval still goes on.
+    f.unit.set_night_operation_resend_interval(300000);
+    feed_status("00");
+    assert(!f.night.state);
+    f.unit.functions_tick_(f.unit.night_on_ms_ + 300000);
+    const auto resend = sent(f.unit);
+    expect_frame(resend, 0x04, 0x20);
+    assert(!f.unit.function_stale_(resend));
+    // A command that was neither ACKed nor given up holds it for a minute at most.
+    assert(f.unit.function_pending_[0]);
+    f.unit.function_changed_ms_[0] = millis() - 60000;
+    feed_status("40");
+    assert(f.night.state);
+  }
+  {
+    // A re-send that is never ACKed: the unit took the first "on", so the
+    // switch stays on and the next re-send goes out.
+    Fn f;
+    setup(f, 300000);
+    f.night.control(true);
+    f.unit.function_command_acked_(sent(f.unit));
+    for (int i = 0; i < 2; ++i) {
+      f.unit.functions_tick_(f.unit.night_on_ms_ + 300000);
+      const auto lost = sent(f.unit);
+      expect_frame(lost, 0x04, 0x20);
+      f.unit.function_command_failed_(lost);
+      assert(f.night.state && f.unit.function_on_[0]);
+    }
+    // A failed press still goes back.
+    f.night.control(false);
+    f.unit.function_command_failed_(sent(f.unit));
+    assert(f.night.state);
   }
   {
     // resend_interval: only while on, from the last "on" on the bus or sent.
@@ -6224,8 +6330,8 @@ static void legacy_default_checks() {
     }
   }
   // The protective checks still apply: FF E1 (-30.5 °C in the legacy decode)
-  // on TCJ is not published, nor a TA outside 0-45 °C.
-  const float tcj_before = tcj.state, intake_before = intake.state;
+  // on TCJ is not published, and a TA outside 0-45 °C is not kept for the report.
+  const float tcj_before = tcj.state, kept = unit.intake_air_temperature_;
   unit.last_sensor_query_id_ = 0x03;
   unit.sensor_query_outstanding_ = true;
   assert(unit.receive_data_frame(&static_cast<const DataFrame &>(hm_monitor_reply(0x00, 0x41, 0xFFE1))));
@@ -6233,7 +6339,8 @@ static void legacy_default_checks() {
   unit.last_sensor_query_id_ = 0x02;
   unit.sensor_query_outstanding_ = true;
   assert(unit.receive_data_frame(&static_cast<const DataFrame &>(hm_monitor_reply(0x00, 0x41, 0x0000))));  // -15 °C
-  assert(intake.state == intake_before);
+  near(intake.state, -15.0f);
+  assert(unit.intake_air_temperature_ == kept);
   // Without a code table a named scale still applies.
   sensor::Sensor named;
   unit.add_polled_sensor(0x10, 1.0f, 0, &named, uint8_t(MonitorScale::DIV10));
@@ -6638,12 +6745,14 @@ struct Board {
     unit.set_remote_address(remote);
     unit.set_autonomous(false);
     unit.announce_ack_received_ = true;
+    unit.set_setting_mode_guard(true);
     level.add_on_state_callback([this](float v) { published.push_back(v); });
     if (configured) unit.set_call_level_sensor(&level);
     question = hex_bytes(remote == 0x40 ? ASK_40 : ASK_41);
   }
-  // One loop() with the bus quiet.
+  // One loop() with the bus quiet, after the 1 s timer's tick.
   void pass() {
+    unit.call_level_tick_(millis());
     unit.last_received_frame_millis_ = millis() - 1000;
     unit.last_sent_frame_millis_ = millis() - 1000;
     unit.last_master_keepalive_ms_.reset();
@@ -6862,8 +6971,13 @@ static void call_level_checks() {
   };
   const Block blocks[] = {
       {"read-only", [](Board &b) { b.unit.set_read_only(true); }, [](Board &b) { b.unit.set_read_only(false); }},
-      {"unregistered", [](Board &b) { b.unit.announce_ack_received_ = false; },
-       [](Board &b) { b.unit.announce_ack_received_ = true; }},
+      {"unregistered",
+       [](Board &b) {
+         b.unit.announce_ack_received_ = false;
+         b.unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
+       },
+       // Never answered: it asks once the 80 s are over, like any command.
+       [](Board &b) { b.unit.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS * 2; }},
       {"setting session", [](Board &b) { b.receive(hex_bytes(setting_frames::ENTER_10_61)); },
        [](Board &b) {
          assert(b.unit.setting_guard_active_());

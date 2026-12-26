@@ -1,6 +1,6 @@
 // Detection of a wired remote's field-setting session (RBC-AWSU52 "field
 // menu") on u-series VRF buses, and the guard that keeps the board quiet
-// while one runs. Normal/HM only; detection only: the board never sends a
+// while one runs. Opt-in (set_setting_mode_guard()), Normal/HM only; detection only: the board never sends a
 // setting-mode, DN-read or DN-write frame itself.
 #include "toshiba_ab.h"
 #include "esphome/core/log.h"
@@ -48,7 +48,7 @@ static const char *setting_guard_state_name(uint8_t state) {
 
 bool ToshibaAbClimate::setting_guard_applies_() const {
   const FrameFormat format = this->data_reader.frame_format();
-  return format == FrameFormat::NORMAL || format == FrameFormat::HM;
+  return this->setting_guard_enabled_ && (format == FrameFormat::NORMAL || format == FrameFormat::HM);
 }
 
 bool ToshibaAbClimate::monitor_busy_active_(uint32_t now) const {

@@ -105,7 +105,7 @@ const char *ToshibaAbClimate::monitor_scan_refusal_() const {
     return "a command is still being sent";
   if (this->is_initial_frame_send_block_active_(millis()) || !this->remote_address_available_)
     return "the board has not got a remote address yet";
-  if (!this->announce_ack_received_ && (millis() - this->boot_millis_) < INITIAL_FRAME_SEND_BLOCK_MILLIS * 2)
+  if (this->awaiting_registration_())
     return "the board is not registered yet";
   return nullptr;
 }

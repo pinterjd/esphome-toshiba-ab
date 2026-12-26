@@ -1662,6 +1662,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   // hm_transmit_framing: hm. Only config validation allows it, with frame_format: hm.
   void set_hm_transmit_framing(bool hm) { hm_transmit_framing_ = hm; }
   void set_intake_air_temperature_sensor(sensor::Sensor *sensor) { intake_air_temperature_sensor_ = sensor; }
+  // Field-setting session guard, off unless one of its options is configured.
+  void set_setting_mode_guard(bool enabled) { setting_guard_enabled_ = enabled; }
   // On while a wired remote's field-setting session runs or settles.
   void set_setting_mode_binary_sensor(binary_sensor::BinarySensor *sensor) { setting_mode_binary_sensor_ = sensor; }
   void set_setting_mode_settle_time(uint32_t ms) { setting_mode_settle_ms_ = ms; }
@@ -1722,7 +1724,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   // monitor_code_table: vrf_u_series scales unscaled codes from the u-series
   // service manual's table; none (default) decodes only TA and TCJ.
   void set_monitor_code_table_vrf(bool vrf) { monitor_code_table_vrf_ = vrf; }
-  // Valid TA (and regular temperature report) range, °C; default 0-45.
+  // Range of the TA the regular temperature report may use, °C; default 0-45.
   void set_intake_air_valid_range(float min, float max) {
     intake_air_valid_min_ = min;
     intake_air_valid_max_ = max;
@@ -1737,9 +1739,13 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   bool is_tu2c_registration_ack_(const DataFrame *frame) const;
   bool is_tu2c_registration_query_(const DataFrame &frame) const;
   bool is_announce_ack_frame_(const DataFrame *frame) const;
-  // Normal/HM registration: the 2 s announce tick, the query whose ACK
-  // registers us, and the master's ACK of that query.
+  // Normal/HM registration: the 2 s announce tick.
   void registration_tick_();
+  // Commands wait for the announce's ACK, but not for ever: an indoor unit
+  // accepts them from a remote it never answered.
+  bool awaiting_registration_() const {
+    return !announce_ack_received_ && millis() - boot_millis_ < INITIAL_FRAME_SEND_BLOCK_MILLIS * 2;
+  }
   std::vector<uint8_t> hm_announce_frame_() const;
   DataFrame classic_announce_frame_() const;
   void hm_announce_step_(uint32_t now);
@@ -1748,8 +1754,6 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   // The HM wire bytes for a queued classic-layout frame, or empty if it goes
   // out as it is.
   static std::vector<uint8_t> hm_wire_from_classic_(const DataFrame &frame);
-  bool is_registration_query_(const DataFrame &frame) const;
-  void handle_registration_query_ack_(const DataFrame *frame);
   void log_master_query_(const DataFrame *frame);
   bool is_presence_probe_(const DataFrame *frame) const {
     return frame->data_length == 2 && frame->data[0] == this->command_mode_write_ && frame->data[1] == 0x08 &&
@@ -1935,9 +1939,10 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   // sensors  ******************************************
   binary_sensor::BinarySensor *filter_alert_sensor_{nullptr};
 
-  // Field-setting session guard (setting_mode.cpp), Normal/HM only.
+  // Field-setting session guard (setting_mode.cpp), opt-in, Normal/HM only.
   enum class SettingGuard : uint8_t { IDLE = 0, IN_SESSION = 1, EXITED = 2, SETTLING = 3 };
   SettingGuard setting_guard_{SettingGuard::IDLE};
+  bool setting_guard_enabled_{false};
   bool setting_guard_a3_only_{false};
   bool setting_guard_ever_cleared_{false};
   bool monitor_busy_{false};
@@ -2058,13 +2063,20 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void function_frame_seen_(const DataFrame *frame);
   void function_status_seen_(const DataFrame *frame);
   void function_set_(uint8_t index, bool on);
+  void function_command_acked_(const DataFrame &frame);
   void function_command_failed_(const DataFrame &frame);
+  void function_confirm_(uint8_t index, bool on);
+  bool function_readback_held_(uint8_t index) const;
   bool function_stale_(const DataFrame &frame) const;
   switch_::Switch *function_switch_[3]{nullptr, nullptr, nullptr};
+  // Last command sent or seen on the bus.
   bool function_known_[3]{false, false, false};
   bool function_on_[3]{false, false, false};
-  bool function_prev_known_[3]{false, false, false};  // before the last command, for a failed ACK
-  bool function_prev_on_[3]{false, false, false};
+  // What the unit last confirmed: an ACK, another remote's frame or its status.
+  bool function_confirmed_known_[3]{false, false, false};
+  bool function_confirmed_on_[3]{false, false, false};
+  bool function_pending_[3]{false, false, false};  // own command not yet ACKed or given up
+  uint32_t function_changed_ms_[3]{0, 0, 0};       // last command sent, ACKed or seen
   uint32_t night_resend_ms_{0};
   uint32_t night_on_ms_{0};  // last night-operation "on" seen on the bus or sent
   sensor::Sensor *energy_saving_percent_sensor_{nullptr};
@@ -2288,9 +2300,6 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   // have elapsed by the time an existing wall remote is first observed.
   bool remote_reannounce_pending_{false};
   uint32_t remote_reannounce_started_ms_{0};
-  // Send one 0x15/0x0C query per registration: with the first announce on a
-  // classic bus, on an HM bus only after two unanswered announce rounds.
-  bool registration_query_pending_{true};
   // HM bus announce rounds (hm_announce_step_()): HM_ANNOUNCES_PER_ROUND in HM,
   // then as many classic ones.
   static constexpr uint8_t HM_ANNOUNCES_PER_ROUND = 3;
@@ -2298,11 +2307,9 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   static constexpr uint32_t CLASSIC_ANNOUNCE_SPACING_MS = 750;
   static constexpr uint32_t ANNOUNCE_ROUND_PAUSE_MS = 5000;     // for the first 80 s
   static constexpr uint32_t ANNOUNCE_SLOW_ROUND_MS = 30000;     // after that, start to start
-  static constexpr uint8_t ANNOUNCE_ROUNDS_BEFORE_QUERY = 2;
   uint32_t announce_ms_{0};        // when the last announce left the queue
   uint32_t announce_round_ms_{0};  // when this round started
   uint8_t announce_attempt_{0};    // announces queued in this round
-  uint8_t announce_rounds_{0};     // full rounds, counted up to the query's two
   bool announcing_{false};
   bool announce_busy_logged_{false};
   // frame_format: auto: a CRC-valid A0:00 frame has been seen since boot.

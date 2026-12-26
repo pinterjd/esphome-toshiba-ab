@@ -258,7 +258,7 @@ static void hm_tracked_command_checks() {
 }
 
 static void hm_query_checks() {
-  // Status question: its ACK, in either framing, registers the board.
+  // Status question: its ACK, in either framing, does not register the board.
   for (const bool hm_ack : {true, false}) {
     SendUnit unit;
     unit.set_hm_transmit_framing(true);
@@ -269,7 +269,7 @@ static void hm_query_checks() {
     assert(wire == hex_bytes(WIRED_REMOTE_PAIRS[1].hm));
     const char *ack = "00:40:18:08:80:0C:84:03:00:00:48:00";
     const auto reply = hm_ack ? registration_hm(ack) : classic_reply(ack);
-    assert(unit.receive_data_frame(&reply) && unit.announce_ack_received_);
+    assert(unit.receive_data_frame(&reply) && !unit.announce_ack_received_);
   }
   // Monitor codes, those only seen answered in classic included.
   for (const uint8_t id : {0x02, 0x06, 0x07, 0xCF, 0xE1, 0xE2, 0xED, 0xFB}) {
