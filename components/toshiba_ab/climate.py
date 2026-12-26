@@ -198,6 +198,12 @@ CONF_SENSORS = "sensors"
 CONF_ADDRESS = "address"
 CONF_SCALE = "scale"
 CONF_INTERVAL = "interval"
+CONF_SOURCE = "source"
+CONF_FIRST_BYTE = "first_byte"
+CONF_BYTE_COUNT = "byte_count"
+# ReadSource names in toshiba_ab.h.
+READ_SOURCES = {"monitor": "MONITOR", "e8": "E8", "outdoor_e8": "OUTDOOR_E8"}
+E8_MAX_BYTES = 6
 
 
 # Named monitor scales (HM 0x1A): MonitorScale value and the factor other
@@ -217,15 +223,43 @@ def monitor_scale(value):
     return cv.float_(value)
 
 
-SENSOR_ITEM_SCHEMA = cv.Schema({
+def _validate_sensor_source(item):
+    source = item[CONF_SOURCE]
+    if source == "monitor":
+        for key in (CONF_FIRST_BYTE, CONF_BYTE_COUNT):
+            if key in item:
+                raise cv.Invalid(f"{key} needs source: e8 or outdoor_e8; a monitor code is always one value", path=[key])
+        return item
+    if item[CONF_ADDRESS] == 0xFF:
+        raise cv.Invalid(
+            f"address 0xFF can't be read with source: {source}: it is a command in the monitor codes, and nobody has "
+            "tried it here", path=[CONF_ADDRESS])
+    if item.get(CONF_SCALE) == "temperature":
+        if item.setdefault(CONF_BYTE_COUNT, 1) != 1:
+            raise cv.Invalid(f"scale: temperature reads one byte of an E8 answer; {CONF_BYTE_COUNT} must be 1",
+                             path=[CONF_BYTE_COUNT])
+    if item.get(CONF_FIRST_BYTE, 0) + item.get(CONF_BYTE_COUNT, 0) > E8_MAX_BYTES:
+        raise cv.Invalid(f"{CONF_FIRST_BYTE} + {CONF_BYTE_COUNT} must not exceed {E8_MAX_BYTES}, the longest E8 answer",
+                         path=[CONF_BYTE_COUNT])
+    return item
+
+
+SENSOR_ITEM_SCHEMA = cv.All(cv.Schema({
+    # monitor: service monitor code. e8, outdoor_e8: E8 number of the indoor or outdoor unit (Normal/HM).
+    cv.Optional(CONF_SOURCE, default="monitor"): cv.one_of(*READ_SOURCES, lower=True),
     cv.Required(CONF_ADDRESS): cv.uint8_t,                           # sensor ID to query via 0x17
+    # Which bytes of an E8 answer; default all of it, up to 4 bytes.
+    cv.Optional(CONF_FIRST_BYTE): cv.int_range(min=0, max=5),
+    cv.Optional(CONF_BYTE_COUNT): cv.int_range(min=1, max=4),
     # raw | temperature | div10 | mul10 | mul100, or a factor. Omitted: by code on HM, 1.0 elsewhere.
     cv.Optional(CONF_SCALE): monitor_scale,
     cv.Optional(CONF_INTERVAL, default="5min"): cv.positive_time_period_milliseconds,
     # Optional plausibility range in published units; values outside are not published.
     cv.Optional(CONF_VALID_RANGE): _valid_range(),
     cv.Required("sensor"): sensor.sensor_schema(),                   # standard sensor schema (name, unit_of_measurement, etc.)
-})
+}), _validate_sensor_source)
+
+ReadSource = toshiba_ab_ns.enum("ReadSource", is_class=True)
 
 ToshibaAbClimate =  toshiba_ab_ns.class_(
     "ToshibaAbClimate", climate.Climate, uart.UARTDevice, cg.Component
@@ -432,11 +466,15 @@ def _validate_wall_mounted_louvre(config):
         raise cv.Invalid("curve_shift requires frame_format: estia (first-generation R410A)")
     if config[CONF_FRAME_FORMAT] == "hm":
         for item in config.get(CONF_SENSORS, []):
-            if item[CONF_ADDRESS] == 0xFF:
+            if item[CONF_ADDRESS] == 0xFF and item[CONF_SOURCE] == "monitor":
                 raise cv.Invalid(
                     "sensors: address 0xFF can't be polled: on a u-series VRF monitor code 0xFF is a command that "
                     "clears the outdoor unit's check code (the error is cleared and the display counts down)"
                 )
+    for item in config.get(CONF_SENSORS, []):
+        if item[CONF_SOURCE] != "monitor" and config[CONF_FRAME_FORMAT] not in ("auto", "n", "normal", "tcc-link", "hm"):
+            raise cv.Invalid(
+                f"sensors: source: {item[CONF_SOURCE]} requires a Normal or HM bus (frame_format: auto, normal or hm)")
     for mode, lo, hi in (("cool", CONF_COOL_MIN, CONF_COOL_MAX), ("heat", CONF_HEAT_MIN, CONF_HEAT_MAX)):
         if lo in config and hi in config and config[lo] > config[hi]:
             raise cv.Invalid(f"{lo} must not exceed {hi}")
@@ -1409,7 +1447,11 @@ async def to_code(config):
         sens = await sensor.new_sensor(item["sensor"])  # creates the Sensor with name/units/etc.
         scale = item.get(CONF_SCALE, 1.0)
         mode, factor = MONITOR_SCALES[scale] if isinstance(scale, str) else (0, scale)
-        cg.add(var.add_polled_sensor(item[CONF_ADDRESS], factor, cg.uint32(item[CONF_INTERVAL]), sens, mode))
+        args = [item[CONF_ADDRESS], factor, cg.uint32(item[CONF_INTERVAL]), sens, mode]
+        if item[CONF_SOURCE] != "monitor":
+            args += [getattr(ReadSource, READ_SOURCES[item[CONF_SOURCE]]),
+                     item.get(CONF_FIRST_BYTE, 0), item.get(CONF_BYTE_COUNT, 0)]
+        cg.add(var.add_polled_sensor(*args))
         if CONF_VALID_RANGE in item:
             rng = item[CONF_VALID_RANGE]
             cg.add(var.set_last_polled_sensor_valid_range(

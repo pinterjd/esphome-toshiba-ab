@@ -386,6 +386,66 @@ uses the last plausible TA − 0.5 °C if that is under 10 minutes old, and othe
 temperature. A value outside the range is never sent: with none of the three available, the report
 is skipped.
 
+### Read E8 numbers (Normal and HM)
+
+Units also answer a second set of numbers, called E8 here after the byte that marks them. A `sensors:`
+entry reads one with `source: e8` (the indoor unit) or `source: outdoor_e8` (the outdoor unit, through the
+indoor one). For example how hard the indoor unit is calling for heat or cooling, from 0 (not calling) to 15,
+seen only on a u-series VRF system:
+
+```yaml
+    sensors:
+      - source: e8
+        address: 0x94
+        interval: 60s
+        valid_range: { min: 0, max: 15 }
+        sensor:
+          name: "Call Level"
+          accuracy_decimals: 0
+          state_class: measurement
+          icon: mdi:gauge
+          filters:
+            - timeout: 3min        # unknown if it stops answering
+```
+
+An answer has up to six bytes, and an entry can take some of them:
+
+```yaml
+      - source: outdoor_e8
+        address: 0x3A
+        first_byte: 0              # the answer is six bytes; use the first two
+        byte_count: 2
+        scale: div10
+        interval: 60s
+        sensor:
+          name: "Compressor Speed E8"
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `source` | `monitor` | `monitor` (a service monitor code, above), `e8` or `outdoor_e8`. |
+| `first_byte` | `0` | E8 only: the first byte to use, 0 to 5. |
+| `byte_count` | the whole answer | E8 only: how many bytes, 1 to 4. An answer longer than 4 bytes needs it. |
+
+- **Values** are unsigned, high byte first. They are published as a float, so a four-byte counter above
+  16,777,216 loses its last digits.
+- **`scale`** takes the same names and factors as above; without it you get the raw value. There is no
+  built-in table of E8 numbers, because most meanings are still inferred. `scale: temperature` is a
+  different formula here and uses one byte: raw / 2 − 24 °C up to 160, raw − 104 °C above.
+- **An answer that doesn't fit the entry** isn't published. It is logged once per entry.
+- **Several entries may use one number** with different bytes: one answer updates them all.
+- **Same queue as the monitor codes:** one question at a time, at least 2 s apart, in turn (up to 32
+  waiting), with the same pause after "busy", the same 30-minute back-off after three "not available", and
+  nothing during a setting session, a power restore or a monitor scan, or when read-only.
+- **`frame_format`** must be `auto`, `normal` or `hm`. With `auto`, the first question waits until the bus is
+  identified.
+- **Don't also ask E8 numbers from a lambda** on the same board. An answer doesn't say which number it is
+  for, so if both have a question waiting, the answers can't be told apart.
+
+Each answer is logged at DEBUG with all its bytes, for example `E8 id=0x94 raw=0F` or
+`Outdoor E8 id=0x19 raw=00000465`. The frames are in
+[docs/frame_formats.md](docs/frame_formats.md#e8-reads-indoor-and-outdoor).
+
 ### Scan every monitor code (Normal and HM)
 
 To find out which monitor codes your system answers, add a `monitor_scan:` block. Pressing its

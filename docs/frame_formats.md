@@ -696,6 +696,63 @@ MMK-UB service manual and the MMD-UB installation, operation and maintenance man
 The frames are captured. `A2` and `A3` have the same meaning as the status byte in `1A` monitor
 replies; reading `A3` as busy is inferred.
 
+### E8 reads, indoor and outdoor
+
+Read-only questions about one number, marked by the byte `E8`. A `sensors:` entry with `source: e8` or
+`source: outdoor_e8` asks them (see the [README](../README.md#read-e8-numbers-normal-and-hm)). The numbers
+are not monitor codes: the same number means different things in each.
+
+**Questions,** from the board at `41` to unit `00`:
+
+| | Classic | HM |
+|---|---|---|
+| Indoor `94` | `41 00 15 06 08 E8 00 01 00 94 27` | `A0 00 15 0B 00 00 41 08 00 00 E8 00 01 00 94 0A 80` |
+| Outdoor `47` | `41 00 17 09 08 80 EF 00 E8 00 00 00 47 97` | `A0 00 17 0F 00 00 41 08 00 00 80 00 EF 00 E8 00 00 00 47 C8 39` |
+| Outdoor `19` | `41 00 17 09 08 80 EF 00 E8 00 00 00 19 C9` | `A0 00 17 0F 00 00 41 08 00 00 80 00 EF 00 E8 00 00 00 19 73 C2` |
+
+- The outdoor question goes to the indoor unit, which relays it, like a monitor query. It has nine data
+  bytes, one more than a monitor query.
+- The three bytes before the number are always `00 01 00` indoors and `00 00 00` outdoors. The component
+  never sends anything else there, and never asks for number `FF`.
+- **Captured:** the indoor question in both framings and the outdoor one in HM, which units answer.
+- **Not yet confirmed:** the classic outdoor question. It is calculated from the HM one and has probably
+  never been sent to a unit.
+
+**Answers,** from unit `00` to the board at `41`:
+
+| | Classic | HM |
+|---|---|---|
+| Indoor, one byte `0F` | `00 41 18 06 80 E8 00 01 00 0F 39` | `A0 00 18 0B 00 08 00 00 41 00 E8 00 01 00 0F A9 73` |
+| Indoor, two bytes `02 00` | `00 41 18 07 80 E8 00 01 00 02 00 35` | `A0 00 18 0C 00 08 00 00 41 00 E8 00 01 00 02 00 E9 8E` |
+| Indoor, not available | `00 41 18 04 80 A2 00 E8 97` | `A0 00 18 09 00 08 00 00 41 00 A2 00 E8 FD 04` |
+| Indoor, busy | `00 41 18 04 80 A3 00 E8 96` | `A0 00 18 09 00 08 00 00 41 00 A3 00 E8 A7 D8` |
+| Outdoor, one byte `43` | `00 41 1A 09 80 EF 80 00 E8 00 00 00 43 16` | `A0 00 1A 0F 00 08 00 00 41 00 EF 00 80 00 E8 00 00 00 43 7F B2` |
+| Outdoor, four bytes `00 00 04 65` | `00 41 1A 0C 80 EF 80 00 E8 00 00 00 00 00 04 65 31` | `A0 00 1A 12 00 08 00 00 41 00 EF 00 80 00 E8 00 00 00 00 00 04 65 24 0D` |
+| Outdoor, six bytes `00 F1 00 00 00 00` | `00 41 1A 0E 80 EF 80 00 E8 00 00 00 00 F1 00 00 00 00 A3` | `A0 00 1A 14 00 08 00 00 41 00 EF 00 80 00 E8 00 00 00 00 F1 00 00 00 00 BE C8` |
+| Outdoor, not available | `00 41 1A 07 80 EF 80 00 A2 00 E8 F9` | `A0 00 1A 0D 00 08 00 00 41 00 EF 00 80 00 A2 00 E8 A1 B9` |
+
+The layouts come from captures; most of these exact frames are calculated from them. **Inferred:** the two
+outdoor "not available" frames, from the monitor form. The component accepts every answer in either framing.
+
+**The answer never says which number it is for.** So the component has one question outstanding at a time,
+of any kind, and takes an answer only if it comes from its master and matches the question's kind:
+
+| Outstanding question | Message type | Marker |
+|---|---|---|
+| Monitor code | `1A` | `2C` |
+| Indoor E8 | `18` | `E8 00 01 00` |
+| Outdoor E8 | `1A` | `E8 00 00 00` |
+
+- An E8 answer must also be addressed to the board, in classic too: wired remotes ask E8 questions.
+- Anything with another marker is ignored, and the question goes on waiting. `A2` and `A3` usually name what
+  they refuse (`A2 00 E8`, `A2 00 2C`), and that has to match as well. A classic monitor refusal can end at
+  the `A2`: it counts against the outstanding question if that is answered by a `1A`.
+- **Limit:** if a lambda sends its own E8 question while the component has one waiting, the two answers
+  can't be told apart. A board should use one or the other.
+
+**Temperatures** (`scale: temperature`) are one byte: raw / 2 − 24 °C up to 160 (`A0`, 56 °C), and
+raw − 104 °C above (161 is 57 °C).
+
 ### Call level (`E8 … 94`)
 
 A read-only question: how hard the indoor unit is calling for heat or cooling. The answer is a level

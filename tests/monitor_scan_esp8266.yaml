@@ -37,3 +37,26 @@ climate:
       button: Scan Monitor Codes
       stop_button: Stop Monitor Scan
       progress: Monitor Scan Progress
+    # One entry of each source.
+    sensors:
+      - address: 0x68
+        interval: 60s
+        sensor:
+          name: Compressor Speed
+      - source: e8
+        address: 0x94
+        interval: 60s
+        valid_range: {min: 0, max: 15}
+        sensor:
+          name: Call Level
+          accuracy_decimals: 0
+          filters:
+            - timeout: 3min
+      - source: outdoor_e8
+        address: 0x3A
+        first_byte: 0
+        byte_count: 2
+        scale: div10
+        interval: 60s
+        sensor:
+          name: Compressor Speed E8

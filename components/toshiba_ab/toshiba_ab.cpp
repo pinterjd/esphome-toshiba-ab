@@ -1416,9 +1416,12 @@ bool ToshibaAbClimate::is_tu2c_registration_query_(const DataFrame &frame) const
 }
 
 void ToshibaAbClimate::add_polled_sensor(uint8_t id, float scale, uint32_t interval_ms, sensor::Sensor *sensor,
-                                         uint8_t mode) {
+                                         uint8_t mode, ReadSource source, uint8_t first_byte, uint8_t byte_count) {
   const size_t sensor_index = this->polled_sensors_.size();
   PolledSensor ps{id, static_cast<MonitorScale>(mode), {}, scale, interval_ms, sensor};
+  ps.source = source;
+  ps.first_byte = first_byte;
+  ps.byte_count = byte_count;
   this->polled_sensors_.push_back(ps);
 
   // Schedule this sensor's periodic query.
@@ -1433,9 +1436,9 @@ void ToshibaAbClimate::add_polled_sensor(uint8_t id, float scale, uint32_t inter
   // swamp the bus or the API connection.
   if (interval_ms > 0) {
     const uint32_t first_poll_delay_ms = 15000 + static_cast<uint32_t>(sensor_index) * 2000;
-    this->set_timeout(first_poll_delay_ms, [this, id, interval_ms]() {
-      this->enqueue_sensor_query_(id);
-      this->set_interval(interval_ms, [this, id]() { this->enqueue_sensor_query_(id); });
+    this->set_timeout(first_poll_delay_ms, [this, id, source, interval_ms]() {
+      this->enqueue_sensor_query_(id, source);
+      this->set_interval(interval_ms, [this, id, source]() { this->enqueue_sensor_query_(id, source); });
     });
   }
   
@@ -1445,22 +1448,23 @@ void ToshibaAbClimate::add_polled_sensor(uint8_t id, float scale, uint32_t inter
 }
 
 // Back-off state of a monitor code: TA (0x02) has its own, other codes use
-// their first `sensors:` entry. nullptr for an unconfigured code.
-MonitorBackoff *ToshibaAbClimate::monitor_backoff_(uint8_t id) {
-  if (id == 0x02)
+// their first `sensors:` entry, as E8 numbers do. nullptr for an unconfigured code.
+MonitorBackoff *ToshibaAbClimate::monitor_backoff_(uint8_t id, ReadSource source) {
+  if (id == 0x02 && source == ReadSource::MONITOR)
     return &this->intake_air_backoff_;
   for (auto &ps : this->polled_sensors_) {
-    if (ps.id == id)
+    if (ps.is(id, source))
       return &ps.backoff;
   }
   return nullptr;
 }
 
-bool ToshibaAbClimate::enqueue_sensor_query_(uint8_t id) {
+bool ToshibaAbClimate::enqueue_sensor_query_(uint8_t id, ReadSource source) {
   if (this->read_only_) return false;
 #ifdef USE_TOSHIBA_AB_MONITOR_SCAN
   if (this->scan_.active) return false;  // regular polling is paused during a scan
 #endif
+  if (source != ReadSource::MONITOR && this->e8_refused_()) return false;
   // 0xFF clears the outdoor unit's check code on an HM bus: never poll it.
   if (id == MONITOR_CODE_CLEAR_CHECK_CODE && this->data_reader.frame_format() == FrameFormat::HM) {
     ESP_LOGW(TAG, "Monitor code 0xFF clears the outdoor unit's check code; not queried");
@@ -1468,14 +1472,15 @@ bool ToshibaAbClimate::enqueue_sensor_query_(uint8_t id) {
   }
 
   // A code that keeps answering A2 is asked at most every 30 minutes.
-  MonitorBackoff *backoff = this->monitor_backoff_(id);
+  MonitorBackoff *backoff = this->monitor_backoff_(id, source);
   if (backoff != nullptr && backoff->misses >= MONITOR_BACKOFF_MISSES) {
     const uint32_t now = millis();
     if (now - backoff->last_poll_ms < MONITOR_BACKOFF_INTERVAL_MS) return false;
     backoff->last_poll_ms = now;
   }
 
-  if (this->sensor_query_outstanding_ && this->last_sensor_query_id_ == id) return false;
+  if (this->sensor_query_outstanding_ && this->last_sensor_query_id_ == id &&
+      this->last_sensor_query_source_ == source) return false;
   if (this->pending_count_ >= MAX_PENDING_SENSOR_QUERIES) {
     ESP_LOGW(TAG, "Sensor query queue full; dropping query for 0x%02X", id);
     return false;
@@ -1483,15 +1488,59 @@ bool ToshibaAbClimate::enqueue_sensor_query_(uint8_t id) {
   // Skip if this sensor is already pending — the next interval will retry.
   constexpr uint8_t mask = MAX_PENDING_SENSOR_QUERIES - 1;
   for (uint8_t i = 0; i < this->pending_count_; i++) {
-    if (this->pending_sensor_queries_[(this->pending_head_ + i) & mask] == id) return false;
+    const uint8_t slot = (this->pending_head_ + i) & mask;
+    if (this->pending_sensor_queries_[slot] == id && this->pending_sources_[slot] == source) return false;
   }
   const uint8_t tail = (this->pending_head_ + this->pending_count_) & mask;
   this->pending_sensor_queries_[tail] = id;
+  this->pending_sources_[tail] = source;
   this->pending_count_++;
   return true;
 }
 
-void ToshibaAbClimate::send_sensor_query(uint8_t sensor_id) {
+// E8 is asked on classic and HM buses only. True once the bus has turned out
+// to be another kind; false while frame_format: auto is still open.
+bool ToshibaAbClimate::e8_refused_() {
+  const FrameFormat format = this->data_reader.frame_format();
+  if (!this->frame_format_confirmed_ || format == FrameFormat::NORMAL || format == FrameFormat::HM) return false;
+  if (!this->e8_refused_logged_) {
+    this->e8_refused_logged_ = true;
+    ESP_LOGW(TAG, "sensors: E8 entries need a classic (Normal) or HM bus; they are not read on this one");
+  }
+  return true;
+}
+
+// The three bytes before the number are fixed, 00 01 00 indoors and 00 00 00
+// outdoors: nothing else has been tried. The indoor question is
+// send_read_block()'s, built here to keep a second DataFrame off the stack.
+void __attribute__((noinline)) ToshibaAbClimate::send_e8_query_(uint8_t id, ReadSource source) {
+  this->last_sensor_query_id_ = id;
+  this->last_sensor_query_source_ = source;
+  this->sensor_query_outstanding_ = true;
+  this->last_sensor_query_ms_ = millis();
+  DataFrame cmd{};
+  if (source == ReadSource::E8) {
+    const uint8_t tail[] = {0x00, 0x01, 0x00, id};
+    write_read_envelope(&cmd, this->remote_address_, this->master_address_, this->command_mode_read_, MARKER_E8, tail,
+                        sizeof(tail));
+  } else {
+    cmd.source = this->remote_address_;
+    cmd.dest = this->master_address_;
+    cmd.opcode1 = OPCODE_SENSOR_QUERY;
+    cmd.data_length = 9;  // one more than a monitor query
+    const uint8_t payload[] = {this->command_mode_read_, 0x80, 0xEF, 0x00, MARKER_E8, 0x00, 0x00, 0x00, id};
+    std::memcpy(cmd.data, payload, sizeof(payload));
+    cmd.data[cmd.data_length] = cmd.calculate_crc();
+  }
+  this->send_command(cmd);
+}
+
+void ToshibaAbClimate::send_sensor_query(uint8_t sensor_id, ReadSource source) {
+  if (source != ReadSource::MONITOR) {
+    this->send_e8_query_(sensor_id, source);
+    return;
+  }
+  this->last_sensor_query_source_ = source;
   if (this->data_reader.frame_format() == FrameFormat::TU2C) {
     DataFrame cmd{};
     cmd.set_tu2c(true);
@@ -1592,9 +1641,18 @@ void ToshibaAbClimate::drain_sensor_query_queue_() {
   }
 
   const uint8_t next = this->pending_sensor_queries_[this->pending_head_];
+  const ReadSource source = this->pending_sources_[this->pending_head_];
   this->pending_head_ = (this->pending_head_ + 1) & (MAX_PENDING_SENSOR_QUERIES - 1);
   this->pending_count_--;
-  this->send_sensor_query(next);
+  if (source != ReadSource::MONITOR) {
+    if (this->e8_refused_()) return;
+    if (!this->frame_format_confirmed_) {
+      // auto, bus not identified yet: to the back, so monitor codes aren't held up.
+      this->enqueue_sensor_query_(next, source);
+      return;
+    }
+  }
+  this->send_sensor_query(next, source);
 }
 
 
@@ -1623,7 +1681,7 @@ void ToshibaAbClimate::publish_polled_sensor_state_(uint8_t id, float value) {
       this->intake_air_temperature_sensor_->publish_state(value);
   }
   for (auto &ps : this->polled_sensors_) {
-    if (ps.id != id)
+    if (!ps.is(id))
       continue;
     ps.backoff.misses = 0;  // any value ends the A2 back-off
     if (ps.sensor != nullptr && this->accept_polled_value_(ps, value * ps.scale, 0, false))
@@ -1669,7 +1727,7 @@ bool ToshibaAbClimate::accept_intake_air_(float value, uint16_t raw) {
 
 // The FF E1 sentinel (HM temperature codes) and the entry's optional
 // valid_range. Logged like TA: INFO once per episode, then VERBOSE.
-bool ToshibaAbClimate::accept_polled_value_(PolledSensor &ps, float value, uint16_t raw, bool sentinel) {
+bool ToshibaAbClimate::accept_polled_value_(PolledSensor &ps, float value, uint32_t raw, bool sentinel) {
   const bool below = std::isfinite(ps.valid_min) && value < ps.valid_min;
   const bool above = std::isfinite(ps.valid_max) && value > ps.valid_max;
   if (!sentinel && !below && !above) {
@@ -1677,10 +1735,10 @@ bool ToshibaAbClimate::accept_polled_value_(PolledSensor &ps, float value, uint1
     return true;
   }
   if (!ps.rejecting) {
-    ESP_LOGI(TAG, "Sensor 0x%02X raw=0x%04X %.1f rejected: %s", ps.id, raw, value,
+    ESP_LOGI(TAG, "Sensor 0x%02X raw=0x%04X %.1f rejected: %s", ps.id, static_cast<unsigned>(raw), value,
              sentinel ? "not available (FF E1)" : "outside valid_range");
   } else {
-    ESP_LOGV(TAG, "Sensor 0x%02X raw=0x%04X rejected", ps.id, raw);
+    ESP_LOGV(TAG, "Sensor 0x%02X raw=0x%04X rejected", ps.id, static_cast<unsigned>(raw));
   }
   ps.rejecting = true;
   return false;
@@ -1703,7 +1761,7 @@ void ToshibaAbClimate::publish_hm_monitor_value_(uint8_t id, uint16_t raw) {
       this->intake_air_temperature_sensor_->publish_state(ta);
   }
   for (auto &ps : this->polled_sensors_) {
-    if (ps.id != id)
+    if (!ps.is(id))
       continue;
     ps.backoff.misses = 0;
     const MonitorScale scale =
@@ -1719,24 +1777,129 @@ void ToshibaAbClimate::publish_hm_monitor_value_(uint8_t id, uint16_t raw) {
   ESP_LOGD(TAG, "Monitor id=0x%02X raw=0x%04X (HM)", id, raw);
 }
 
+// E8 answer: 1 to 6 bytes, unsigned, high byte first. Each entry takes its own.
+void __attribute__((noinline)) ToshibaAbClimate::publish_e8_value_(uint8_t id, ReadSource source,
+                                                                   const uint8_t *bytes, uint8_t len) {
+  char hex[2 * 16 + 1] = "";
+  for (uint8_t i = 0; i < len && i < 16; i++) snprintf(hex + 2 * i, 3, "%02X", bytes[i]);
+  ESP_LOGD(TAG, "%s id=0x%02X raw=%s", read_source_log_name(source), id, hex);
+  for (auto &ps : this->polled_sensors_) {
+    if (!ps.is(id, source))
+      continue;
+    ps.backoff.misses = 0;
+    // Without byte_count: the whole answer, up to four bytes, from first_byte on.
+    const bool whole = ps.byte_count == 0;
+    const uint8_t count = !whole ? ps.byte_count : len > ps.first_byte ? len - ps.first_byte : 0;
+    if (count == 0 || ps.first_byte + count > len || (whole && len > 4)) {
+      if (!ps.misfit_warned)
+        ESP_LOGW(TAG, "%s id=0x%02X: the answer has %u bytes, which doesn't fit first_byte: %u, byte_count: %u; "
+                      "not published", read_source_log_name(source), id, len, ps.first_byte, ps.byte_count);
+      ps.misfit_warned = true;
+      continue;
+    }
+    uint32_t raw = 0;
+    for (uint8_t i = 0; i < count; i++) raw = (raw << 8) | bytes[ps.first_byte + i];
+    const float value = ps.mode == MonitorScale::TEMPERATURE ? e8_temperature(static_cast<uint8_t>(raw))
+                        : ps.mode == MonitorScale::DIV10     ? static_cast<float>(raw) / 10.0f
+                                                             : static_cast<float>(raw) * ps.scale;
+    if (this->accept_polled_value_(ps, value, raw, false) && ps.sensor != nullptr)
+      ps.sensor->publish_state(value);
+  }
+}
+
+// An 18 or 1A from the master, if it answers the outstanding E8 question:
+//   indoor   18  80 E8 00 01 00 <bytes>           80 A2|A3 00 E8
+//   outdoor  1A  80 EF 80 00 E8 00 00 00 <bytes>  80 EF 80 00 A2|A3 [00 E8]
+// It names the kind of question, never the number.
+bool __attribute__((noinline)) ToshibaAbClimate::take_e8_answer_(const DataFrame *frame) {
+  const ReadSource source = this->last_sensor_query_source_;
+  if (!this->sensor_query_outstanding_ || source == ReadSource::MONITOR ||
+      frame->opcode1 != (source == ReadSource::E8 ? OPCODE_ACK : OPCODE_SENSOR_VALUE) ||
+      frame->source != this->master_address_ || frame->dest != this->remote_address_ ||
+      frame->data[0] != this->command_mode_write_)
+    return false;
+  // From the byte that is E8, A2 or A3 on.
+  const uint8_t skip = source == ReadSource::E8 ? 1 : 4;
+  if (frame->data_length <= skip || (skip == 4 && (frame->data[1] != 0xEF || frame->data[2] != this->command_mode_write_ ||
+                                                   frame->data[3] != 0x00)))
+    return false;
+  const uint8_t *d = frame->data + skip;
+  const uint8_t len = frame->data_length - skip;
+  const uint8_t id = this->last_sensor_query_id_;
+  const bool refused = d[0] == 0xA2 || d[0] == 0xA3;
+  if (refused) {
+    // Indoors a refusal always names E8; a 1A may end at the A2.
+    if (len >= 3 ? d[1] != 0x00 || d[2] != MARKER_E8 : source == ReadSource::E8)
+      return false;
+  } else if (len < 5 || d[0] != MARKER_E8 || d[1] != 0x00 || d[2] != (source == ReadSource::E8 ? 0x01 : 0x00) ||
+             d[3] != 0x00) {
+    return false;
+  }
+  this->sensor_query_outstanding_ = false;
+  this->last_sensor_query_id_ = 0xFF;
+  if (this->setting_guard_active_()) {
+    ESP_LOGV(TAG, "%s id=0x%02X dropped during setting mode", read_source_log_name(source), id);
+  } else if (d[0] == 0xA3) {
+    this->note_monitor_busy_(id, source);
+  } else if (refused) {
+    this->note_sensor_not_available_(id, source);
+  } else {
+    this->publish_e8_value_(id, source, d + 4, len - 4);
+  }
+  return true;
+}
+
+// Every 1A from the master outside a scan. One that carries or refuses
+// something other than a monitor value is no monitor query's answer, and
+// leaves the outstanding question waiting.
+void __attribute__((noinline)) ToshibaAbClimate::process_sensor_answer_(const DataFrame *frame) {
+  if (this->take_e8_answer_(frame))
+    return;
+  const uint8_t *d = frame->data;
+  if (!this->is_dn_reply_(frame) && frame->data_length >= 5 && d[0] == this->command_mode_write_ && d[1] == 0xEF &&
+      d[2] == this->command_mode_write_ && d[3] == 0x00) {
+    const bool refused = d[4] == 0xA2 || d[4] == 0xA3;
+    const uint8_t marker = !refused ? d[4] : frame->data_length >= 7 ? d[6] : MARKER_MONITOR;
+    // An A3 can also answer a power restore, whatever it names other than E8.
+    const bool restore = this->restore_in_flight_ && d[4] == 0xA3 && marker != MARKER_E8;
+    if (marker != MARKER_MONITOR && !restore) {
+      ESP_LOGV(TAG, "0x1A with marker 0x%02X ignored: not a monitor reply", marker);
+      return;
+    }
+  }
+  if (!this->sensor_query_outstanding_ || this->last_sensor_query_source_ == ReadSource::MONITOR) {
+    this->process_sensor_value_(frame);
+    return;
+  }
+  // A monitor reply while an E8 question waits: handled as with no monitor
+  // query outstanding, and the E8 question goes on waiting.
+  const uint8_t id = this->last_sensor_query_id_;
+  this->sensor_query_outstanding_ = false;
+  this->last_sensor_query_id_ = 0xFF;
+  this->process_sensor_value_(frame);
+  this->sensor_query_outstanding_ = true;
+  this->last_sensor_query_id_ = id;
+}
+
 // An A2 reply means the unit has no reading for this ID (for example a
 // sensor the unit does not have). Nothing is published and it is not an
 // error. After MONITOR_BACKOFF_MISSES in a row the code is polled at most
 // every 30 minutes until it answers again.
-void ToshibaAbClimate::note_sensor_not_available_(uint8_t id) {
-  MonitorBackoff *backoff = this->monitor_backoff_(id);
+void ToshibaAbClimate::note_sensor_not_available_(uint8_t id, ReadSource source) {
+  const char *what = read_source_log_name(source);
+  MonitorBackoff *backoff = this->monitor_backoff_(id, source);
   if (backoff == nullptr) {
-    ESP_LOGV(TAG, "0x1A: sensor id=0x%02X not available (A2)", id);
+    ESP_LOGV(TAG, "%s id=0x%02X not available (A2)", what, id);
     return;
   }
   if (backoff->misses < UINT8_MAX)
     backoff->misses++;
   if (backoff->misses == MONITOR_BACKOFF_MISSES) {
     backoff->last_poll_ms = millis();
-    ESP_LOGI(TAG, "0x1A: sensor id=0x%02X not available (A2 %u times); polling it every %u min", id,
+    ESP_LOGI(TAG, "%s id=0x%02X not available (A2 %u times); polling it every %u min", what, id,
              MONITOR_BACKOFF_MISSES, static_cast<unsigned>(MONITOR_BACKOFF_INTERVAL_MS / 60000));
   } else {
-    ESP_LOGV(TAG, "0x1A: sensor id=0x%02X not available (A2)", id);
+    ESP_LOGV(TAG, "%s id=0x%02X not available (A2)", what, id);
   }
 }
 
@@ -2208,7 +2371,10 @@ void ToshibaAbClimate::dump_config() {
     ESP_LOGCONFIG(TAG, "    Sensor: %s", this->ext_temp_sensor_name_.c_str());
     ESP_LOGCONFIG(TAG, "    Interval: %" PRIu32 "ms", this->ext_temp_interval_ms_);
   }
-  ESP_LOGCONFIG(TAG, "  Polled sensors configured: %zu", this->polled_sensors_.size());
+  size_t sources[3] = {};
+  for (const auto &ps : this->polled_sensors_) sources[static_cast<uint8_t>(ps.source)]++;
+  ESP_LOGCONFIG(TAG, "  Polled sensors configured: %zu (monitor %zu, E8 %zu, outdoor E8 %zu)",
+                this->polled_sensors_.size(), sources[0], sources[1], sources[2]);
   ESP_LOGCONFIG(TAG, "  Connected sensor: %s", this->connected_binary_sensor_ ? "yes" : "no");
   if (this->is_estia_first_gen()) {
     LOG_TEXT_SENSOR("  ", "Pump fault code", this->fault_code_text_sensor_);
@@ -2834,6 +3000,7 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
         // ACK (maps to 0x18)
         log_data_frame("ACK", frame);
         this->handle_pending_command_ack_(frame);
+        this->take_e8_answer_(frame);
 #ifdef USE_TOSHIBA_AB_CALL_LEVEL
         this->call_level_reply_(frame);
 #endif
@@ -2993,7 +3160,7 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
             break;
           }
 #endif
-          this->process_sensor_value_(frame);
+          this->process_sensor_answer_(frame);
           break;
 
         default:
@@ -3200,7 +3367,8 @@ void ToshibaAbClimate::process_received_data_tu2c_(const struct DataFrame *frame
       const uint16_t raw = (static_cast<uint16_t>(frame->raw[6]) << 8) | frame->raw[7];
       this->publish_polled_sensor_value_(id, raw, true);
     }
-    if (dest == this->remote_address_ && id == this->last_sensor_query_id_) {
+    if (dest == this->remote_address_ && id == this->last_sensor_query_id_ &&
+        this->last_sensor_query_source_ == ReadSource::MONITOR) {
       this->sensor_query_outstanding_ = false;
       this->last_sensor_query_id_ = 0xFF;
     }
@@ -3735,7 +3903,7 @@ bool ToshibaAbClimate::receive_data_frame(const struct DataFrame *frame) {
         } else if (frame_len >= 13 && frame->raw[11] == 0x00 && frame->raw[12] == 0x2C) {
           const uint16_t value = (static_cast<uint16_t>(frame->raw[13]) << 8) | frame->raw[14];
           for (auto &polled_sensor : this->polled_sensors_) {
-            if (polled_sensor.id == sensor_id && polled_sensor.sensor != nullptr) {
+            if (polled_sensor.is(sensor_id) && polled_sensor.sensor != nullptr) {
               const float scaled = static_cast<float>(value) * polled_sensor.scale;
               polled_sensor.sensor->publish_state(scaled);
               ESP_LOGD(TAG, "0x1A sensor: id=0x%02X raw=0x%04X -> %.3f", sensor_id, value, scaled);
@@ -5968,7 +6136,7 @@ void ToshibaAbClimate::process_received_data_estia_first_gen_(const DataFrame *f
     bool published_polled_sensor = false;
     if (this->last_sensor_query_id_ != 0xFF) {
       for (auto &ps : this->polled_sensors_) {
-        if (ps.id == this->last_sensor_query_id_) {
+        if (ps.is(this->last_sensor_query_id_)) {
           // 0x5C carries signed 16-bit values; -1 C and -2 C are valid
           // temperatures and must not be treated as sentinels.
           const float sensor_value = static_cast<float>(static_cast<int16_t>(value)) * ps.scale;

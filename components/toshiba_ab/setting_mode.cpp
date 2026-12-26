@@ -230,11 +230,11 @@ void ToshibaAbClimate::setting_guard_clear_(uint32_t now, bool settled) {
 // published or counted; all monitor polling pauses for 60 s. With no
 // session cleared in the last 10 minutes it also starts the guard, which
 // then needs an exit marker or times out after 5 minutes.
-void ToshibaAbClimate::note_monitor_busy_(uint8_t id) {
+void ToshibaAbClimate::note_monitor_busy_(uint8_t id, ReadSource source) {
   const uint32_t now = millis();
   this->monitor_busy_ = true;
   this->monitor_busy_since_ms_ = now;
-  ESP_LOGD(TAG, "0x1A: sensor id=0x%02X busy (A3); monitor polling paused for %us", id,
+  ESP_LOGD(TAG, "%s id=0x%02X busy (A3); monitor polling paused for %us", read_source_log_name(source), id,
            static_cast<unsigned>(MONITOR_BUSY_BACKOFF_MS / 1000));
   if (this->setting_guard_ == SettingGuard::IDLE && this->setting_session_seen_ &&
       (!this->setting_guard_ever_cleared_ || now - this->setting_guard_cleared_ms_ >= SETTING_A3_ENTRY_COOLDOWN_MS)) {

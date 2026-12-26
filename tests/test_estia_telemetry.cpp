@@ -7138,6 +7138,8 @@ static void hm_classic_reply_checks() {
   assert(status.data_length == 4 && status.raw[6] == 0x00 && status.raw[7] == 0x71);
 }
 #include "test_hm_transmit.h"
+#include "test_monitor_session.h"
+#include "test_e8_reads.h"
 
 int main() {
   zone_mode_capability_checks();
@@ -7211,6 +7213,8 @@ int main() {
   call_level_checks();
   hm_classic_reply_checks();
   hm_transmit_checks();
+  monitor_session_checks();
+  e8_read_checks();
   // What the board does is the same whichever framing it transmits in.
   test_hm_transmit_framing = true;
   hm_registration_checks();

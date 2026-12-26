@@ -281,6 +281,23 @@ enum class MonitorScale : uint8_t {
   MUL100,       // raw * 100
 };
 
+// What a `sensors:` entry reads. A question is a source and a number: the
+// numbers of the sources overlap and mean different things.
+enum class ReadSource : uint8_t {
+  MONITOR = 0,  // 17 .. 2C 08 00 <n>, answered by 1A with marker 2C
+  E8,           // 15 .. E8 00 01 00 <n>, answered by 18
+  OUTDOOR_E8,   // 17 .. E8 00 00 00 <n>, answered by 1A with marker E8
+};
+constexpr uint8_t MARKER_MONITOR = 0x2C;
+constexpr uint8_t MARKER_E8 = 0xE8;
+
+inline const char *read_source_log_name(ReadSource source) {
+  return source == ReadSource::E8 ? "E8" : source == ReadSource::OUTDOOR_E8 ? "Outdoor E8" : "0x1A: sensor";
+}
+
+// `scale: temperature` of an E8 entry: one byte, in °C.
+inline float e8_temperature(uint8_t raw) { return raw <= 160 ? raw / 2.0f - 24.0f : raw - 104.0f; }
+
 // Back-off for a monitor code that keeps answering A2 ("not available").
 struct MonitorBackoff {
   uint8_t misses{0};       // consecutive A2 replies (saturating)
@@ -297,6 +314,12 @@ struct PolledSensor {
   float valid_min{NAN};           // optional valid_range (published units); NAN: open
   float valid_max{NAN};
   bool rejecting{false};  // a rejection was logged at INFO in this episode
+  ReadSource source{ReadSource::MONITOR};
+  uint8_t first_byte{0};  // E8: which bytes of the answer; count 0: all of it
+  uint8_t byte_count{0};
+  bool misfit_warned{false};  // an answer that didn't fit was logged
+
+  bool is(uint8_t number, ReadSource from = ReadSource::MONITOR) const { return id == number && source == from; }
 };
 
 // HM monitor temperature codes answer FF E1 (-31 °F) when the unit has no
@@ -1823,10 +1846,11 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   // AC sensors polling ************************************
 
   void set_current_sensor(sensor::Sensor *s) { current_sensor_ = s; } // Sensor for current, x10 A
-  void send_sensor_query(uint8_t sensor_id); // Send sensor query for a specific sensor ID
+  void send_sensor_query(uint8_t sensor_id, ReadSource source = ReadSource::MONITOR); // Send sensor query for a specific sensor ID
   // `mode` is a MonitorScale (HM only); `scale` is the numeric factor other
   // formats apply, and HM applies on top of the AUTO scale.
-  void add_polled_sensor(uint8_t id, float scale, uint32_t interval_ms, sensor::Sensor *sensor, uint8_t mode = 0);
+  void add_polled_sensor(uint8_t id, float scale, uint32_t interval_ms, sensor::Sensor *sensor, uint8_t mode = 0,
+                         ReadSource source = ReadSource::MONITOR, uint8_t first_byte = 0, uint8_t byte_count = 0);
 
 //*************************************
   bool control_vent(bool state);
@@ -1964,7 +1988,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void setting_guard_status_seen_();
   void setting_guard_tick_(uint32_t now);
   void setting_guard_clear_(uint32_t now, bool settled);
-  void note_monitor_busy_(uint8_t id);
+  void note_monitor_busy_(uint8_t id, ReadSource source = ReadSource::MONITOR);
 
 #ifdef USE_TOSHIBA_AB_CALL_LEVEL
   // Call level (call_level.cpp), Normal/HM only.
@@ -2225,6 +2249,14 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   uint8_t remote_error_autoreset_attempts_{0};
   bool remote_error_autoreset_give_up_logged_{false};
 
+  // E8 reads: the question, and the master's 18 and 1A frames, before
+  // process_sensor_value_() sees a 1A.
+  void send_e8_query_(uint8_t id, ReadSource source);
+  void process_sensor_answer_(const DataFrame *frame);
+  bool take_e8_answer_(const DataFrame *frame);
+  void publish_e8_value_(uint8_t id, ReadSource source, const uint8_t *bytes, uint8_t len);
+  bool e8_refused_();
+  bool e8_refused_logged_{false};
   // rx handler for 0x1A (sensor) replies (called from process_received_data)
   void process_sensor_value_(const DataFrame *frame);
   void publish_dhw_current_temperature_(float temperature);
@@ -2234,7 +2266,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void publish_polled_sensor_value_(uint8_t id, uint16_t raw, bool signed_value = false);
   void publish_polled_sensor_state_(uint8_t id, float value);
   void publish_hm_monitor_value_(uint8_t id, uint16_t raw);
-  MonitorBackoff *monitor_backoff_(uint8_t id);
+  MonitorBackoff *monitor_backoff_(uint8_t id, ReadSource source = ReadSource::MONITOR);
   MonitorBackoff intake_air_backoff_;
   float intake_air_valid_min_{0.0f};
   float intake_air_valid_max_{45.0f};
@@ -2242,14 +2274,14 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   uint32_t intake_air_good_ms_{0};  // when intake_air_temperature_ was accepted
   bool intake_air_rejecting_{false};
   bool accept_intake_air_(float value, uint16_t raw);
-  bool accept_polled_value_(PolledSensor &ps, float value, uint16_t raw, bool sentinel);
+  bool accept_polled_value_(PolledSensor &ps, float value, uint32_t raw, bool sentinel);
   // A 0x1A with status 0x14 answers an outdoor DN (field setting) read, sent as a raw frame. It is never the
   // reply to a monitor query.
   bool is_dn_reply_(const DataFrame *frame) const {
     return frame->data_length >= 7 && frame->data[0] == this->command_mode_write_ && frame->data[1] == 0xEF &&
            frame->data[2] == this->command_mode_write_ && frame->data[3] == 0x00 && frame->data[4] == 0x14;
   }
-  void note_sensor_not_available_(uint8_t id);
+  void note_sensor_not_available_(uint8_t id, ReadSource source = ReadSource::MONITOR);
   // Sensor IDs whose "not available" (A2) reply has been logged once.
   bool always_report_temperature_{false};
   float intake_air_temperature_{NAN};
@@ -2263,6 +2295,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
 
   // Tracks the last sensor ID we queried via 0x17 (for short 0x1A replies)
   uint8_t last_sensor_query_id_{0xFF};     // 0xFF = invalid / none
+  ReadSource last_sensor_query_source_{ReadSource::MONITOR};  // valid while outstanding
   bool    sensor_query_outstanding_{false}; // true after send, cleared on reply
   uint32_t last_sensor_query_ms_{0};
   uint32_t sensor_query_timeout_ms_{2500};  // Give busy HM buses time to answer before releasing the guard.
@@ -2275,18 +2308,19 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   // (which carry no sensor ID) collide with a back-to-back set of 0x17
   // queries. Capacity is a power of two so head advancement uses a
   // bitmask instead of modulo. Fixed std::array (vs std::deque) keeps
-  // it on the object — zero heap, ~18 bytes total.
-  static constexpr size_t MAX_PENDING_SENSOR_QUERIES = 16;
+  // it on the object — zero heap, ~66 bytes total.
+  static constexpr size_t MAX_PENDING_SENSOR_QUERIES = 32;
   static_assert((MAX_PENDING_SENSOR_QUERIES & (MAX_PENDING_SENSOR_QUERIES - 1)) == 0,
                 "MAX_PENDING_SENSOR_QUERIES must be a power of two");
   std::array<uint8_t, MAX_PENDING_SENSOR_QUERIES> pending_sensor_queries_{};
+  std::array<ReadSource, MAX_PENDING_SENSOR_QUERIES> pending_sources_{};  // same slots
   uint8_t pending_head_{0};
   uint8_t pending_count_{0};
   // TX back-pressure threshold reused from the original sensor-query
   // gating; sensor queries are throttled when the write queue is this
   // deep so we don't pile commands behind a slow bus.
   static constexpr size_t WRITE_QUEUE_THROTTLE = 3;
-  bool enqueue_sensor_query_(uint8_t id);
+  bool enqueue_sensor_query_(uint8_t id, ReadSource source = ReadSource::MONITOR);
   void drain_sensor_query_queue_();
 
   // room temperature sensor reporting to AC  ******************************

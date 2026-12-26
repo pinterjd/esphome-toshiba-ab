@@ -137,6 +137,14 @@ with `tools/parse_monitor_scan.py` (`tests/test_monitor_scan_parser.py` also che
 synthetic log by itself). The host tree is compiled with `-DTOSHIBA_AB_SCAN_TEST_CLOCK`, which swaps the
 scan's clock and log sink for test ones.
 
+E8 read checks (`tests/test_e8_reads.h`) send every documented question and decode every documented answer in
+both framings, on classic and HM buses. They cover one number read from all three sources, each kind of
+question hearing each other kind of answer first, answers to another remote, from another unit, late or never
+asked for, the `A2` back-off per number and the `A3` pause for all, command ACKs while a question waits, byte
+ranges and scales, 32 waiting questions, everything that holds a question back, and `frame_format: auto`.
+`tests/test_monitor_session.h` compares a board with only monitor entries, query by query and value by value
+over 150 s, with what it did before E8 joined the queue. `tests/test_e8_config.py` checks the YAML options.
+
 Command ACK checks send a `0x11` command through the queue and confirm that both
 the two-byte `80 A1` and four-byte `80 A1 00 4C` replies complete it.
 
