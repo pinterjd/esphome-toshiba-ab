@@ -2081,6 +2081,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   bool hourly_first_{false};
   bool snapshot_bus_free_(bool rx_pending) const;
   void snapshot_tick_(uint32_t now);
+  bool scan_step_(bool bus_can_send, bool rx_pending);
 #endif
 
   // Power restore after a setting session (setting_mode.cpp).

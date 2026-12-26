@@ -4297,12 +4297,12 @@ void ToshibaAbClimate::loop() {
                              this->has_tu2c_quiet_time_elapsed_(now));
 
 #ifdef USE_TOSHIBA_AB_SNAPSHOT
-  this->snapshot_tick_(now);
-#endif
-  bool write_now = bus_can_send;
+  const bool write_now = this->scan_step_(bus_can_send, rx_pending);
+#else
 #ifdef USE_TOSHIBA_AB_MONITOR_SCAN
-  // A snapshot's question has its own, shorter, quiet time.
-  write_now |= this->monitor_scan_tick_(scan_millis(), bus_can_send, rx_pending);
+  this->monitor_scan_tick_(scan_millis(), bus_can_send);
+#endif
+  const bool write_now = bus_can_send;
 #endif
   if (write_now) {
     // Do not start a sensor reply timeout while transmission is held off.

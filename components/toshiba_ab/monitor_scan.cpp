@@ -634,6 +634,17 @@ __attribute__((noinline)) bool ToshibaAbClimate::monitor_scan_tick_(uint32_t now
   return s.kind == ScanKind::SNAPSHOT;
 }
 
+#ifdef USE_TOSHIBA_AB_SNAPSHOT
+// The engine's part of loop() with a snapshot, out of line to keep that frame
+// small. True when loop() is to write now: the bus is free by the usual rules,
+// or a snapshot's question is waiting, which has its own, shorter, quiet time.
+__attribute__((noinline)) bool ToshibaAbClimate::scan_step_(bool bus_can_send, bool rx_pending) {
+  this->snapshot_tick_(millis());
+  const bool question = this->monitor_scan_tick_(scan_millis(), bus_can_send, rx_pending);
+  return question || bus_can_send;
+}
+#endif
+
 }  // namespace toshiba_ab
 }  // namespace esphome
 
