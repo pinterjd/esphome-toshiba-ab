@@ -148,6 +148,11 @@ over 150 s, with what it did before E8 joined the queue. `tests/test_e8_config.p
 Command ACK checks send a `0x11` command through the queue and confirm that both
 the two-byte `80 A1` and four-byte `80 A1 00 4C` replies complete it.
 
+Bus simulator checks (`tests/test_bus_sim.h`) run the board's `loop()` in simulated time (the runner links
+with `-Wl,--wrap` to replace `millis()`): bytes arrive at 2400 baud, the board's own writes block and echo,
+and the unit answers what it is asked. They check that questions queued before registration stay queued and
+are each asked once afterwards, with the announce ACK and without it.
+
 ## Estia R32 telemetry
 
 Generate a host source tree and run the integration checks with ESPHome 2026.9.1

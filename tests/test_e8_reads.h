@@ -601,9 +601,10 @@ static void held_checks() {
     assert(fresh.enqueue_sensor_query_(0x94, source));
     fresh.transmit();
     assert(fresh.sent() == 0);
-    fresh.time_out();
+    assert(!fresh.sensor_query_outstanding_ && fresh.pending_count_ == 1);
     fresh.boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS * 2;
-    fresh.ask(0x94, source);
+    fresh.transmit();
+    assert(fresh.sent() == 1 && fresh.waits_for(0x94, source));
   }
 }
 

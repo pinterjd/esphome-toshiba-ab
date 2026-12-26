@@ -6784,6 +6784,7 @@ static void hm_classic_reply_checks() {
 #include "test_hm_transmit.h"
 #include "test_monitor_session.h"
 #include "test_e8_reads.h"
+#include "test_bus_sim.h"
 
 int main() {
   zone_mode_capability_checks();
@@ -6858,6 +6859,7 @@ int main() {
   hm_transmit_checks();
   monitor_session_checks();
   e8_read_checks();
+  bus_sim::first_question_checks();
   // What the board does is the same whichever framing it transmits in.
   test_hm_transmit_framing = true;
   hm_registration_checks();

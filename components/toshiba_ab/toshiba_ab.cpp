@@ -1619,6 +1619,20 @@ void ToshibaAbClimate::send_sensor_query(uint8_t sensor_id, ReadSource source) {
 }
 
 
+// The conditions under which send_command() drops a question, without its log
+// lines: the boot listening period, no address yet, and not yet registered.
+bool ToshibaAbClimate::query_send_blocked_() const {
+  if (this->read_only_) return true;
+  const FrameFormat format = this->data_reader.frame_format();
+  const bool classic = format == FrameFormat::NORMAL || format == FrameFormat::HM;
+  if ((classic || format == FrameFormat::TU2C || format == FrameFormat::ESTIA) &&
+      (this->is_initial_frame_send_block_active_(millis()) || !this->remote_address_available_))
+    return true;
+  if (this->autonomous_ && format == FrameFormat::TU2C && !this->announce_ack_received_)
+    return true;
+  return classic && this->awaiting_registration_();
+}
+
 void ToshibaAbClimate::drain_sensor_query_queue_() {
   // sensor_query_outstanding_ is cleared by process_sensor_value_() on a
   // matching reply, or by the sensor-query timeout watchdog if a reply never
@@ -1629,6 +1643,8 @@ void ToshibaAbClimate::drain_sensor_query_queue_() {
   if (this->scan_.active) return;
 #endif
   if (this->write_queue_.size() >= WRITE_QUEUE_THROTTLE) return;
+  // Before registration send_command() drops it: it waits in the queue.
+  if (this->query_send_blocked_()) return;
   // One Normal/HM query at a time, and no more often than every 1 s; none
   // during a setting session or for 60 s after an A3 (busy) reply. Pending
   // queries wait.
@@ -2597,26 +2613,7 @@ void ToshibaAbClimate::setup() {
     });
   }
   this->set_interval(1000, [this]() {
-//checks if sensor query is still outstanding every second, if there hasn't been a reply after sensor_query_timeout_ms,
-// it clears the outstanding flag so that the next sensor query can be sent
-#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
-  // The scan times its own query out.
-  if (this->sensor_query_outstanding_ && !this->scan_.active) {
-#else
-  if (this->sensor_query_outstanding_) {
-#endif
-    const uint32_t now = millis();
-    if (now - this->last_sensor_query_ms_ > this->sensor_query_timeout_ms_) {
-      this->sensor_query_outstanding_ = false;
-      this->last_sensor_query_id_     = 0xFF;
-      this->sensor_query_timeouts_++;  // optional stat
-      if (this->setting_guard_active_()) {
-        ESP_LOGV(TAG, "Sensor query timed out during setting mode");
-      } else {
-        ESP_LOGW(TAG, "Sensor query timed out; clearing outstanding flag (timeouts=%u)", this->sensor_query_timeouts_);
-      }
-    }
-  }
+    this->sensor_query_timeout_tick_();
   if (this->setting_guard_applies_())
     this->setting_mode_tick_(millis());
 #ifdef USE_TOSHIBA_AB_FUNCTIONS
@@ -2646,6 +2643,29 @@ void ToshibaAbClimate::setup() {
     this->estia_first_gen_fault_code_ = 0;
     if (this->fault_code_text_sensor_) this->fault_code_text_sensor_->publish_state("None");
     if (this->fault_active_binary_sensor_) this->fault_active_binary_sensor_->publish_state(false);
+  }
+}
+
+// Clears the outstanding flag when there has been no reply for sensor_query_timeout_ms_, so that the
+// next sensor query can be sent. From a 1 s timer.
+void ToshibaAbClimate::sensor_query_timeout_tick_() {
+#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
+  // The scan times its own query out.
+  if (this->sensor_query_outstanding_ && !this->scan_.active) {
+#else
+  if (this->sensor_query_outstanding_) {
+#endif
+    const uint32_t now = millis();
+    if (now - this->last_sensor_query_ms_ > this->sensor_query_timeout_ms_) {
+      this->sensor_query_outstanding_ = false;
+      this->last_sensor_query_id_     = 0xFF;
+      this->sensor_query_timeouts_++;  // optional stat
+      if (this->setting_guard_active_()) {
+        ESP_LOGV(TAG, "Sensor query timed out during setting mode");
+      } else {
+        ESP_LOGW(TAG, "Sensor query timed out; clearing outstanding flag (timeouts=%u)", this->sensor_query_timeouts_);
+      }
+    }
   }
 }
 

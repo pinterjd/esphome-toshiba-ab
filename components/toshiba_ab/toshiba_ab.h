@@ -2297,6 +2297,10 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   // gating; sensor queries are throttled when the write queue is this
   // deep so we don't pile commands behind a slow bus.
   static constexpr size_t WRITE_QUEUE_THROTTLE = 3;
+  // Whether send_command() would drop a question now.
+  bool query_send_blocked_() const;
+  // The 1 s timer's part: a question that got no answer is given up.
+  void sensor_query_timeout_tick_();
   bool enqueue_sensor_query_(uint8_t id, ReadSource source = ReadSource::MONITOR);
   void drain_sensor_query_queue_();
 
