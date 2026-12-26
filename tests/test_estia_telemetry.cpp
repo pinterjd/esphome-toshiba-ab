@@ -6862,6 +6862,7 @@ int main() {
   e8_read_checks();
   bus_sim::first_question_checks();
   bus_sim::watch_checks();
+  bus_sim::snapshot_checks();
   // What the board does is the same whichever framing it transmits in.
   test_hm_transmit_framing = true;
   hm_registration_checks();

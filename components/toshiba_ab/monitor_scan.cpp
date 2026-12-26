@@ -1,12 +1,16 @@
-// Monitor-code scan: asks the unit for every monitor code once (Normal/HM)
-// and logs one parseable line per code. It uses the board's ordinary monitor
-// query (send_sensor_query). Regular polling is paused while it runs; commands
-// and the board's 0x55 temperature report (without which a head raises E03)
-// still go out, ahead of the next query. Their replies are 1C/58 status and 18
-// ACK frames, never the 0x1A a scan takes. Raw frames are held. Replies do
-// not echo the code, so a reply is credited to the code in flight only while
-// a query is outstanding; a late one is dropped.
+// The scan engine: asks a run of numbers one at a time and logs one line per
+// answer. Normal/HM only. It serves
+//  - monitor_scan: every monitor code of a range (tag tcc_link.scan), and
+//  - snapshot: the listed monitor, E8 and outdoor E8 numbers, as fast as the
+//    bus allows (tag e8_scan).
+// Regular polling is paused while it runs; commands and the board's 0x55
+// temperature report (without which a head raises E03) still go out, ahead of
+// the next question. Their replies are 1C/58 status and 18 ACK frames; an 18
+// is only taken when it names E8. Raw frames are held. Replies do not echo the
+// number, so a reply is credited to the number in flight only while a question
+// is outstanding; a late one is dropped.
 #include "toshiba_ab.h"
+#include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 
 #ifdef USE_TOSHIBA_AB_MONITOR_SCAN
@@ -14,11 +18,18 @@
 #include <cinttypes>
 #include <cstdio>
 
+#ifdef USE_ESP8266
+#include <Esp.h>
+#elif defined(USE_ESP32)
+#include <esp_heap_caps.h>
+#endif
+
 namespace esphome {
 namespace toshiba_ab {
 
 static const char *const TAG = "tcc_link.climate";
 static const char *const SCAN_TAG = "tcc_link.scan";
+static const char *const LIST_TAG = "e8_scan";
 
 #ifdef TOSHIBA_AB_SCAN_TEST_CLOCK
 uint32_t g_scan_clock_ms = 0;
@@ -43,6 +54,55 @@ uint32_t g_scan_clock_ms = 0;
     ESP_LOGW(SCAN_TAG, __VA_ARGS__); \
     SCAN_CAPTURE(__VA_ARGS__); \
   } while (0)
+
+// The lines of list scans, which also reach the host tests' capture.
+#ifdef TOSHIBA_AB_SCAN_TEST_CLOCK
+#define LIST_CAPTURE(...) \
+  do { \
+    if (g_scan_log_capture != nullptr) { \
+      char capture_[200]; \
+      snprintf(capture_, sizeof(capture_), __VA_ARGS__); \
+      g_scan_log_capture->append("[e8_scan] ").append(capture_).append("\n"); \
+    } \
+  } while (0)
+#else
+#define LIST_CAPTURE(...) ((void) 0)
+#endif
+#define LIST_LOGI(...) \
+  do { \
+    ESP_LOGI(LIST_TAG, __VA_ARGS__); \
+    LIST_CAPTURE(__VA_ARGS__); \
+  } while (0)
+
+// A late indoor answer must not be taken for the next number: after a question
+// that got none, the next one waits this long (outdoor: the indoor unit relays,
+// and a shorter wait is enough). A snapshot's question is given up after the
+// reply timeout and asked once more after the retry delay.
+static constexpr uint32_t SNAPSHOT_REPLY_TIMEOUT_MS = 2500;
+static constexpr uint32_t SNAPSHOT_RETRY_MS = 1000;
+static constexpr uint32_t LATE_ANSWER_INDOOR_MS = 2500;
+static constexpr uint32_t LATE_ANSWER_OUTDOOR_MS = 1000;
+// When a retry was answered, that may have been the first attempt's answer, with
+// the retry's own still to come: longer than the 3.5 s between the two.
+static constexpr uint32_t SECOND_ANSWER_MS = 4000;
+static constexpr uint8_t SNAPSHOT_MAX_SILENT = 5;
+static constexpr uint8_t SNAPSHOT_JITTER_MS = 50;
+
+static const char *scan_name(ScanKind kind) {
+  return kind == ScanKind::SNAPSHOT ? "snapshot scan" : kind == ScanKind::E8 ? "scan E8" : "scan outdoor E8";
+}
+
+static void heap_now(unsigned &free_bytes, unsigned &largest) {
+#ifdef USE_ESP8266
+  free_bytes = ESP.getFreeHeap();
+  largest = ESP.getMaxFreeBlockSize();
+#elif defined(USE_ESP32)
+  free_bytes = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+  largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+#else
+  free_bytes = largest = 0;
+#endif
+}
 
 enum class ScanResult : uint8_t { OK, A2, A3, OTHER };
 
@@ -90,8 +150,18 @@ __attribute__((noinline)) static void log_scan_other(uint8_t code, uint32_t ms, 
     SCAN_LOGI("SCAN code=0x%02X result=other ms=%" PRIu32 " frame=%s", code, ms, hex);
 }
 
-// Why a scan cannot start now, or nullptr.
-const char *ToshibaAbClimate::monitor_scan_refusal_() const {
+bool ToshibaAbClimate::scan_fault_() const {
+  return this->hm_check_code_ > 0 || this->remote_error_active_.value_or(false);
+}
+
+bool ToshibaAbClimate::scan_not_registered_() const {
+  return this->is_initial_frame_send_block_active_(millis()) || !this->remote_address_available_ ||
+         this->awaiting_registration_();
+}
+
+// Why a scan cannot start now, or nullptr. A list scan waits for a command or a
+// power restore instead of refusing, but not for a fault.
+const char *ToshibaAbClimate::scan_refusal_(ScanKind kind) const {
   const FrameFormat format = this->data_reader.frame_format();
   if (this->scan_.active)
     return "a scan is already running";
@@ -101,10 +171,15 @@ const char *ToshibaAbClimate::monitor_scan_refusal_() const {
     return "needs a Normal or HM bus";
   if (this->setting_guard_active_())
     return "setting mode is active";
-  if (this->restore_in_flight_ || this->restore_pending_)
-    return "a power restore is pending";
-  if (!this->write_queue_.empty() || !this->raw_write_queue_.empty() || this->last_unconfirmed_command_.has_value())
-    return "a command is still being sent";
+  if (kind != ScanKind::MONITOR) {
+    if (this->scan_fault_())
+      return "a fault code is showing";
+  } else {
+    if (this->restore_in_flight_ || this->restore_pending_)
+      return "a power restore is pending";
+    if (!this->write_queue_.empty() || !this->raw_write_queue_.empty() || this->last_unconfirmed_command_.has_value())
+      return "a command is still being sent";
+  }
   if (this->is_initial_frame_send_block_active_(millis()) || !this->remote_address_available_)
     return "the board has not got a remote address yet";
   if (this->awaiting_registration_())
@@ -112,39 +187,98 @@ const char *ToshibaAbClimate::monitor_scan_refusal_() const {
   return nullptr;
 }
 
-void ToshibaAbClimate::start_monitor_scan() {
-  const char *why = this->monitor_scan_refusal_();
+// The next number of a list scan; false after the last one.
+bool ToshibaAbClimate::scan_load_(uint16_t index) {
+  MonitorScan &s = this->scan_;
+  s.index = index;
+#ifdef USE_TOSHIBA_AB_SNAPSHOT
+  if (s.kind == ScanKind::SNAPSHOT) {
+    // The monitor codes, then E8, then outdoor E8: ReadSource's order.
+    for (uint8_t source = 0; source < 3; source++) {
+      const auto &list = this->snapshot_lists_[source];
+      if (index < list.size()) {
+        s.source = static_cast<ReadSource>(source);
+        s.code = list[index];
+        return true;
+      }
+      index -= list.size();
+    }
+    return false;
+  }
+#endif
+  if (index >= s.total)
+    return false;
+  s.code = index;
+  return true;
+}
+
+void ToshibaAbClimate::start_scan_(ScanKind kind) {
+  MonitorScan &s = this->scan_;
+  const char *why = this->scan_refusal_(kind);
   if (why != nullptr) {
-    SCAN_LOGW("SCAN refused: %s", why);
-    if (!this->scan_.active) {
-      this->scan_.end = 3;
-      this->scan_.abort_reason = why;
-      this->scan_.dirty = true;
+    if (kind == ScanKind::MONITOR)
+      SCAN_LOGW("SCAN refused: %s", why);
+    else
+      LIST_LOGI("%s not started: %s", scan_name(kind), why);
+    if (!s.active) {
+      s.end = 3;
+      s.abort_reason = why;
+      s.dirty = true;
     }
     return;
   }
   const uint32_t now = scan_millis();
-  MonitorScan &s = this->scan_;
   s.ta_age_ms = this->intake_air_age_ms_();  // before s.active: the real age
+  s.kind = kind;
   s.active = true;
   s.awaiting = false;
   s.retried = false;
+  s.missed = false;
+  s.silent = 0;
   s.end = 0;
   s.abort_reason = nullptr;
-  s.code = s.first;
   s.answered = s.a2 = s.a3 = s.timeouts = s.other = 0;
   s.started_ms = now;
-  s.next_ms = now + s.spacing_ms;
   s.dirty = true;
-  // Regular polling is paused until the scan ends: drop what it had queued
-  // and forget a query that was outstanding (its reply is dropped as late).
-  this->pending_head_ = 0;
-  this->pending_count_ = 0;
-  this->sensor_query_outstanding_ = false;
-  this->last_sensor_query_id_ = 0xFF;
-  SCAN_LOGI("SCAN start first=0x%02X last=0x%02X reply_timeout=%" PRIu32 "ms spacing=%" PRIu32 "ms", s.first, s.last,
-            s.reply_timeout_ms, s.spacing_ms);
+  if (kind == ScanKind::MONITOR) {
+    s.source = ReadSource::MONITOR;
+    s.code = s.first;
+    s.index = 0;
+    s.total = s.last - s.first + 1;
+    s.next_ms = now + s.spacing_ms;
+    // Regular polling is paused until the scan ends: drop what it had queued.
+    this->pending_head_ = 0;
+    this->pending_count_ = 0;
+    SCAN_LOGI("SCAN start first=0x%02X last=0x%02X reply_timeout=%" PRIu32 "ms spacing=%" PRIu32 "ms", s.first,
+              s.last, s.reply_timeout_ms, s.spacing_ms);
+    return;
+  }
+  // A list scan leaves the queue as it is, and starts once a question that is
+  // already out has been answered or given up.
+  s.next_ms = now;
+  s.total = 0xFF;  // 00 to FE
+#ifdef USE_TOSHIBA_AB_SNAPSHOT
+  if (kind == ScanKind::SNAPSHOT) {
+    s.total = 0;
+    for (const auto &list : this->snapshot_lists_) s.total += list.size();
+  }
+#endif
+  s.mode = this->mode;
+  s.setpoint = this->target_temperature;
+  this->scan_load_(0);
+  unsigned free_bytes, largest;
+  heap_now(free_bytes, largest);
+  LIST_LOGI("start %s: heap %u free, %u largest block", scan_name(kind), free_bytes, largest);
+  this->scan_log_state_("start");
 }
+
+__attribute__((noinline)) void ToshibaAbClimate::scan_log_state_(const char *when) {
+  LIST_LOGI("%s state: mode %s, setpoint %.1f C, room %.1f C", when,
+            LOG_STR_ARG(climate::climate_mode_to_string(this->mode)), this->target_temperature,
+            this->current_temperature);
+}
+
+void ToshibaAbClimate::start_monitor_scan() { this->start_scan_(ScanKind::MONITOR); }
 
 void ToshibaAbClimate::stop_monitor_scan() {
   if (!this->scan_.active) {
@@ -154,64 +288,174 @@ void ToshibaAbClimate::stop_monitor_scan() {
   this->monitor_scan_abort_("stopped");
 }
 
+// The end of a list scan: `why` is nullptr when it ran to the last number.
+__attribute__((noinline)) void ToshibaAbClimate::scan_finish_list_(const char *why) {
+  MonitorScan &s = this->scan_;
+  const unsigned asked = s.answered + s.a2 + s.a3 + s.timeouts;
+  unsigned free_bytes, largest;
+  heap_now(free_bytes, largest);
+  LIST_LOGI("end %s: asked %u, value %u, not available %u, busy %u, no answer %u, %s%s; %" PRIu32
+            " s; heap %u free, %u largest block",
+            scan_name(s.kind), asked, s.answered, s.a2, s.a3, s.timeouts, why == nullptr ? "complete" : "stopped: ",
+            why == nullptr ? "" : why, (scan_millis() - s.started_ms + 500) / 1000, free_bytes, largest);
+  this->scan_log_state_("end");
+}
+
+// The scan is over (s.end says how): polling resumes.
+void ToshibaAbClimate::scan_close_(uint8_t end, const char *why) {
+  MonitorScan &s = this->scan_;
+  s.active = false;
+  this->intake_air_good_ms_ = millis() - s.ta_age_ms;
+  if (s.awaiting) {
+    s.awaiting = false;
+    this->sensor_query_outstanding_ = false;
+    this->last_sensor_query_id_ = 0xFF;
+  }
+  s.end = end;
+  s.abort_reason = why;
+  s.dirty = true;
+}
+
 void ToshibaAbClimate::monitor_scan_abort_(const char *reason) {
   MonitorScan &s = this->scan_;
   if (!s.active)
     return;
   const uint32_t now = scan_millis();
-  s.active = false;
-  this->intake_air_good_ms_ = millis() - s.ta_age_ms;
-  s.awaiting = false;
-  s.end = 2;
-  s.abort_reason = reason;
-  s.dirty = true;
-  this->sensor_query_outstanding_ = false;
-  this->last_sensor_query_id_ = 0xFF;
+  this->scan_close_(2, reason);
+  if (s.kind != ScanKind::MONITOR) {
+    this->scan_finish_list_(reason);
+    return;
+  }
   SCAN_LOGW("SCAN aborted reason=\"%s\" code=0x%02X answered=%u a2=%u a3=%u timeout=%u other=%u elapsed=%" PRIu32 "s",
             reason, s.code, s.answered, s.a2, s.a3, s.timeouts, s.other, (now - s.started_ms) / 1000);
 }
 
-// A code is finished (its line logged): move to the next or end the scan.
-void ToshibaAbClimate::monitor_scan_finish_code_(uint32_t now) {
+// A number is finished (its line logged): move to the next or end the scan.
+void ToshibaAbClimate::monitor_scan_finish_code_(uint32_t now, bool busy, bool answered) {
   MonitorScan &s = this->scan_;
   s.awaiting = false;
   s.retried = false;
   this->sensor_query_outstanding_ = false;
   this->last_sensor_query_id_ = 0xFF;
-  if (s.code == s.last) {
-    s.active = false;
-    this->intake_air_good_ms_ = millis() - s.ta_age_ms;
-    s.end = 1;
-    s.dirty = true;
-    SCAN_LOGI("SCAN done answered=%u a2=%u a3=%u timeout=%u other=%u elapsed=%" PRIu32 "s", s.answered, s.a2, s.a3,
-              s.timeouts, s.other, (now - s.started_ms) / 1000);
+  if (s.kind == ScanKind::MONITOR) {
+    if (s.code == s.last) {
+      this->scan_close_(1, nullptr);
+      SCAN_LOGI("SCAN done answered=%u a2=%u a3=%u timeout=%u other=%u elapsed=%" PRIu32 "s", s.answered, s.a2, s.a3,
+                s.timeouts, s.other, (now - s.started_ms) / 1000);
+      return;
+    }
+    s.index++;
+    s.code++;
+    s.next_ms = now + s.spacing_ms;
     return;
   }
-  s.code++;
-  s.next_ms = now + s.spacing_ms;
+  uint32_t gap = s.kind != ScanKind::SNAPSHOT ? s.spacing_ms : busy ? SNAPSHOT_RETRY_MS : 0;
+  if (s.missed)
+    gap = std::max(gap, answered ? SECOND_ANSWER_MS
+                        : s.source == ReadSource::OUTDOOR_E8 ? LATE_ANSWER_OUTDOOR_MS
+                                                             : LATE_ANSWER_INDOOR_MS);
+  s.missed = false;
+  s.next_ms = now + gap;
+  if (!this->scan_load_(s.index + 1)) {
+    this->scan_close_(1, nullptr);
+    this->scan_finish_list_(nullptr);
+  }
 }
 
-// A 0x1A reply while a scan runs. Returns true: the scan consumes every 0x1A,
-// so nothing reaches the regular monitor (no publish, no A2 back-off, no A3
-// pause).
-__attribute__((noinline)) bool ToshibaAbClimate::monitor_scan_reply_(const DataFrame *frame) {
+// An answer to the list scan's question, already checked to be one.
+__attribute__((noinline)) void ToshibaAbClimate::scan_answer_(ReadStatus status, const uint8_t *bytes, uint8_t len) {
   MonitorScan &s = this->scan_;
-  if (frame == nullptr || frame->source != this->master_address_ || frame->dest != this->remote_address_) {
+  const uint32_t now = scan_millis();
+  s.awaiting = false;
+  this->sensor_query_outstanding_ = false;
+  this->last_sensor_query_id_ = 0xFF;
+  if (status == ReadStatus::BUSY && !s.retried) {
+    s.retried = true;
+    s.next_ms = now + (s.kind == ScanKind::SNAPSHOT ? SNAPSHOT_RETRY_MS : MONITOR_SCAN_A3_RETRY_MS);
+    return;
+  }
+  log_read_line(LIST_TAG, s.source, s.code, status, bytes, len);
+  if (status == ReadStatus::VALUE)
+    s.answered++;
+  else if (status == ReadStatus::NOT_AVAILABLE)
+    s.a2++;
+  else
+    s.a3++;
+  s.silent = 0;
+  this->monitor_scan_finish_code_(now, status == ReadStatus::BUSY, true);
+}
+
+__attribute__((noinline)) void ToshibaAbClimate::scan_no_answer_(uint32_t now) {
+  MonitorScan &s = this->scan_;
+  if (s.kind == ScanKind::MONITOR) {
+    s.timeouts++;
+    if (s.retried)
+      SCAN_LOGI("SCAN code=0x%02X result=timeout ms=%" PRIu32 " retried=1", s.code, now - s.query_ms);
+    else
+      SCAN_LOGI("SCAN code=0x%02X result=timeout ms=%" PRIu32, s.code, now - s.query_ms);
+    this->monitor_scan_finish_code_(now);
+    return;
+  }
+  s.missed = true;
+  if (s.kind == ScanKind::SNAPSHOT && !s.retried) {
+    s.retried = true;
+    s.awaiting = false;
+    this->sensor_query_outstanding_ = false;
+    this->last_sensor_query_id_ = 0xFF;
+    s.next_ms = now + SNAPSHOT_RETRY_MS;
+    return;
+  }
+  log_read_line(LIST_TAG, s.source, s.code, ReadStatus::NO_ANSWER, nullptr, 0);
+  s.timeouts++;
+  s.silent++;
+  this->monitor_scan_finish_code_(now);
+  if (s.active && s.kind == ScanKind::SNAPSHOT && s.silent >= SNAPSHOT_MAX_SILENT)
+    this->monitor_scan_abort_("no answer 5 times in a row");
+}
+
+// A 0x1A reply while a scan runs. The scan consumes every 0x1A, so nothing
+// reaches the regular monitor (no publish, no A2 back-off, no A3 pause),
+// except the answer to a question that was already out when a list scan began.
+__attribute__((noinline)) void ToshibaAbClimate::monitor_scan_reply_(const DataFrame *frame) {
+  MonitorScan &s = this->scan_;
+  if (frame == nullptr)
+    return;
+  if (!s.awaiting && this->sensor_query_outstanding_) {
+    this->process_sensor_answer_(frame);
+    return;
+  }
+  if (frame->source != this->master_address_ || frame->dest != this->remote_address_) {
     ESP_LOGV(SCAN_TAG, "0x1A not for this board ignored during scan");
-    return true;
+    return;
   }
   if (this->is_dn_reply_(frame)) {
     ESP_LOGV(SCAN_TAG, "0x1A DN read reply ignored during scan");
-    return true;
+    return;
   }
   if (!s.awaiting) {
-    ESP_LOGV(SCAN_TAG, "Late or unsolicited 0x1A reply dropped (next query is code 0x%02X)", s.code);
-    return true;
+    ESP_LOGV(SCAN_TAG, "Late or unsolicited 0x1A reply dropped (next query is 0x%02X)", s.code);
+    return;
+  }
+  if (s.source != ReadSource::MONITOR) {
+    this->take_e8_answer_(frame);
+    return;
   }
   const uint32_t now = scan_millis();
   const uint32_t ms = now - s.query_ms;
   const bool wrapped = frame->is_hm_wrapped();
   const ScanReply reply = decode_scan_reply(frame, this->command_mode_write_);
+  if (s.kind != ScanKind::MONITOR) {
+    // Anything that is no monitor answer leaves the question waiting.
+    const uint8_t *d = frame->data;
+    if (reply.result == ScanResult::A2)
+      this->scan_answer_(ReadStatus::NOT_AVAILABLE, nullptr, 0);
+    else if (reply.result == ScanResult::A3)
+      this->scan_answer_(ReadStatus::BUSY, nullptr, 0);
+    else if (frame->data_length >= 7 && d[0] == this->command_mode_write_ && d[1] == 0xEF &&
+             d[2] == this->command_mode_write_ && d[3] == 0x00 && d[4] == MARKER_MONITOR)
+      this->scan_answer_(ReadStatus::VALUE, d + 5, frame->data_length - 5);
+    return;
+  }
   switch (reply.result) {
     case ScanResult::A3:
       if (!s.retried) {
@@ -223,7 +467,7 @@ __attribute__((noinline)) bool ToshibaAbClimate::monitor_scan_reply_(const DataF
         this->last_sensor_query_id_ = 0xFF;
         ESP_LOGD(SCAN_TAG, "Code 0x%02X busy (A3); retrying in %us", s.code,
                  static_cast<unsigned>(MONITOR_SCAN_A3_RETRY_MS / 1000));
-        return true;
+        return;
       }
       s.a3++;
       SCAN_LOGI("SCAN code=0x%02X result=a3 ms=%" PRIu32 " retried=1", s.code, ms);
@@ -248,73 +492,140 @@ __attribute__((noinline)) bool ToshibaAbClimate::monitor_scan_reply_(const DataF
       break;
   }
   this->monitor_scan_finish_code_(now);
-  return true;
 }
 
-void ToshibaAbClimate::monitor_scan_publish_progress_(const char *text) {
-  if (this->scan_progress_ != nullptr)
-    this->scan_progress_->publish_state(text);
+__attribute__((noinline)) void ToshibaAbClimate::monitor_scan_publish_progress_() {
+  if (this->scan_progress_ == nullptr)
+    return;
+  const MonitorScan &s = this->scan_;
+  char text[48];
+  if (!s.active) {
+    if (s.end == 1)
+      snprintf(text, sizeof(text), "done: %u answered", s.answered);
+    else if (s.end == 3)
+      snprintf(text, sizeof(text), "refused: %s", s.abort_reason);
+    else
+      snprintf(text, sizeof(text), "aborted: %s", s.abort_reason != nullptr ? s.abort_reason : "unknown");
+  } else if (s.kind == ScanKind::MONITOR) {
+    snprintf(text, sizeof(text), "0x%02X/0x%02X", s.awaiting ? s.code : s.first, s.last);
+  } else {
+    snprintf(text, sizeof(text), "%s %u/%u", s.kind == ScanKind::SNAPSHOT ? "snapshot" : scan_name(s.kind) + 5,
+             s.index + 1u, s.total);
+  }
+  this->scan_progress_->publish_state(text);
 }
+
+#ifdef USE_TOSHIBA_AB_SNAPSHOT
+// May a snapshot's question go now? Quiet is counted from the last byte heard,
+// not the last complete frame, and a little at random is added for each
+// question, so two boards don't keep starting together.
+bool ToshibaAbClimate::snapshot_bus_free_(bool rx_pending) const {
+  const uint32_t now = millis();
+  if (rx_pending || this->data_reader.half_received() || this->is_initial_frame_send_block_active_(now) ||
+      this->is_master_keepalive_silence_active_(now))
+    return false;
+  const uint32_t quiet = this->snapshot_quiet_ms_ + this->scan_.jitter_ms;
+  return now - this->last_rx_byte_ms_ >= quiet && now - this->last_sent_frame_millis_ >= quiet;
+}
+
+// From loop(): the switch's turns, the first not before 2 minutes after boot.
+__attribute__((noinline)) void ToshibaAbClimate::snapshot_tick_(uint32_t now) {
+  if (this->snapshot_switch_ == nullptr || !this->snapshot_switch_->state) {
+    this->hourly_on_ = false;
+    return;
+  }
+  if (!this->hourly_on_) {
+    this->hourly_on_ = true;
+    this->hourly_first_ = true;
+  }
+  if (this->hourly_first_ ? now - this->boot_millis_ < SNAPSHOT_FIRST_AFTER_BOOT_MS
+                            : now - this->snapshot_turn_ms_ < this->snapshot_interval_ms_)
+    return;
+  this->hourly_first_ = false;
+  this->snapshot_turn_ms_ = now;
+  const char *why = this->scan_refusal_(ScanKind::SNAPSHOT);
+  if (why != nullptr) {
+    LIST_LOGI("snapshot every hour: turn skipped, %s", why);
+    return;
+  }
+  this->start_snapshot();
+}
+
+void ToshibaAbClimate::start_snapshot() { this->start_scan_(ScanKind::SNAPSHOT); }
+#endif
 
 // From loop(), every iteration. Aborts, times the reply out, sends the next
-// query when it is due and the bus is free, and publishes the progress text
-// (never from the receive path).
-__attribute__((noinline)) void ToshibaAbClimate::monitor_scan_tick_(uint32_t now, bool bus_can_send) {
+// question when it is due and the bus is free, and publishes the progress text
+// (never from the receive path). True when a snapshot's question is queued that
+// loop() is to write now, without the usual quiet time.
+__attribute__((noinline)) bool ToshibaAbClimate::monitor_scan_tick_(uint32_t now, bool bus_can_send, bool rx_pending) {
   MonitorScan &s = this->scan_;
-  char text[48];
   if (!s.active) {
     if (s.dirty) {
       s.dirty = false;
-      if (s.end == 1)
-        snprintf(text, sizeof(text), "done: %u answered", s.answered);
-      else if (s.end == 3)
-        snprintf(text, sizeof(text), "refused: %s", s.abort_reason);
-      else
-        snprintf(text, sizeof(text), "aborted: %s", s.abort_reason != nullptr ? s.abort_reason : "unknown");
-      this->monitor_scan_publish_progress_(text);
+      this->monitor_scan_publish_progress_();
     }
-    return;
-  }
-  if (this->setting_guard_active_()) {
-    this->monitor_scan_abort_("setting mode");
-    return;
-  }
-  if (this->read_only_) {
-    this->monitor_scan_abort_("read-only mode");
-    return;
+    return false;
   }
   const FrameFormat format = this->data_reader.frame_format();
-  if (format != FrameFormat::NORMAL && format != FrameFormat::HM) {
-    this->monitor_scan_abort_("frame format changed");
-    return;
+  const char *why = this->setting_guard_active_()                                   ? "setting mode"
+                    : this->read_only_                                             ? "read-only mode"
+                    : format != FrameFormat::NORMAL && format != FrameFormat::HM ? "frame format changed"
+                    : s.kind == ScanKind::MONITOR                                  ? nullptr
+                    : this->scan_fault_()                                          ? "a fault code is showing"
+                    : this->scan_not_registered_()                                 ? "the board is not registered"
+                                                                                   : nullptr;
+  if (why != nullptr) {
+    this->monitor_scan_abort_(why);
+    return false;
+  }
+  if (s.kind != ScanKind::MONITOR &&
+      (s.mode != this->mode || (s.setpoint != this->target_temperature &&
+                                !(std::isnan(s.setpoint) && std::isnan(this->target_temperature))))) {
+    LIST_LOGI("change: mode %s -> %s, setpoint %.1f -> %.1f C",
+              LOG_STR_ARG(climate::climate_mode_to_string(s.mode)),
+              LOG_STR_ARG(climate::climate_mode_to_string(this->mode)), s.setpoint, this->target_temperature);
+    s.mode = this->mode;
+    s.setpoint = this->target_temperature;
   }
   if (s.awaiting) {
-    if (now - s.query_ms >= s.reply_timeout_ms) {
-      s.timeouts++;
-      if (s.retried)
-        SCAN_LOGI("SCAN code=0x%02X result=timeout ms=%" PRIu32 " retried=1", s.code, now - s.query_ms);
-      else
-        SCAN_LOGI("SCAN code=0x%02X result=timeout ms=%" PRIu32, s.code, now - s.query_ms);
-      this->monitor_scan_finish_code_(now);
-    }
-  } else if (s.code == MONITOR_CODE_CLEAR_CHECK_CODE && static_cast<int32_t>(now - s.next_ms) >= 0) {
+    const uint32_t timeout = s.kind == ScanKind::SNAPSHOT ? SNAPSHOT_REPLY_TIMEOUT_MS : s.reply_timeout_ms;
+    if (now - s.query_ms >= timeout)
+      this->scan_no_answer_(now);
+    return false;
+  }
+  if (s.dirty) {
+    s.dirty = false;
+    this->monitor_scan_publish_progress_();
+  }
+  // A question that was out when a list scan began: the 1 s timer gives it up.
+  if (this->sensor_query_outstanding_ || static_cast<int32_t>(now - s.next_ms) < 0)
+    return false;
+  if (s.kind == ScanKind::MONITOR && s.code == MONITOR_CODE_CLEAR_CHECK_CODE) {
     // Selecting 0xFF clears the outdoor unit's check code: it is a command,
     // so it is never sent, even when last_code asks for it.
     SCAN_LOGI("SCAN code=0xFF result=skipped");
     this->monitor_scan_finish_code_(now);
-  } else if (bus_can_send && static_cast<int32_t>(now - s.next_ms) >= 0 && this->write_queue_.empty() &&
-             this->raw_write_queue_.empty() && !this->last_unconfirmed_command_.has_value()) {
-    this->send_sensor_query(s.code);
-    s.awaiting = true;
-    s.query_ms = now;
-    s.dirty = false;
-    snprintf(text, sizeof(text), "0x%02X/0x%02X", s.code, s.last);
-    this->monitor_scan_publish_progress_(text);
-  } else if (s.dirty) {
-    s.dirty = false;
-    snprintf(text, sizeof(text), "0x%02X/0x%02X", s.first, s.last);
-    this->monitor_scan_publish_progress_(text);
+    return false;
   }
+  if (!this->write_queue_.empty() || !this->raw_write_queue_.empty() || this->last_unconfirmed_command_.has_value() ||
+      this->restore_in_flight_)
+    return false;  // commands and the temperature report go first
+#ifdef USE_TOSHIBA_AB_SNAPSHOT
+  if (s.kind == ScanKind::SNAPSHOT) {
+    if (!this->snapshot_bus_free_(rx_pending))
+      return false;
+    s.jitter_ms = random_uint32() % (SNAPSHOT_JITTER_MS + 1);  // for the next one
+  } else
+#endif
+      if (!bus_can_send) {
+    return false;
+  }
+  this->send_sensor_query(s.code, s.source);
+  s.awaiting = true;
+  s.query_ms = now;
+  this->monitor_scan_publish_progress_();
+  return s.kind == ScanKind::SNAPSHOT;
 }
 
 }  // namespace toshiba_ab

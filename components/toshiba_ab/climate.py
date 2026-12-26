@@ -36,10 +36,10 @@ from esphome.core import CORE
 
 DEPENDENCIES = ["uart"]
 def AUTO_LOAD(config=None):
-    # The button component is loaded only for monitor_scan (a falsy config is a
+    # The button component is loaded only for monitor_scan and snapshot (a falsy config is a
     # tooling probe for the maximal set), so other configurations are unchanged.
     loads = ["climate", "binary_sensor", "sensor", "select", "switch", "text_sensor"]
-    if not config or CONF_MONITOR_SCAN in config:
+    if not config or CONF_MONITOR_SCAN in config or CONF_SNAPSHOT in config:
         loads.append("button")
     return loads
 CODEOWNERS = ["@muxa"]
@@ -85,6 +85,8 @@ MONITOR_UNITS = {"legacy": 0, "fahrenheit": 1, "celsius": 2}
 CONF_SETTING_MODE = "setting_mode"
 CONF_MONITOR_SCAN = "monitor_scan"
 CONF_WATCH = "watch"
+CONF_SNAPSHOT = "snapshot"
+CONF_QUIET_TIME = "quiet_time"
 CONF_BUTTON = "button"
 CONF_STOP_BUTTON = "stop_button"
 CONF_PROGRESS = "progress"
@@ -276,6 +278,7 @@ ToshibaAbVentSwitch =  toshiba_ab_ns.class_(
 )
 
 ToshibaAbMonitorScanButton = toshiba_ab_ns.class_("ToshibaAbMonitorScanButton", button.Button)
+ToshibaAbSnapshotButton = toshiba_ab_ns.class_("ToshibaAbSnapshotButton", button.Button)
 ToshibaAbReadSwitch = toshiba_ab_ns.class_("ToshibaAbReadSwitch", switch.Switch, cg.Component)
 ToshibaAbRestorePowerSwitch = toshiba_ab_ns.class_(
     "ToshibaAbRestorePowerSwitch", switch.Switch, cg.Component
@@ -473,8 +476,9 @@ def _validate_wall_mounted_louvre(config):
                     "sensors: address 0xFF can't be polled: on a u-series VRF monitor code 0xFF is a command that "
                     "clears the outdoor unit's check code (the error is cleared and the display counts down)"
                 )
-    if CONF_WATCH in config and config[CONF_FRAME_FORMAT] not in ("auto", "n", "normal", "tcc-link", "hm"):
-        raise cv.Invalid(f"{CONF_WATCH} requires a Normal or HM bus (frame_format: auto, normal or hm)")
+    for key in (CONF_WATCH, CONF_SNAPSHOT):
+        if key in config and config[CONF_FRAME_FORMAT] not in ("auto", "n", "normal", "tcc-link", "hm"):
+            raise cv.Invalid(f"{key} requires a Normal or HM bus (frame_format: auto, normal or hm)")
     for item in config.get(CONF_SENSORS, []):
         if item[CONF_SOURCE] != "monitor" and config[CONF_FRAME_FORMAT] not in ("auto", "n", "normal", "tcc-link", "hm"):
             raise cv.Invalid(
@@ -569,6 +573,31 @@ WATCH_SCHEMA = cv.All(cv.Schema({
         cv.positive_time_period_milliseconds, cv.Range(min=cv.TimePeriod(seconds=10))),
     **READ_LISTS,
 }), _some_read_list)
+
+
+def _has_trigger(value):
+    if CONF_BUTTON not in value and CONF_SWITCH not in value:
+        raise cv.Invalid(f"a {CONF_BUTTON} or a {CONF_SWITCH} is needed to start it")
+    return value
+
+
+SNAPSHOT_SCHEMA = cv.All(cv.Schema({
+    cv.Optional(CONF_BUTTON): cv.maybe_simple_value(
+        button.button_schema(ToshibaAbSnapshotButton, entity_category=ENTITY_CATEGORY_DIAGNOSTIC), key=CONF_NAME),
+    cv.Optional(CONF_SWITCH): cv.maybe_simple_value(
+        switch.switch_schema(ToshibaAbReadSwitch, default_restore_mode="RESTORE_DEFAULT_OFF",
+                             entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
+        key=CONF_NAME,
+    ),
+    cv.Optional(CONF_INTERVAL, default="60min"): cv.All(
+        cv.positive_time_period_milliseconds, cv.Range(min=cv.TimePeriod(minutes=60), max=cv.TimePeriod(hours=24))),
+    # The bus quiet before each of the snapshot's own questions. The wired remote
+    # waits up to 180 ms before it talks: not near that.
+    cv.Optional(CONF_QUIET_TIME, default="500ms"): cv.All(
+        cv.positive_time_period_milliseconds,
+        cv.Range(min=cv.TimePeriod(milliseconds=250), max=cv.TimePeriod(milliseconds=500))),
+    **READ_LISTS,
+}), _has_trigger, _some_read_list)
 
 
 def _function_switch(extra=None):
@@ -884,6 +913,8 @@ CONFIG_SCHEMA = cv.All(
         cv.Optional(CONF_MONITOR_SCAN): _monitor_scan_schema,
         # Numbers asked while a switch is on, answered only in the log (Normal/HM).
         cv.Optional(CONF_WATCH): WATCH_SCHEMA,
+        # Listed numbers read in one go, on a button or every hour (Normal/HM).
+        cv.Optional(CONF_SNAPSHOT): SNAPSHOT_SCHEMA,
         # Range of the TA and external sensor values the regular temperature report may send, °C (Normal/HM).
         cv.Optional(CONF_INTAKE_AIR_VALID_RANGE, default={}): _valid_range(0.0, 45.0),
         cv.Optional(CONF_SETTING_MODE_SETTLE_TIME, default="60s"): cv.positive_time_period_milliseconds,
@@ -1277,8 +1308,21 @@ async def to_code(config):
         for key, source in READ_SOURCES.items():
             for number in watch[key]:
                 cg.add(var.add_watch(getattr(ReadSource, source), number))
+    if CONF_SNAPSHOT in config:
+        snapshot = config[CONF_SNAPSHOT]
+        cg.add_define("USE_TOSHIBA_AB_SNAPSHOT")
+        cg.add_define("USE_TOSHIBA_AB_MONITOR_SCAN")  # the scan engine
+        if CONF_BUTTON in snapshot:
+            await button.new_button(snapshot[CONF_BUTTON], var)
+        if CONF_SWITCH in snapshot:
+            cg.add(var.set_snapshot_switch(await switch.new_switch(snapshot[CONF_SWITCH])))
+        cg.add(var.set_snapshot_interval(snapshot[CONF_INTERVAL].total_milliseconds))
+        cg.add(var.set_snapshot_quiet_time(snapshot[CONF_QUIET_TIME].total_milliseconds))
+        for key, source in READ_SOURCES.items():
+            for number in snapshot[key]:
+                cg.add(var.add_snapshot(getattr(ReadSource, source), number))
     if config.get(CONF_RESTORE_POWER_AFTER_SETTING_MODE) or any(
-        key in config for key in (CONF_SETTING_MODE, CONF_RESTORE_POWER_SWITCH, CONF_SETTING_MODE_HINT)
+        key in config for key in (CONF_SETTING_MODE, CONF_RESTORE_POWER_SWITCH, CONF_SETTING_MODE_HINT, CONF_SNAPSHOT)
     ):
         cg.add(var.set_setting_mode_guard(True))
     if CONF_SETTING_MODE in config:

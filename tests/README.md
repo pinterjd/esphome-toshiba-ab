@@ -155,7 +155,13 @@ are each asked once afterwards, with the announce ACK and without it.
 
 `watch:` checks (`tests/test_watch_snapshot.h`) verify every number of all three sources once per interval,
 spread out, the log lines for a value, `A2`, `A3` and no answer, one question for a number that is also a
-sensor, and nothing with the switch off. `tests/test_read_list_config.py` checks the YAML options.
+sensor, and nothing with the switch off. `tests/test_read_list_config.py` checks the YAML options of
+`watch:` and `snapshot:`.
+
+`snapshot:` checks run on the same simulated bus (`tests/test_bus_sim.h`): a full list; lost, late, busy and
+refused answers; five misses; each reason to stop; a command and a temperature report in the middle; polling
+before and after; another remote asking its own questions; a message half received; and the hourly turns.
+The load and timing checks also print what they measure.
 
 ## Estia R32 telemetry
 

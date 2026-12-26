@@ -480,6 +480,54 @@ code it is a command that clears the outdoor unit's fault code. A question takes
 the lists short enough to fit in the interval beside the sensors: the queue holds 32, and logs a warning
 when it has to drop one.
 
+### Snapshot of a long list (Normal and HM)
+
+`snapshot:` reads a long list of numbers in one go, as fast as the bus allows, and writes the answers to
+the log. It runs when its button is pressed or, while its switch is on, once every `interval`.
+
+```yaml
+climate:
+  - platform: toshiba_ab
+    # ...
+    snapshot:
+      button: "Snapshot"
+      switch: "Snapshot every hour"   # off by default; keeps its state over a restart
+      interval: 60min                 # default and minimum
+      quiet_time: 250ms               # 250 to 500 ms, default 500 ms
+      monitor: [0x02, 0x04]
+      e8: [0x90, 0x95]
+      outdoor_e8: [0x05, 0x1B]
+```
+
+At least one of the three lists and a `button` or a `switch` are needed; `0xFF` is refused in every list.
+The monitor codes are asked first, then the E8 numbers, then the outdoor E8 numbers:
+
+```text
+start snapshot scan: heap 18776 free, 10232 largest block
+start state: mode HEAT, setpoint 18.0 C, room 23.5 C
+E8 90 value F0
+out E8 05 value 00 B3
+end snapshot scan: asked 107, value 107, not available 0, busy 0, no answer 0, complete; 65 s; heap 18504 free, 10232 largest block
+end state: mode HEAT, setpoint 18.0 C, room 23.5 C
+```
+
+The lines have tag `e8_scan`, at INFO. A change of mode or setpoint meanwhile is logged and doesn't stop it.
+
+- **Regular polling is paused** and carries on afterwards. Commands and `report_sensor_temp`'s temperature
+  report still go out, ahead of the next question.
+- **`quiet_time`** is the bus quiet before each of the snapshot's own questions, counted from the last byte
+  heard, plus a random 0 to 50 ms. Everything else keeps its 500 ms, and nothing is sent around the unit's
+  ping. The wired remote waits up to 180 ms before it talks, so 250 ms is the lowest value.
+- A number with no answer in 2.5 s, or a busy one, is asked once more after 1 s. After a missing answer the
+  next question waits, so that a late one is not taken for it. Five numbers in a row without an answer end
+  the snapshot.
+- It doesn't start, and stops at once, in setting mode, with a fault code, in read-only mode or before the
+  board is registered. Like `setting_mode:`, it therefore also stops the board's own traffic while a
+  setting session is detected.
+- The first hourly turn is at least 2 minutes after boot. A turn that can't start is skipped and logged.
+
+`monitor_scan:`'s stop button and progress sensor, if configured, work for a snapshot too.
+
 ### Scan every monitor code (Normal and HM)
 
 To find out which monitor codes your system answers, add a `monitor_scan:` block. Pressing its

@@ -1848,6 +1848,13 @@ bool __attribute__((noinline)) ToshibaAbClimate::take_e8_answer_(const DataFrame
   }
   this->sensor_query_outstanding_ = false;
   this->last_sensor_query_id_ = 0xFF;
+#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
+  if (this->scan_.active && this->scan_.awaiting && !this->setting_guard_active_()) {
+    this->scan_answer_(d[0] == 0xA3 ? ReadStatus::BUSY : refused ? ReadStatus::NOT_AVAILABLE : ReadStatus::VALUE,
+                       refused ? nullptr : d + 4, refused ? 0 : len - 4);
+    return true;
+  }
+#endif
   if (this->setting_guard_active_()) {
     ESP_LOGV(TAG, "%s id=0x%02X dropped during setting mode", read_source_log_name(source), id);
   } else if (d[0] == 0xA3) {
@@ -2636,6 +2643,10 @@ void ToshibaAbClimate::setup() {
   if (this->watch_switch_ != nullptr)
     this->watch_switch_->publish_state(this->watch_switch_->get_initial_state_with_restore_mode().value_or(false));
 #endif
+#ifdef USE_TOSHIBA_AB_SNAPSHOT
+  if (this->snapshot_switch_ != nullptr)
+    this->snapshot_switch_->publish_state(this->snapshot_switch_->get_initial_state_with_restore_mode().value_or(false));
+#endif
   if (this->restore_power_switch_ != nullptr) {
     this->restore_power_switch_on_ = this->restore_power_switch_->get_initial_state_with_restore_mode().value_or(true);
     this->restore_power_switch_->publish_state(this->restore_power_switch_on_);
@@ -2658,8 +2669,8 @@ void ToshibaAbClimate::setup() {
 // next sensor query can be sent. From a 1 s timer.
 void ToshibaAbClimate::sensor_query_timeout_tick_() {
 #ifdef USE_TOSHIBA_AB_MONITOR_SCAN
-  // The scan times its own query out.
-  if (this->sensor_query_outstanding_ && !this->scan_.active) {
+  // The scan times its own question out.
+  if (this->sensor_query_outstanding_ && !(this->scan_.active && this->scan_.awaiting)) {
 #else
   if (this->sensor_query_outstanding_) {
 #endif
@@ -4285,10 +4296,15 @@ void ToshibaAbClimate::loop() {
                             (this->data_reader.frame_format() != FrameFormat::TU2C ||
                              this->has_tu2c_quiet_time_elapsed_(now));
 
-#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
-  this->monitor_scan_tick_(scan_millis(), bus_can_send);
+#ifdef USE_TOSHIBA_AB_SNAPSHOT
+  this->snapshot_tick_(now);
 #endif
-  if (bus_can_send) {
+  bool write_now = bus_can_send;
+#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
+  // A snapshot's question has its own, shorter, quiet time.
+  write_now |= this->monitor_scan_tick_(scan_millis(), bus_can_send, rx_pending);
+#endif
+  if (write_now) {
     // Do not start a sensor reply timeout while transmission is held off.
     this->drain_sensor_query_queue_();
     optional<DataFrame> frame_to_send{};
@@ -4543,6 +4559,9 @@ void ToshibaAbClimate::loop() {
 #endif
     if (byte >= 0) {
       bytes_read++;
+#ifdef USE_TOSHIBA_AB_SNAPSHOT
+      this->last_rx_byte_ms_ = millis();
+#endif
 
       if (!can_read_packet) {
 #if TOSHIBA_AB_RAW_LOG

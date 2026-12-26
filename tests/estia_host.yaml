@@ -61,6 +61,10 @@ climate:
     watch:
       switch: Watch
       monitor: [0x0E]
+    # And USE_TOSHIBA_AB_SNAPSHOT.
+    snapshot:
+      button: Snapshot
+      monitor: [0x0E]
     # Distinct names for the entities every climate creates by default.
     intake_air_temperature: {name: HM Intake Air Temperature}
     noise_rate: {name: HM Noise Rate}

@@ -99,6 +99,7 @@ struct Uart : RecordingUart {
 
 struct Sent {
   uint32_t start, end;
+  uint32_t quiet;  // since the last byte on the bus
   std::vector<uint8_t> wire;
 };
 
@@ -154,11 +155,19 @@ struct Board : Clock, TestEstia {
   }
 
   // Another participant's frame, starting after `delay` ms. Participants don't
-  // talk over each other: it waits for what is already under way.
+  // talk over each other: it takes the first gap from then on that it fits in.
   void transmit(const std::vector<uint8_t> &frame, uint32_t delay = 0) {
     uint64_t begin = uint64_t(g_sim_ms + delay) * 1000;
-    if (!wire.empty() && wire.rbegin()->first + 20000 > begin) begin = wire.rbegin()->first + 20000;
+    for (;;) {
+      // Strictly later than 20 ms back, so each turn moves on.
+      const auto next = begin > 20000 ? wire.upper_bound(begin - 20000) : wire.begin();
+      if (next == wire.end() || next->first > begin + frame.size() * BYTE_US + 20000) break;
+      begin = next->first + 20000;
+    }
     for (size_t i = 0; i < frame.size(); ++i) wire.insert({begin + (i + 1) * BYTE_US, frame[i]});
+  }
+  void trickle_us(const std::vector<uint8_t> &frame, uint64_t begin, uint32_t gap) {
+    for (size_t i = 0; i < frame.size(); ++i) wire.insert({begin + (i + 1) * gap, frame[i]});
   }
   // The same bytes `gap_ms` apart.
   void trickle(const std::vector<uint8_t> &frame, uint32_t delay, uint32_t gap_ms) {
@@ -168,12 +177,13 @@ struct Board : Clock, TestEstia {
 
   void written(const std::vector<uint8_t> &w) {
     const uint32_t begin = g_sim_ms;
+    const uint32_t quiet = begin - last_byte_ms;
     // Something was still coming in when the board began to write.
     if (!wire.empty() && wire.begin()->first < uint64_t(begin) * 1000 + 2 * BYTE_US) ++collisions;
-    transmit(w);  // the echo
+    trickle_us(w, uint64_t(begin) * 1000, BYTE_US);  // the echo
     g_sim_ms += (w.size() * BYTE_US + 999) / 1000;
     g_scan_clock_ms = g_sim_ms;
-    sent.push_back({begin, g_sim_ms, w});
+    sent.push_back({begin, g_sim_ms, quiet, w});
     if (const auto q = question_of(w)) {
       const unsigned attempt = ++attempts[{int(q->source), q->number}];
       Answer a = behaviour ? behaviour(*q, attempt) : Answer{};

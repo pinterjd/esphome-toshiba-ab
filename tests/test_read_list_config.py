@@ -1,4 +1,4 @@
-"""Real ESPHome configurations for watch:."""
+"""Real ESPHome configurations for watch: and snapshot:."""
 from pathlib import Path
 import subprocess
 import sys
@@ -42,6 +42,7 @@ with tempfile.TemporaryDirectory(prefix="read-list-config-", dir=work) as temp:
     source, defines = generate(temp, 0, {"frame_format": "hm"})
     assert "add_watch" not in source and "ToshibaAbReadSwitch" not in source
     assert "USE_TOSHIBA_AB_WATCH" not in defines and "USE_TOSHIBA_AB_MONITOR_SCAN" not in defines
+    assert "add_snapshot" not in source and "USE_TOSHIBA_AB_SNAPSHOT" not in defines
 
     # watch: every number of every list, and a switch that is off but keeps its state.
     source, defines = generate(temp, 1, {"frame_format": "hm", "watch": {"switch": "Watch", **lists}})
@@ -63,5 +64,30 @@ with tempfile.TemporaryDirectory(prefix="read-list-config-", dir=work) as temp:
         refused(temp, index, {"frame_format": "hm", "watch": bad})
     for index, frame_format in enumerate(("a0", "tu2c", "estia"), 30):
         refused(temp, index, {"frame_format": frame_format, "watch": {"switch": "W", "e8": [1]}})
+
+    # snapshot: a button or a switch, the defaults, and the scan engine.
+    source, defines = generate(temp, 40, {"frame_format": "hm", "snapshot": {"button": "Snapshot", **lists}})
+    assert "#define USE_TOSHIBA_AB_SNAPSHOT" in defines and "#define USE_TOSHIBA_AB_MONITOR_SCAN" in defines
+    assert "USE_TOSHIBA_AB_WATCH" not in defines and "set_snapshot_switch" not in source
+    assert source.count("add_snapshot(") == 5 and "set_setting_mode_guard(true)" in source
+    assert "set_snapshot_interval(3600000)" in source and "set_snapshot_quiet_time(500)" in source
+    source, defines = generate(temp, 41, {"frame_format": "hm", "snapshot": {
+        "switch": "Hourly", "interval": "2h", "quiet_time": "250ms", "e8": [1]}})
+    assert "set_snapshot_switch" in source and "RESTORE_DEFAULT_OFF" in source
+    assert "set_snapshot_interval(7200000)" in source and "set_snapshot_quiet_time(250)" in source
+    for index, bad in enumerate((
+            {"button": "S"},                                   # no list
+            {"e8": [1]},                                       # nothing to start it
+            {"button": "S", "monitor": [0xFF]},
+            {"button": "S", "e8": [0xFF]},
+            {"button": "S", "outdoor_e8": [0xFF]},
+            {"button": "S", "outdoor_e8": [2, 2]},
+            {"button": "S", "e8": [1], "interval": "59min"},
+            {"button": "S", "e8": [1], "quiet_time": "249ms"},
+            {"button": "S", "e8": [1], "quiet_time": "501ms"},
+    ), 50):
+        refused(temp, index, {"frame_format": "hm", "snapshot": bad})
+    for index, frame_format in enumerate(("a0", "tu2c", "estia"), 70):
+        refused(temp, index, {"frame_format": frame_format, "snapshot": {"button": "S", "e8": [1]}})
 
 print("Read list config checks passed")

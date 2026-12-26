@@ -299,6 +299,11 @@ inline const char *read_source_log_name(ReadSource source) {
   return source == ReadSource::E8 ? "E8" : source == ReadSource::OUTDOOR_E8 ? "Outdoor E8" : "0x1A: sensor";
 }
 
+#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
+// What the scan engine is running.
+enum class ScanKind : uint8_t { MONITOR, E8, OUTDOOR_E8, SNAPSHOT };
+#endif
+
 #ifdef TOSHIBA_AB_READ_LINES
 enum class ReadStatus : uint8_t { VALUE, NOT_AVAILABLE, BUSY, NO_ANSWER };
 void log_read_line(const char *tag, ReadSource source, uint16_t number, ReadStatus status, const uint8_t *bytes,
@@ -856,6 +861,9 @@ struct DataFrameReader {
 
   // Clear reader state. Successful frame completion and configuration changes
   // pass false so only recovery/error resets contribute to the diagnostic rate.
+  // Part of a frame is in: its rest is still to come, or the idle gap discards it.
+  bool half_received() const { return !complete && (data_index_ > 0 || prefix_match_ > 0); }
+
   void reset(bool count_as_error) {
     if (count_as_error) count_reset();
     reset_frame_state_();
@@ -1718,6 +1726,16 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void start_monitor_scan();
   void stop_monitor_scan();
 #endif
+#ifdef USE_TOSHIBA_AB_SNAPSHOT
+  // snapshot: now and then the listed numbers, as fast as the bus allows.
+  void set_snapshot_switch(switch_::Switch *sw) { snapshot_switch_ = sw; }
+  void set_snapshot_interval(uint32_t ms) { snapshot_interval_ms_ = ms; }
+  void set_snapshot_quiet_time(uint32_t ms) { snapshot_quiet_ms_ = ms; }
+  void add_snapshot(ReadSource source, uint8_t number) {
+    snapshot_lists_[static_cast<uint8_t>(source)].push_back(number);
+  }
+  void start_snapshot();
+#endif
 #ifdef USE_TOSHIBA_AB_WATCH
   // watch: numbers asked through the read queue while the switch is on.
   void set_watch_switch(switch_::Switch *sw) { watch_switch_ = sw; }
@@ -2002,19 +2020,26 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
 
 
 #ifdef USE_TOSHIBA_AB_MONITOR_SCAN
-  // Monitor-code scan (monitor_scan.cpp), Normal/HM only. No per-code table:
-  // each code is logged as it finishes. Replies carry no code, so the reply
-  // is credited to scan_.code only while a query is outstanding.
+  // The scan engine (monitor_scan.cpp), Normal/HM only, for monitor_scan and
+  // snapshot. No per-number table: each one is logged as it finishes. Replies
+  // carry no number, so a reply is credited to scan_.code only while a question
+  // is outstanding.
   struct MonitorScan {
     bool active{false};
-    bool awaiting{false};  // query sent, no reply or timeout yet
-    bool retried{false};   // this code already retried once after A3
+    bool awaiting{false};  // question sent, no reply or timeout yet
+    bool retried{false};   // this number already asked a second time
     bool dirty{false};     // progress text needs publishing
+    bool missed{false};    // an attempt at this number got no answer
     uint8_t end{0};        // 0 running or never run, 1 done, 2 aborted, 3 refused
-    const char *abort_reason{nullptr};  // string literal
+    uint8_t silent{0};     // numbers in a row without an answer
+    uint8_t jitter_ms{0};  // snapshot: added to the quiet time, new per question
+    ScanKind kind{ScanKind::MONITOR};
+    ReadSource source{ReadSource::MONITOR};  // of the number being asked
+    const char *abort_reason{nullptr};       // string literal
     uint8_t first{0x00};
     uint8_t last{0xFE};  // 0xFF is a command (clears the check code) and is skipped
-    uint8_t code{0};
+    uint16_t code{0};    // the number being asked
+    uint16_t index{0}, total{0};
     uint16_t answered{0}, a2{0}, a3{0}, timeouts{0}, other{0};
     uint32_t started_ms{0};
     uint32_t query_ms{0};
@@ -2022,14 +2047,38 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
     uint32_t ta_age_ms{0};  // age of the last TA at the start, held for the scan
     uint32_t reply_timeout_ms{MONITOR_SCAN_REPLY_TIMEOUT_MS};
     uint32_t spacing_ms{MONITOR_QUERY_SPACING_MS};
+    climate::ClimateMode mode{climate::CLIMATE_MODE_OFF};  // as last logged
+    float setpoint{NAN};
   } scan_;
   text_sensor::TextSensor *scan_progress_{nullptr};
-  const char *monitor_scan_refusal_() const;
-  void monitor_scan_tick_(uint32_t now, bool bus_can_send);
-  bool monitor_scan_reply_(const DataFrame *frame);
-  void monitor_scan_finish_code_(uint32_t now);
+  bool scan_fault_() const;
+  bool scan_not_registered_() const;
+  const char *scan_refusal_(ScanKind kind) const;
+  void start_scan_(ScanKind kind);
+  bool scan_load_(uint16_t index);
+  bool monitor_scan_tick_(uint32_t now, bool bus_can_send, bool rx_pending = false);
+  void monitor_scan_reply_(const DataFrame *frame);
+  void scan_answer_(ReadStatus status, const uint8_t *bytes, uint8_t len);
+  void scan_no_answer_(uint32_t now);
+  void monitor_scan_finish_code_(uint32_t now, bool busy = false, bool answered = false);
   void monitor_scan_abort_(const char *reason);
-  void monitor_scan_publish_progress_(const char *text);
+  void scan_close_(uint8_t end, const char *why);
+  void scan_finish_list_(const char *why);
+  void scan_log_state_(const char *when);
+  void monitor_scan_publish_progress_();
+#endif
+#ifdef USE_TOSHIBA_AB_SNAPSHOT
+  static constexpr uint32_t SNAPSHOT_FIRST_AFTER_BOOT_MS = 120000;
+  std::vector<uint8_t> snapshot_lists_[3];  // by ReadSource
+  switch_::Switch *snapshot_switch_{nullptr};
+  uint32_t snapshot_interval_ms_{3600000};
+  uint32_t snapshot_quiet_ms_{500};
+  uint32_t snapshot_turn_ms_{0};
+  uint32_t last_rx_byte_ms_{0};
+  bool hourly_on_{false};
+  bool hourly_first_{false};
+  bool snapshot_bus_free_(bool rx_pending) const;
+  void snapshot_tick_(uint32_t now);
 #endif
 
   // Power restore after a setting session (setting_mode.cpp).
@@ -2555,8 +2604,19 @@ class ToshibaAbFunctionSwitch : public switch_::Switch, public Component {
 };
 #endif
 
-#ifdef USE_TOSHIBA_AB_WATCH
-// A switch the component only reads (watch).
+#ifdef USE_TOSHIBA_AB_SNAPSHOT
+class ToshibaAbSnapshotButton : public button::Button {
+ public:
+  explicit ToshibaAbSnapshotButton(ToshibaAbClimate *climate) : climate_(climate) {}
+
+ protected:
+  void press_action() override { climate_->start_snapshot(); }
+  ToshibaAbClimate *climate_;
+};
+#endif
+
+#if defined(USE_TOSHIBA_AB_WATCH) || defined(USE_TOSHIBA_AB_SNAPSHOT)
+// A switch the component only reads (watch, snapshot).
 class ToshibaAbReadSwitch : public switch_::Switch, public Component {
  protected:
   void write_state(bool state) override { this->publish_state(state); }
