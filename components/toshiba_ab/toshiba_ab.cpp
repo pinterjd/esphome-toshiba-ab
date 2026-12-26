@@ -1479,19 +1479,28 @@ bool ToshibaAbClimate::enqueue_sensor_query_(uint8_t id, ReadSource source) {
     backoff->last_poll_ms = now;
   }
 
+  return this->push_sensor_query_(id, source);
+}
+
+bool ToshibaAbClimate::query_waiting_(uint8_t id, ReadSource source) const {
   if (this->sensor_query_outstanding_ && this->last_sensor_query_id_ == id &&
-      this->last_sensor_query_source_ == source) return false;
+      this->last_sensor_query_source_ == source) return true;
+  constexpr uint8_t mask = MAX_PENDING_SENSOR_QUERIES - 1;
+  for (uint8_t i = 0; i < this->pending_count_; i++) {
+    const uint8_t slot = (this->pending_head_ + i) & mask;
+    if (this->pending_sensor_queries_[slot] == id && this->pending_sources_[slot] == source) return true;
+  }
+  return false;
+}
+
+bool ToshibaAbClimate::push_sensor_query_(uint8_t id, ReadSource source) {
+  // Skip if this question is already out or pending: the next interval will retry.
+  if (this->query_waiting_(id, source)) return false;
   if (this->pending_count_ >= MAX_PENDING_SENSOR_QUERIES) {
     ESP_LOGW(TAG, "Sensor query queue full; dropping query for 0x%02X", id);
     return false;
   }
-  // Skip if this sensor is already pending — the next interval will retry.
-  constexpr uint8_t mask = MAX_PENDING_SENSOR_QUERIES - 1;
-  for (uint8_t i = 0; i < this->pending_count_; i++) {
-    const uint8_t slot = (this->pending_head_ + i) & mask;
-    if (this->pending_sensor_queries_[slot] == id && this->pending_sources_[slot] == source) return false;
-  }
-  const uint8_t tail = (this->pending_head_ + this->pending_count_) & mask;
+  const uint8_t tail = (this->pending_head_ + this->pending_count_) & (MAX_PENDING_SENSOR_QUERIES - 1);
   this->pending_sensor_queries_[tail] = id;
   this->pending_sources_[tail] = source;
   this->pending_count_++;
@@ -1862,6 +1871,12 @@ bool __attribute__((noinline)) ToshibaAbClimate::take_e8_answer_(const DataFrame
   } else {
     this->publish_e8_value_(id, source, d + 4, len - 4);
   }
+#ifdef USE_TOSHIBA_AB_WATCH
+  if (!this->setting_guard_active_())
+    this->watch_answer_(source, id,
+                        d[0] == 0xA3 ? ReadStatus::BUSY : refused ? ReadStatus::NOT_AVAILABLE : ReadStatus::VALUE,
+                        refused ? nullptr : d + 4, refused ? 0 : len - 4);
+#endif
   return true;
 }
 
@@ -1883,6 +1898,9 @@ void __attribute__((noinline)) ToshibaAbClimate::process_sensor_answer_(const Da
       return;
     }
   }
+#ifdef USE_TOSHIBA_AB_WATCH
+  this->watch_monitor_answer_(frame);
+#endif
   if (!this->sensor_query_outstanding_ || this->last_sensor_query_source_ == ReadSource::MONITOR) {
     this->process_sensor_value_(frame);
     return;
@@ -2628,6 +2646,10 @@ void ToshibaAbClimate::setup() {
   this->functions_setup_();
 #endif
   // Restore-power switch: restored state, default on.
+#ifdef USE_TOSHIBA_AB_WATCH
+  if (this->watch_switch_ != nullptr)
+    this->watch_switch_->publish_state(this->watch_switch_->get_initial_state_with_restore_mode().value_or(false));
+#endif
   if (this->restore_power_switch_ != nullptr) {
     this->restore_power_switch_on_ = this->restore_power_switch_->get_initial_state_with_restore_mode().value_or(true);
     this->restore_power_switch_->publish_state(this->restore_power_switch_on_);
@@ -2657,6 +2679,9 @@ void ToshibaAbClimate::sensor_query_timeout_tick_() {
 #endif
     const uint32_t now = millis();
     if (now - this->last_sensor_query_ms_ > this->sensor_query_timeout_ms_) {
+#ifdef USE_TOSHIBA_AB_WATCH
+      const uint8_t asked = this->last_sensor_query_id_;
+#endif
       this->sensor_query_outstanding_ = false;
       this->last_sensor_query_id_     = 0xFF;
       this->sensor_query_timeouts_++;  // optional stat
@@ -2665,6 +2690,10 @@ void ToshibaAbClimate::sensor_query_timeout_tick_() {
       } else {
         ESP_LOGW(TAG, "Sensor query timed out; clearing outstanding flag (timeouts=%u)", this->sensor_query_timeouts_);
       }
+#ifdef USE_TOSHIBA_AB_WATCH
+      if (!this->setting_guard_active_())
+        this->watch_answer_(this->last_sensor_query_source_, asked, ReadStatus::NO_ANSWER, nullptr, 0);
+#endif
     }
   }
 }
@@ -4258,6 +4287,9 @@ void ToshibaAbClimate::loop() {
   const bool rx_pending = this->hw_uart_rx_enabled_ ? s_bus_serial.available() > 0 : this->available() > 0;
 #else
   const bool rx_pending = this->available() > 0;
+#endif
+#ifdef USE_TOSHIBA_AB_WATCH
+  this->watch_tick_(now);
 #endif
   // Before the send block, so a due announce can go in this pass.
   this->hm_announce_step_(now);

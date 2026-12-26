@@ -13,6 +13,10 @@
 #ifdef USE_TOSHIBA_AB_FUNCTIONS
 #include "esphome/core/preferences.h"
 #endif
+// Reads that only go to the log: watch.cpp, monitor_scan.cpp.
+#if defined(USE_TOSHIBA_AB_MONITOR_SCAN) || defined(USE_TOSHIBA_AB_WATCH)
+#define TOSHIBA_AB_READ_LINES
+#endif
 #include <algorithm>
 #include <array>
 #include <bitset>
@@ -294,6 +298,12 @@ constexpr uint8_t MARKER_E8 = 0xE8;
 inline const char *read_source_log_name(ReadSource source) {
   return source == ReadSource::E8 ? "E8" : source == ReadSource::OUTDOOR_E8 ? "Outdoor E8" : "0x1A: sensor";
 }
+
+#ifdef TOSHIBA_AB_READ_LINES
+enum class ReadStatus : uint8_t { VALUE, NOT_AVAILABLE, BUSY, NO_ANSWER };
+void log_read_line(const char *tag, ReadSource source, uint16_t number, ReadStatus status, const uint8_t *bytes,
+                   uint8_t len);
+#endif
 
 // `scale: temperature` of an E8 entry: one byte, in °C.
 inline float e8_temperature(uint8_t raw) { return raw <= 160 ? raw / 2.0f - 24.0f : raw - 104.0f; }
@@ -616,7 +626,7 @@ static constexpr uint32_t MONITOR_SCAN_A3_RETRY_MS = 10000;
 #ifdef TOSHIBA_AB_SCAN_TEST_CLOCK
 // Host tests only: a simulated clock and a copy of every scan log line.
 extern uint32_t g_scan_clock_ms;
-extern std::string *g_scan_log_capture;
+extern std::string *g_scan_log_capture;  // watch.cpp
 inline uint32_t scan_millis() { return g_scan_clock_ms; }
 #else
 inline uint32_t scan_millis() { return millis(); }
@@ -1708,6 +1718,12 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void start_monitor_scan();
   void stop_monitor_scan();
 #endif
+#ifdef USE_TOSHIBA_AB_WATCH
+  // watch: numbers asked through the read queue while the switch is on.
+  void set_watch_switch(switch_::Switch *sw) { watch_switch_ = sw; }
+  void set_watch_interval(uint32_t ms) { watch_interval_ms_ = ms; }
+  void add_watch(ReadSource source, uint8_t number) { watched_.push_back({number, source, false}); }
+#endif
 #ifdef USE_TOSHIBA_AB_SETPOINT_LIMITS
   // Per-mode setpoint limits, °C; NAN is unbounded (setpoint_limits.cpp).
   void set_setpoint_limits(float cool_min, float cool_max, float heat_min, float heat_max) {
@@ -2302,6 +2318,25 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   // The 1 s timer's part: a question that got no answer is given up.
   void sensor_query_timeout_tick_();
   bool enqueue_sensor_query_(uint8_t id, ReadSource source = ReadSource::MONITOR);
+  // The queue itself: false for a question that is already waiting or doesn't fit.
+  bool push_sensor_query_(uint8_t id, ReadSource source);
+  bool query_waiting_(uint8_t id, ReadSource source) const;
+#ifdef USE_TOSHIBA_AB_WATCH
+  struct Watched {
+    uint8_t number;
+    ReadSource source;
+    bool due;  // its turn came: the next answer is logged
+  };
+  std::vector<Watched> watched_;
+  switch_::Switch *watch_switch_{nullptr};
+  uint32_t watch_interval_ms_{60000};
+  uint32_t watch_next_ms_{0};
+  uint16_t watch_index_{0};
+  bool watch_on_{false};
+  void watch_tick_(uint32_t now);
+  void watch_answer_(ReadSource source, uint8_t number, ReadStatus status, const uint8_t *bytes, uint8_t len);
+  void watch_monitor_answer_(const DataFrame *frame);
+#endif
   void drain_sensor_query_queue_();
 
   // room temperature sensor reporting to AC  ******************************
@@ -2520,6 +2555,14 @@ class ToshibaAbFunctionSwitch : public switch_::Switch, public Component {
   void write_state(bool state) override { this->climate_->write_function(this->index_, state); }
   ToshibaAbClimate *climate_;
   uint8_t index_;
+};
+#endif
+
+#ifdef USE_TOSHIBA_AB_WATCH
+// A switch the component only reads (watch).
+class ToshibaAbReadSwitch : public switch_::Switch, public Component {
+ protected:
+  void write_state(bool state) override { this->publish_state(state); }
 };
 #endif
 

@@ -21,7 +21,6 @@ static const char *const SCAN_TAG = "tcc_link.scan";
 
 #ifdef TOSHIBA_AB_SCAN_TEST_CLOCK
 uint32_t g_scan_clock_ms = 0;
-std::string *g_scan_log_capture = nullptr;
 #define SCAN_CAPTURE(...) \
   do { \
     if (g_scan_log_capture != nullptr) { \

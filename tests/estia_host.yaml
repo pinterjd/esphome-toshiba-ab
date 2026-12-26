@@ -57,6 +57,10 @@ climate:
     name: HM Functions
     id: toshiba_hm_functions
     frame_format: hm
+    # Defines USE_TOSHIBA_AB_WATCH for the watch tests.
+    watch:
+      switch: Watch
+      monitor: [0x0E]
     # Distinct names for the entities every climate creates by default.
     intake_air_temperature: {name: HM Intake Air Temperature}
     noise_rate: {name: HM Noise Rate}

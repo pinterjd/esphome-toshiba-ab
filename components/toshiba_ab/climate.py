@@ -10,6 +10,7 @@ from esphome.const import (
     CONF_ID,
     CONF_NAME,
     CONF_SENSOR,
+    CONF_SWITCH,
     CONF_BAUD_RATE,
     CONF_NUMBER,
     CONF_RX_PIN,
@@ -83,6 +84,7 @@ CONF_MONITOR_CODE_TABLE = "monitor_code_table"
 MONITOR_UNITS = {"legacy": 0, "fahrenheit": 1, "celsius": 2}
 CONF_SETTING_MODE = "setting_mode"
 CONF_MONITOR_SCAN = "monitor_scan"
+CONF_WATCH = "watch"
 CONF_BUTTON = "button"
 CONF_STOP_BUTTON = "stop_button"
 CONF_PROGRESS = "progress"
@@ -274,6 +276,7 @@ ToshibaAbVentSwitch =  toshiba_ab_ns.class_(
 )
 
 ToshibaAbMonitorScanButton = toshiba_ab_ns.class_("ToshibaAbMonitorScanButton", button.Button)
+ToshibaAbReadSwitch = toshiba_ab_ns.class_("ToshibaAbReadSwitch", switch.Switch, cg.Component)
 ToshibaAbRestorePowerSwitch = toshiba_ab_ns.class_(
     "ToshibaAbRestorePowerSwitch", switch.Switch, cg.Component
 )
@@ -470,6 +473,8 @@ def _validate_wall_mounted_louvre(config):
                     "sensors: address 0xFF can't be polled: on a u-series VRF monitor code 0xFF is a command that "
                     "clears the outdoor unit's check code (the error is cleared and the display counts down)"
                 )
+    if CONF_WATCH in config and config[CONF_FRAME_FORMAT] not in ("auto", "n", "normal", "tcc-link", "hm"):
+        raise cv.Invalid(f"{CONF_WATCH} requires a Normal or HM bus (frame_format: auto, normal or hm)")
     for item in config.get(CONF_SENSORS, []):
         if item[CONF_SOURCE] != "monitor" and config[CONF_FRAME_FORMAT] not in ("auto", "n", "normal", "tcc-link", "hm"):
             raise cv.Invalid(
@@ -531,6 +536,39 @@ def _monitor_scan_schema(value):
     if value[CONF_FIRST_CODE] > value[CONF_LAST_CODE]:
         raise cv.Invalid("first_code must not exceed last_code")
     return value
+
+
+def _read_list(value):
+    """Numbers of one read source: no repeats, and never 0xFF."""
+    numbers = cv.ensure_list(cv.hex_uint8_t)(value)
+    for i, number in enumerate(numbers):
+        if number == 0xFF:
+            raise cv.Invalid("0xFF can't be read: as a monitor code it is a command that clears the outdoor unit's "
+                             "fault code, and it is refused for E8 numbers too", path=[i])
+        if number in numbers[:i]:
+            raise cv.Invalid(f"0x{number:02X} is listed twice", path=[i])
+    return numbers
+
+
+READ_LISTS = {cv.Optional(key, default=[]): _read_list for key in READ_SOURCES}
+
+
+def _some_read_list(value):
+    if not any(value[key] for key in READ_SOURCES):
+        raise cv.Invalid(f"at least one of {', '.join(READ_SOURCES)} must list a number")
+    return value
+
+
+WATCH_SCHEMA = cv.All(cv.Schema({
+    cv.Required(CONF_SWITCH): cv.maybe_simple_value(
+        switch.switch_schema(ToshibaAbReadSwitch, default_restore_mode="RESTORE_DEFAULT_OFF",
+                             entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
+        key=CONF_NAME,
+    ),
+    cv.Optional(CONF_INTERVAL, default="60s"): cv.All(
+        cv.positive_time_period_milliseconds, cv.Range(min=cv.TimePeriod(seconds=10))),
+    **READ_LISTS,
+}), _some_read_list)
 
 
 def _function_switch(extra=None):
@@ -844,6 +882,8 @@ CONFIG_SCHEMA = cv.All(
         cv.Optional(CONF_SETTING_MODE): binary_sensor.binary_sensor_schema(),
         # One-shot scan of monitor codes 0x00-0xFF, one log line per code (Normal/HM only).
         cv.Optional(CONF_MONITOR_SCAN): _monitor_scan_schema,
+        # Numbers asked while a switch is on, answered only in the log (Normal/HM).
+        cv.Optional(CONF_WATCH): WATCH_SCHEMA,
         # Range of the TA and external sensor values the regular temperature report may send, °C (Normal/HM).
         cv.Optional(CONF_INTAKE_AIR_VALID_RANGE, default={}): _valid_range(0.0, 45.0),
         cv.Optional(CONF_SETTING_MODE_SETTLE_TIME, default="60s"): cv.positive_time_period_milliseconds,
@@ -1229,6 +1269,14 @@ async def to_code(config):
         if (scan[CONF_REPLY_TIMEOUT].total_milliseconds, scan[CONF_SPACING].total_milliseconds) != (5000, 1000):
             cg.add(var.set_monitor_scan_timing(
                 scan[CONF_REPLY_TIMEOUT].total_milliseconds, scan[CONF_SPACING].total_milliseconds))
+    if CONF_WATCH in config:
+        watch = config[CONF_WATCH]
+        cg.add_define("USE_TOSHIBA_AB_WATCH")
+        cg.add(var.set_watch_switch(await switch.new_switch(watch[CONF_SWITCH])))
+        cg.add(var.set_watch_interval(watch[CONF_INTERVAL].total_milliseconds))
+        for key, source in READ_SOURCES.items():
+            for number in watch[key]:
+                cg.add(var.add_watch(getattr(ReadSource, source), number))
     if config.get(CONF_RESTORE_POWER_AFTER_SETTING_MODE) or any(
         key in config for key in (CONF_SETTING_MODE, CONF_RESTORE_POWER_SWITCH, CONF_SETTING_MODE_HINT)
     ):

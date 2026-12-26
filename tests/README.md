@@ -153,6 +153,10 @@ with `-Wl,--wrap` to replace `millis()`): bytes arrive at 2400 baud, the board's
 and the unit answers what it is asked. They check that questions queued before registration stay queued and
 are each asked once afterwards, with the announce ACK and without it.
 
+`watch:` checks (`tests/test_watch_snapshot.h`) verify every number of all three sources once per interval,
+spread out, the log lines for a value, `A2`, `A3` and no answer, one question for a number that is also a
+sensor, and nothing with the switch off. `tests/test_read_list_config.py` checks the YAML options.
+
 ## Estia R32 telemetry
 
 Generate a host source tree and run the integration checks with ESPHome 2026.9.1

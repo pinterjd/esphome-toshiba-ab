@@ -446,6 +446,40 @@ Each answer is logged at DEBUG with all its bytes, for example `E8 id=0x94 raw=0
 `Outdoor E8 id=0x19 raw=00000465`. The frames are in
 [docs/frame_formats.md](docs/frame_formats.md#e8-reads-indoor-and-outdoor).
 
+### Watch numbers in the log (Normal and HM)
+
+For debugging, `watch:` asks numbers as `sensors:` entries do, but the answers go only to the log. While
+its switch is on (off by default; it keeps its state over a restart), every number is asked once per
+`interval`, spread out over it, through the same queue as the sensors.
+
+```yaml
+climate:
+  - platform: toshiba_ab
+    # ...
+    watch:
+      switch: "Watch"
+      interval: 60s               # default 60s, at least 10s
+      monitor: [0x0E, 0xE1]       # monitor codes
+      e8: [0x90, 0x95, 0x97]      # indoor E8 numbers
+      outdoor_e8: [0x1B, 0x20]    # outdoor E8 numbers
+```
+
+At least one of the three lists is needed. Each answer is one INFO line, tag `e8_watch`, with the bytes as
+received:
+
+```text
+E8 90 value F0
+out E8 1B value 00 00 14 EC
+mon E1 value 00 14
+E8 84 not available
+```
+
+`busy` and `no answer` are logged the same way. A number that is also a `sensors:` entry is asked once when
+both are due, and that answer is both published and logged. `0xFF` is refused in every list: as a monitor
+code it is a command that clears the outdoor unit's fault code. A question takes about a second, so keep
+the lists short enough to fit in the interval beside the sensors: the queue holds 32, and logs a warning
+when it has to drop one.
+
 ### Scan every monitor code (Normal and HM)
 
 To find out which monitor codes your system answers, add a `monitor_scan:` block. Pressing its
