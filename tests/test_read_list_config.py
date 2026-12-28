@@ -56,14 +56,20 @@ with tempfile.TemporaryDirectory(prefix="read-list-config-", dir=work) as temp:
             {"switch": "W"},                                   # no list
             {"e8": [1]},                                       # no switch
             {"switch": "W", "monitor": [0xFF]},                # a command
-            {"switch": "W", "e8": [0xFF]},
-            {"switch": "W", "outdoor_e8": [1, 0xFF]},
             {"switch": "W", "e8": [1, 1]},                     # twice in one list
             {"switch": "W", "e8": [1], "interval": "1s"},
     ), 10):
         refused(temp, index, {"frame_format": "hm", "watch": bad})
     for index, frame_format in enumerate(("a0", "tu2c", "estia"), 30):
         refused(temp, index, {"frame_format": frame_format, "watch": {"switch": "W", "e8": [1]}})
+
+    # 0xFF is a command as a monitor code only: E8 number 0xFF is read like any other.
+    e8_ff = {"e8": [0xFF], "outdoor_e8": [1, 0xFF]}
+    source, _ = generate(temp, 39, {"frame_format": "hm", "watch": {"switch": "W", **e8_ff},
+                                    "snapshot": {"button": "S", **e8_ff}})
+    for call in ("add_watch", "add_snapshot"):
+        for name in ("E8", "OUTDOOR_E8"):
+            assert f"{call}(toshiba_ab::ReadSource::{name}, 0xFF)" in source, (call, name)
 
     # snapshot: a button or a switch, the defaults, and the scan engine.
     source, defines = generate(temp, 40, {"frame_format": "hm", "snapshot": {"button": "Snapshot", **lists}})
@@ -79,8 +85,6 @@ with tempfile.TemporaryDirectory(prefix="read-list-config-", dir=work) as temp:
             {"button": "S"},                                   # no list
             {"e8": [1]},                                       # nothing to start it
             {"button": "S", "monitor": [0xFF]},
-            {"button": "S", "e8": [0xFF]},
-            {"button": "S", "outdoor_e8": [0xFF]},
             {"button": "S", "outdoor_e8": [2, 2]},
             {"button": "S", "e8": [1], "interval": "59min"},
             {"button": "S", "e8": [1], "quiet_time": "249ms"},

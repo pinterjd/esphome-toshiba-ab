@@ -409,6 +409,28 @@ static void refusal_checks() {
   }
 }
 
+// E8 number FF has the value that marks "no monitor question". A question for
+// it is outstanding all the same, through other answers, until its own.
+static void number_ff_checks() {
+  for (const auto source : {E8, OUTDOOR}) {
+    Board board;
+    auto &values = board.add(source, 0xFF);
+    board.ask(0xFF, source);
+    assert(!board.enqueue_sensor_query_(0xFF, source));  // waiting
+    board.hear(MON_CC, true);
+    board.hear(source == E8 ? OUT_43 : IN_0F, true);
+    assert(board.waits_for(0xFF, source) && values.empty());
+    board.hear(source == E8 ? IN_0F : OUT_43, true);
+    assert(!board.sensor_query_outstanding_ && values == Values{source == E8 ? 15.0f : 67.0f});
+  }
+  // Seen on the wall head's bus, 2026-12-28.
+  Board board(FrameFormat::HM, 0x03, 0x40);
+  auto &values = board.add(E8, 0xFF);
+  assert(board.ask(0xFF, E8) == hex_bytes("40 03 15 06 08 E8 00 01 00 FF 4E"));
+  board.hear("03 40 18 04 80 A2 00 E8 95");
+  assert(!board.sensor_query_outstanding_ && values.empty() && board.monitor_backoff_(0xFF, E8)->misses == 1);
+}
+
 // Type 18 also carries command ACKs.
 static void command_checks() {
   const auto command = hm_wire_frame(hex_bytes(COMMAND_41));
@@ -663,6 +685,7 @@ static void e8_read_checks() {
   e8_test::cross_checks();
   e8_test::stray_checks();
   e8_test::refusal_checks();
+  e8_test::number_ff_checks();
   e8_test::command_checks();
   e8_test::value_checks();
   e8_test::queue_checks();

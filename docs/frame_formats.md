@@ -713,7 +713,11 @@ are not monitor codes: the same number means different things in each.
 - The outdoor question goes to the indoor unit, which relays it, like a monitor query. It has nine data
   bytes, one more than a monitor query.
 - The three bytes before the number are always `00 01 00` indoors and `00 00 00` outdoors. The component
-  never sends anything else there, and never asks for number `FF`.
+  never sends anything else there.
+- Number `FF` is read like any other. Only *monitor* code `FF` is a command (see above). **Captured:**
+  indoor `E8 FF`, asked three times on a wall head (2026-12-28), got the ordinary refusal
+  (`40 03 15 06 08 E8 00 01 00 FF 4E` → `03 40 18 04 80 A2 00 E8 95`) and had no visible effect.
+  Outdoor `E8 FF` has not been tried.
 - **Captured:** the indoor question in both framings and the outdoor one in HM, which units answer.
 - **Not yet confirmed:** the classic outdoor question. It is calculated from the HM one and has probably
   never been sent to a unit.

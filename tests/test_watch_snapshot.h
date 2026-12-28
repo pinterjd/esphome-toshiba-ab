@@ -618,7 +618,7 @@ static void time_checks() {
   }
 }
 
-// monitor_scan's E8 buttons: 00 to FE of one source.
+// monitor_scan's E8 buttons: 00 to FF of one source.
 static void e8_scan_checks() {
   for (const ReadSource source : {ReadSource::E8, ReadSource::OUTDOOR_E8}) {
     const bool outdoor = source == ReadSource::OUTDOOR_E8;
@@ -649,16 +649,16 @@ static void e8_scan_checks() {
     while (board.scan_.active) board.step();
     const uint32_t took = board.elapsed() - from;
     assert(board.scan_.end == 1 && board.collisions == 0);
-    // 00 to FE once each (11 twice), and none of the sensor's questions meanwhile.
+    // 00 to FF once each (11 twice), and none of the sensor's questions meanwhile.
     const auto asked = questions_from(board, before);
-    assert(asked.size() == 256);
-    for (const auto &q : asked) assert(q.first.source == source && q.first.number != 0xFF);
-    for (unsigned n = 0; n < 0xFF; ++n) assert(board.count(source, n) == (n == 0x11 ? 2u : 1u));
+    assert(asked.size() == 257);
+    for (const auto &q : asked) assert(q.first.source == source);
+    for (unsigned n = 0; n <= 0xFF; ++n) assert(board.count(source, n) == (n == 0x11 ? 2u : 1u));
     assert(board.lines("[e8_scan] " + kind + " 10 not available") == 1);
     assert(board.lines("[e8_scan] " + kind + " 12 no answer") == 1);
     assert(board.lines(value_line({source, 0x11})) == 1 && board.lines(value_line({source, 0xFE})) == 1);
     assert(board.has("[e8_scan] start " + name + ": heap 0 free, 0 largest block\n"));
-    assert(board.has("end " + name + ": asked 255, value 253, not available 1, busy 0, no answer 1, complete;"));
+    assert(board.has("end " + name + ": asked 256, value 254, not available 1, busy 0, no answer 1, complete;"));
     // The command and the temperature reports went out during it.
     size_t commands = 0, reports = 0;
     for (size_t i = before; i < board.sent.size(); ++i) {
@@ -667,7 +667,7 @@ static void e8_scan_checks() {
     }
     assert(commands == 1 && reports >= 8 && took > 180000);
     board.run(30000);
-    assert(states.front() == (outdoor ? "outdoor E8 1/255" : "E8 1/255") && states.back() == "done: 253 answered");
+    assert(states.front() == (outdoor ? "outdoor E8 1/256" : "E8 1/256") && states.back() == "done: 254 answered");
     assert(board.polled[0]->values.size() >= 2 && board.sensor_query_timeouts_ == 0);
     std::cout << "Full " << name << ": " << took / 1000 << " s" << std::endl;
   }
@@ -688,8 +688,93 @@ static void e8_scan_checks() {
   std::cout << "E8 scan checks passed\n";
 }
 
+// E8 number FF is an ordinary number: only monitor code FF is a command. It is
+// also the value that marks "no question" for monitor codes.
+static void e8_number_ff_checks() {
+  struct Bus {
+    FrameFormat format;
+    bool hm_answers;
+  };
+  for (const Bus bus : {Bus{FrameFormat::NORMAL, false}, Bus{FrameFormat::HM, false}, Bus{FrameFormat::HM, true}})
+    for (const ReadSource source : {ReadSource::E8, ReadSource::OUTDOOR_E8})
+      for (const bool refused : {false, true}) {
+        const bool outdoor = source == ReadSource::OUTDOOR_E8;
+        const Question ff{source, 0xFF};
+        const std::string line = refused ? std::string("[e8_scan] ") + (outdoor ? "out E8" : "E8") + " FF not available"
+                                         : value_line(ff);
+        const std::string watched = "[e8_watch]" + line.substr(line.find(' '));
+        const std::vector<uint8_t> value = value_of(ff);
+        const auto setup = [&](Board &board) {
+          board.behaviour = [&board, &bus, ff, outdoor, refused](const Question &q, unsigned) {
+            Answer a;
+            if (q.number == ff.number && refused) a.kind = Answer::A2;
+            if (!bus.hm_answers) return a;
+            if (a.kind == Answer::VALUE) a.value = value_of(q);
+            const auto f = answer_frame(board.unit_address, board.board_address, q, a);
+            board.transmit(hm_from_unit(board.unit_address, board.board_address, outdoor ? 0x1A : 0x18,
+                                        std::vector<uint8_t>(f.begin() + 4, f.end() - 1)),
+                           ANSWER_DELAY_MS);
+            a.kind = Answer::NONE;
+            return a;
+          };
+        };
+        // A sensors: entry.
+        {
+          Board board(0x00, 0x41, bus.format);
+          setup(board);
+          board.sensor(source, 0xFF, 10000, 500);
+          board.run(25000);
+          assert(board.count(source, 0xFF) == 3 && board.sensor_query_timeouts_ == 0);
+          if (refused)
+            assert(board.polled[0]->values.empty() && board.monitor_backoff_(0xFF, source)->misses == 3);
+          else
+            assert(board.polled[0]->values == std::vector<float>(3, outdoor ? 0xABFF : 0xA5));
+        }
+        // watch:
+        {
+          Board board(0x00, 0x41, bus.format);
+          setup(board);
+          WatchSetup watch(board, {ff}, 10000);
+          flip(watch.sw, true);
+          board.run(25000);
+          assert(board.lines(watched) == 3 && board.sensor_query_timeouts_ == 0);
+        }
+        // snapshot:
+        {
+          Board board(0x00, 0x41, bus.format);
+          setup(board);
+          SnapshotSetup snapshot(board, {ff, {source, 0x01}});
+          board.run(1000);
+          assert(board.start_snapshot());
+          board.run(20000);
+          assert(board.scan_.end == 1 && board.count(source, 0xFF) == 1);
+          assert(board.lines(line) == 1 && board.lines(value_line({source, 0x01})) == 1);
+        }
+        // The scan's last number.
+        {
+          Board board(0x00, 0x41, bus.format);
+          setup(board);
+          board.run(1000);
+          assert(board.start_e8_scan(source));
+          while (board.scan_.active) board.step();
+          assert(board.scan_.end == 1 && board.count(source, 0xFF) == 1 && board.lines(line) == 1);
+          assert(board.has(std::string("asked 256, value ") + (refused ? "255, not available 1" : "256, not available 0") +
+                           ", busy 0, no answer 0, complete;"));
+        }
+      }
+  // Monitor code FF stays unasked on an HM bus, with E8 number FF waiting or not.
+  Board board;
+  assert(board.enqueue_sensor_query_(0xFF, ReadSource::E8) && board.enqueue_sensor_query_(0xFF, ReadSource::OUTDOOR_E8));
+  assert(!board.enqueue_sensor_query_(0xFF, ReadSource::MONITOR) && board.pending_count_ == 2);
+  board.run(10000);
+  assert(board.count(ReadSource::MONITOR, 0xFF) == 0 && board.count(ReadSource::E8, 0xFF) == 1 &&
+         board.count(ReadSource::OUTDOOR_E8, 0xFF) == 1);
+  std::cout << "E8 number FF checks passed\n";
+}
+
 static void snapshot_checks() {
   e8_scan_checks();
+  e8_number_ff_checks();
   snapshot_full_checks();
   snapshot_answer_checks();
   snapshot_stop_checks();

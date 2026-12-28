@@ -1451,8 +1451,9 @@ bool ToshibaAbClimate::enqueue_sensor_query_(uint8_t id, ReadSource source) {
   if (!this->scan_queue_open_()) return false;  // regular polling is paused during a scan
 #endif
   if (source != ReadSource::MONITOR && this->e8_refused_()) return false;
-  // 0xFF clears the outdoor unit's check code on an HM bus: never poll it.
-  if (id == MONITOR_CODE_CLEAR_CHECK_CODE && this->data_reader.frame_format() == FrameFormat::HM) {
+  // Monitor code 0xFF clears the outdoor unit's check code on an HM bus: never poll it.
+  if (source == ReadSource::MONITOR && id == MONITOR_CODE_CLEAR_CHECK_CODE &&
+      this->data_reader.frame_format() == FrameFormat::HM) {
     ESP_LOGW(TAG, "Monitor code 0xFF clears the outdoor unit's check code; not queried");
     return false;
   }
