@@ -486,11 +486,15 @@ converts the AWSU52's frame to `08 54 04 20 00 00 00`, the classic layout (mode 
 function and value).
 
 **Read-back, air-handler layout only.** The master's status carries `… 6A 00 55 55 <A> 00 00 <B> 76 6E …`
-(`0x1C`, from the target temperature on; `0x58` has two bytes more before `55 55`). `<A>` is `40`
-normal and `41` with energy saving on (bit 0), in both `0x1C` and `0x58`. `<B>` goes `00`→`40` with
+(`0x1C`, from the target temperature on; `0x58` has two bytes more before `55 55`). In cool and fan
+mode the pair is `33 33` instead of `55 55`. `<A>` is at offset 9 from the `81` marker in `0x1C` and offset 11
+in `0x58`. Its bit 0 is energy saving (`40` → `41`) and bit 6
+(`40`) night operation, in both `0x1C` and `0x58`. Night operation followed each of four changes on
+2026-12-20 within about a second, three from the AWSU52 and one from the board, and matched the last
+command in every later status, in heat and in cool. `<B>` goes `00`→`40` with
 soft cooling on (`0x1C`, 15:10:47 → `00` at 15:11:04); its position in `0x58` is unverified, so only
 `0x1C` is read. The wall head's status (`81 35 44 00 00 67 00 50 00 …`) has no `55 55` block and
-nothing is read from it. Night operation has no read-back.
+nothing is read from it. The component does not read the night operation bit yet.
 
 ### Energy-saving percentage (indoor DN C2)
 

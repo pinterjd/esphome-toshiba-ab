@@ -592,7 +592,8 @@ The switches follow every `11/54` frame on the bus, from any remote, ACKed or no
 reads back the setting, the status wins: on an air handler's status (`55 55 <energy saving> 00 00
 <soft cooling> 76 6E`) energy saving is read from `0x1C` and `0x58`, and soft cooling from `0x1C`. A
 wall head's status has no such block, so there the switches follow frames and your own commands only.
-Night operation has no read-back anywhere: its switch shows what was last sent or seen. A command that
+An air handler's status also carries night operation (bit `0x40` of the energy saving byte), but the
+component does not read it yet: its switch shows what was last sent or seen. A command that
 is not acknowledged puts the switch back. While a setting session runs, switch commands are dropped
 with a warning, like Home Assistant's. The switches don't restore their state at boot (a restored "on"
 would be sent to the unit); they show unknown until a frame or a command.
