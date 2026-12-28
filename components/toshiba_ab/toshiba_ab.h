@@ -143,6 +143,13 @@ const uint8_t STATUS_DATA_FLAGS_BYTE = 4;
 // STATUS_DATA_FLAGS_BYTE bits (0x80 filter is decoded inline).
 // 0x02: pre-heat / defrost (hot start); the fan stops and louvres park.
 const uint8_t STATUS_FLAG_PREHEATING = 0x02;
+// Outdoor defrost, HM 0x1C STATUS only: the byte after the setpoint. In 0x58 the
+// same index holds the room temperature.
+const uint8_t STATUS_DEFROST_BYTE = 7;
+const uint8_t STATUS_DEFROST_MASK = 0x10;
+// The longest defrost seen is 270 s. After this long without a 0x1C that has the
+// flag on, the one that ended it was lost.
+static constexpr uint32_t DEFROST_TIMEOUT_MS = 10UL * 60UL * 1000UL;
 // 0x04: mode conflict: the requested mode differs from the outdoor unit's
 // current operating mode. Cool and dry wait in standby; fan-only keeps running.
 // Observed on a u-series VRF with heating priority: set about 20 s after
@@ -1558,6 +1565,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void set_filter_alert_sensor(binary_sensor::BinarySensor *sensor) { filter_alert_sensor_ = sensor; }
   void set_mode_conflict_binary_sensor(binary_sensor::BinarySensor *sensor) { mode_conflict_binary_sensor_ = sensor; }
   void set_preheating_binary_sensor(binary_sensor::BinarySensor *sensor) { preheating_binary_sensor_ = sensor; }
+  void set_defrosting_binary_sensor(binary_sensor::BinarySensor *sensor) { defrosting_binary_sensor_ = sensor; }
   void set_louver_swing_binary_sensor(binary_sensor::BinarySensor *sensor) { louver_swing_binary_sensor_ = sensor; }
   void set_louver_position_sensor(sensor::Sensor *sensor) { louver_position_sensor_ = sensor; }
   void set_fan_step_sensor(sensor::Sensor *sensor) { fan_step_sensor_ = sensor; }
@@ -2308,6 +2316,11 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   optional<bool> mode_conflict_state_;
   binary_sensor::BinarySensor *preheating_binary_sensor_{nullptr};
   optional<bool> preheating_state_;
+  binary_sensor::BinarySensor *defrosting_binary_sensor_{nullptr};
+  optional<bool> defrosting_state_;  // unknown until the first HM 0x1C STATUS
+  bool defrost_{false};
+  uint32_t defrost_ms_{0};  // the last 0x1C with the flag on
+  void defrost_tick_(uint32_t now);
   // Read-only louvre state (separate from the writable wall_mounted_louvre select).
   void decode_louver_broadcast_(const DataFrame *frame);
   // The fan half step of an HM status, into tcc_state.fan_half.

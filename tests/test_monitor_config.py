@@ -183,6 +183,15 @@ with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
         raise AssertionError("sensors: 0xFF accepted on hm")
     generate(temp, 25, {"frame_format": "normal", "sensors": [item(0xFF)]})  # other formats unchanged
     generate(temp, 26, {"frame_format": "hm", "sensors": [item(0xFE)]})
+    # Status features: absent emits nothing; HM only.
+    assert "set_defrosting_binary_sensor" not in generate(temp, 27, {"frame_format": "hm"})
+    assert "set_defrosting_binary_sensor(" in generate(temp, 28, {"frame_format": "hm", "defrosting": {"name": "D"}})
+    for index, fmt in enumerate(("auto", "normal", "a0"), 60):
+        try:
+            generate(temp, index, {"frame_format": fmt, "defrosting": {"name": "D"}})
+        except subprocess.CalledProcessError:
+            continue
+        raise AssertionError(f"defrosting accepted on {fmt}")
     # Setpoint limits: absent emits nothing; °F values are converted; a range
     # that is backwards is an error; limits outside visual only warn.
     source = generate(temp, 30, {"frame_format": "hm"})

@@ -3079,6 +3079,12 @@ __attribute__((noinline)) void ToshibaAbClimate::decode_status_extras_(const Dat
                            (flags & STATUS_FLAG_MODE_CONFLICT) != 0);
   publish_binary_on_change(this->preheating_binary_sensor_, this->preheating_state_,
                            (flags & STATUS_FLAG_PREHEATING) != 0);
+  if (!extended && this->data_reader.frame_format() == FrameFormat::HM && frame->data_length > STATUS_DEFROST_BYTE) {
+    this->defrost_ = (frame->data[STATUS_DEFROST_BYTE] & STATUS_DEFROST_MASK) != 0;
+    if (this->defrost_)
+      this->defrost_ms_ = millis();
+    publish_binary_on_change(this->defrosting_binary_sensor_, this->defrosting_state_, this->defrost_);
+  }
 
   if (this->louver_swing_binary_sensor_ != nullptr || this->louver_position_sensor_ != nullptr) {
     const uint8_t position = (frame->data[STATUS_DATA_MODEPOWER_BYTE] >> 2) & 0x07;
@@ -3102,6 +3108,16 @@ __attribute__((noinline)) void ToshibaAbClimate::decode_status_extras_(const Dat
       ESP_LOGV(TAG, "Fan code %u%s has no known step", fan_code, half ? " +half" : "");
     }
   }
+}
+
+// From loop().
+void __attribute__((noinline)) ToshibaAbClimate::defrost_tick_(uint32_t now) {
+  // now may be a little older than defrost_ms_: signed.
+  if (!this->defrost_ || static_cast<int32_t>(now - this->defrost_ms_) < static_cast<int32_t>(DEFROST_TIMEOUT_MS))
+    return;
+  this->defrost_ = false;
+  ESP_LOGW(TAG, "No end of defrost in 10 minutes: cleared");
+  publish_binary_on_change(this->defrosting_binary_sensor_, this->defrosting_state_, false);
 }
 
 void ToshibaAbClimate::update_remote_error_(bool active) {
@@ -4467,6 +4483,7 @@ void ToshibaAbClimate::loop() {
 #ifdef USE_TOSHIBA_AB_WATCH
   this->watch_tick_(now);
 #endif
+  this->defrost_tick_(now);
   // Before the send block, so a due announce can go in this pass.
   this->hm_announce_step_(now);
   const bool bus_can_send = !this->read_only_ && !initial_send_block_active && !rx_pending &&
