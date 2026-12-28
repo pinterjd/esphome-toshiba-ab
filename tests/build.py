@@ -4,7 +4,8 @@ usage: build.py [--src GENERATED_SRC] [--build-dir DIR] -o BINARY SOURCE... -- F
 
 Without a build directory everything is compiled from scratch. With one, an
 object is reused only while its key and every file it was compiled from (g++
--MMD) are unchanged. The key covers the flags, the compiler and the generated
+-MMD) are unchanged. Files are compared by content only: the clock can step
+backwards, so file times say nothing. The key covers the flags, the compiler and the generated
 source, which includes ESPHome's version, so a change to any of those rebuilds
 everything.
 """
@@ -17,7 +18,6 @@ import os
 import subprocess
 import sys
 import tempfile
-import time
 
 repo = Path(__file__).resolve().parents[1]
 
@@ -47,7 +47,16 @@ def dependencies(dep_file):
     return [p.replace("\0", " ") for p in text.replace("\\ ", "\0").split()]
 
 
-def compile_object(source, flags, key, directory):
+def snapshot(roots):
+    """Every file's content before anything is compiled.
+
+    An object is recorded with these, so a file saved during the build no longer
+    matches its record and is compiled again next time.
+    """
+    return {p: digest(p) for root in roots for p in Path(root).resolve().rglob("*") if p.is_file()}
+
+
+def compile_object(source, flags, key, directory, before):
     name = f"{source.stem}-{hashlib.sha256(str(source).encode()).hexdigest()[:12]}"
     obj, dep_file, record = (directory / f"{name}{suffix}" for suffix in (".o", ".d", ".json"))
     try:
@@ -57,12 +66,12 @@ def compile_object(source, flags, key, directory):
     except (OSError, ValueError, KeyError):
         pass
     record.unlink(missing_ok=True)
-    started = time.time()
     subprocess.run(["g++", *flags, "-MMD", "-MF", str(dep_file), "-c", str(source), "-o", str(obj)], check=True)
     deps = dependencies(dep_file)
-    # A file saved while it was being compiled is compiled again next time.
-    if all(Path(p).stat().st_mtime < started for p in deps):
-        record.write_text(json.dumps({"key": key, "deps": {p: digest(p) for p in deps}}))
+    hashes = {p: before.get(Path(p).resolve()) for p in deps}
+    # A dependency outside the snapshot leaves the object unrecorded, to be rebuilt.
+    if None not in hashes.values():
+        record.write_text(json.dumps({"key": key, "deps": hashes}))
     return obj, True
 
 
@@ -74,8 +83,9 @@ def build(binary, sources, flags, link_flags=(), src=None, build_dir=None):
             list(flags), subprocess.run(["g++", "--version"], check=True, capture_output=True, text=True).stdout,
             generated_digest(Path(src).resolve()) if src else None,
         ]).encode()).hexdigest()
+        before = snapshot([repo / "components", repo / "tests", *([src] if src else [])])
         with ThreadPoolExecutor(max_workers=os.cpu_count()) as pool:
-            results = list(pool.map(lambda s: compile_object(Path(s), flags, key, directory), sources))
+            results = list(pool.map(lambda s: compile_object(Path(s), flags, key, directory, before), sources))
         print(f"{Path(binary).name}: compiled {sum(built for _, built in results)} of {len(results)} objects", flush=True)
         subprocess.run(["g++", *link_flags, *(str(obj) for obj, _ in results), "-o", str(binary)], check=True)
 

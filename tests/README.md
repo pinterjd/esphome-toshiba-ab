@@ -11,8 +11,8 @@ Neither builds for the ESP8266. The script looks for each ESPHome version in `ES
 `work/tools/venv*` and `python3`, and says how to install a missing one. Steps run in parallel; their logs are in
 `work/run_all/<version>/`.
 
-Quick mode keeps objects in `work/obj/`. An object is rebuilt when a file it was compiled from changes (g++
-`-MMD`), and all of them when the flags, the compiler, the ESPHome version or the generated source change.
+Quick mode keeps objects in `work/obj/`. An object is rebuilt when the content of a file it was compiled from
+changes (g++ `-MMD`; file times are not used), and all of them when the flags, the compiler, the ESPHome version or the generated source change.
 "Generated source" leaves out the tree's copies of `components/`, which are tracked file by file, and
 `build_info_data`. The config tests are skipped, with a message, when `components/*.py`, `tests/*.yaml` and
 `tests/test_*_config.py` all match HEAD.
