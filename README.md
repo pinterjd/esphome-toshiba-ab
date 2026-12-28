@@ -475,8 +475,8 @@ E8 84 not available
 ```
 
 `busy` and `no answer` are logged the same way. A number that is also a `sensors:` entry is asked once when
-both are due, and that answer is both published and logged. `0xFF` is refused in every list: as a monitor
-code it is a command that clears the outdoor unit's fault code. A question takes about a second, so keep
+both are due, and that answer is both published and logged. `0xFF` is refused in the `monitor` list: as a
+monitor code it is a command that clears the outdoor unit's fault code. A question takes about a second, so keep
 the lists short enough to fit in the interval beside the sensors: the queue holds 32, and logs a warning
 when it has to drop one.
 
@@ -499,8 +499,8 @@ climate:
       outdoor_e8: [0x05, 0x1B]
 ```
 
-At least one of the three lists and a `button` or a `switch` are needed; `0xFF` is refused in every list.
-The monitor codes are asked first, then the E8 numbers, then the outdoor E8 numbers:
+At least one of the three lists and a `button` or a `switch` are needed; `0xFF` is refused in the
+`monitor` list. The monitor codes are asked first, then the E8 numbers, then the outdoor E8 numbers:
 
 ```text
 start snapshot scan: heap 18776 free, 10232 largest block
@@ -598,7 +598,7 @@ as ÷10, and the code's name from `docs/frame_formats.md`, and prints a summary.
 
 #### Scan every E8 number
 
-`e8_button` and `outdoor_e8_button` ask `00`–`FE` of indoor or outdoor E8 in the same way:
+`e8_button` and `outdoor_e8_button` ask `00`–`FF` of indoor or outdoor E8 in the same way:
 
 ```yaml
     monitor_scan:

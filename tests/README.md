@@ -203,7 +203,7 @@ refused answers; five misses; each reason to stop; a command and a temperature r
 before and after; another remote asking its own questions; a message half received; and the hourly turns.
 The load and timing checks also print what they measure; the full-range code and memory
 scans must finish within about 10 % of their durations of December 2026. The same file checks `monitor_scan:`'s E8 and
-outdoor E8 buttons over `00`–`FE`.
+outdoor E8 buttons over `00`–`FF`.
 
 ## Estia R32 telemetry
 

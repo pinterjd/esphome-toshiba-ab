@@ -238,10 +238,6 @@ def _validate_sensor_source(item):
             if key in item:
                 raise cv.Invalid(f"{key} needs source: e8 or outdoor_e8; a monitor code is always one value", path=[key])
         return item
-    if item[CONF_ADDRESS] == 0xFF:
-        raise cv.Invalid(
-            f"address 0xFF can't be read with source: {source}: it is a command in the monitor codes, and nobody has "
-            "tried it here", path=[CONF_ADDRESS])
     if item.get(CONF_SCALE) == "temperature":
         if item.setdefault(CONF_BYTE_COUNT, 1) != 1:
             raise cv.Invalid(f"scale: temperature reads one byte of an E8 answer; {CONF_BYTE_COUNT} must be 1",
@@ -531,7 +527,7 @@ def _monitor_scan_schema(value):
                 button.button_schema(ToshibaAbMonitorScanButton, entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
                 key=CONF_NAME,
             ),
-            # Every indoor or outdoor E8 number, 0x00 to 0xFE.
+            # Every indoor or outdoor E8 number, 0x00 to 0xFF.
             **{
                 cv.Optional(key): cv.maybe_simple_value(
                     button.button_schema(ToshibaAbE8ScanButton, entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
@@ -573,19 +569,21 @@ def _monitor_scan_schema(value):
     return value
 
 
-def _read_list(value):
-    """Numbers of one read source: no repeats, and never 0xFF."""
-    numbers = cv.ensure_list(cv.hex_uint8_t)(value)
-    for i, number in enumerate(numbers):
-        if number == 0xFF:
-            raise cv.Invalid("0xFF can't be read: as a monitor code it is a command that clears the outdoor unit's "
-                             "fault code, and it is refused for E8 numbers too", path=[i])
-        if number in numbers[:i]:
-            raise cv.Invalid(f"0x{number:02X} is listed twice", path=[i])
-    return numbers
+def _read_list(source):
+    """Numbers of one read source: no repeats, and never monitor code 0xFF."""
+    def validate(value):
+        numbers = cv.ensure_list(cv.hex_uint8_t)(value)
+        for i, number in enumerate(numbers):
+            if number == 0xFF and source == "monitor":
+                raise cv.Invalid("monitor code 0xFF can't be read: it is a command that clears the outdoor unit's "
+                                 "fault code", path=[i])
+            if number in numbers[:i]:
+                raise cv.Invalid(f"0x{number:02X} is listed twice", path=[i])
+        return numbers
+    return validate
 
 
-READ_LISTS = {cv.Optional(key, default=[]): _read_list for key in READ_SOURCES}
+READ_LISTS = {cv.Optional(key, default=[]): _read_list(key) for key in READ_SOURCES}
 
 
 def _some_read_list(value):

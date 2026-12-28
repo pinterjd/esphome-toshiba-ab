@@ -305,7 +305,7 @@ bool ToshibaAbClimate::start_scan_(ScanKind kind) {
   // A list scan leaves the queue as it is, and starts once a question that is
   // already out has been answered or given up.
   s.next_ms = now;
-  s.total = 0xFF;  // 00 to FE
+  s.total = 0x100;  // 00 to FF
   if (kind != ScanKind::MEMORY)  // start_memory_scan() has set it
     s.source = kind == ScanKind::OUTDOOR_E8 ? ReadSource::OUTDOOR_E8 : ReadSource::E8;
 #ifdef USE_TOSHIBA_AB_SNAPSHOT

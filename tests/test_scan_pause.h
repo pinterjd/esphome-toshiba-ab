@@ -151,11 +151,11 @@ static void scan_pause_checks() {
     }
     assert(longest < 180000);
     // Nothing of the scan lost or asked twice.
-    check_each_once(l.board, which, 0x00, 0xFE);
+    check_each_once(l.board, which, 0x00, which == Which::MONITOR ? 0xFE : 0xFF);
     if (which == Which::MONITOR)
       assert(l.board.has("SCAN done answered=255 a2=0 a3=0 timeout=0 other=0"));
     else
-      assert(l.board.has("asked 255, value 255, not available 0, busy 0, no answer 0, complete;"));
+      assert(l.board.has("asked 256, value 256, not available 0, busy 0, no answer 0, complete;"));
     const std::string name = which == Which::MONITOR ? "scan monitor" : which == Which::E8 ? "scan E8" : "scan outdoor E8";
     const std::string tag = which == Which::MONITOR ? "" : "[e8_scan] ";
     assert(l.board.lines(tag + name + ": waiting 60 s for normal polling") == l.breaks.size());
@@ -271,7 +271,7 @@ static void scan_time_checks() {
     assert(board.scan_.end == 1);
     const double seconds = (board.elapsed() - from) / 1000.0;
     std::cout << "Time: " << (which == Which::MONITOR ? "monitor" : which == Which::E8 ? "E8" : "outdoor E8")
-              << " 00-FE, quiet_time 250ms, max_pause 100s: " << seconds << " s" << std::endl;
+              << (which == Which::MONITOR ? " 00-FE" : " 00-FF") << ", quiet_time 250ms, max_pause 100s: " << seconds << " s" << std::endl;
     // About 10 % above 205, 201 and 217 s.
     assert(seconds <= (which == Which::MONITOR ? 225 : which == Which::E8 ? 221 : 238));
   }

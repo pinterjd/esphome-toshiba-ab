@@ -1741,7 +1741,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   // Each start function says whether the scan started.
   bool start_monitor_scan();
   void stop_monitor_scan();
-  // Every number 00 to FE of indoor or outdoor E8.
+  // Every number 00 to FF of indoor or outdoor E8.
   bool start_e8_scan(ReadSource source);
   // A scan or snapshot is running, a max_pause break included.
   bool scan_running() const { return this->scan_.active; }
