@@ -1,5 +1,24 @@
 # Reader regression checks
 
+## Running the checks
+
+```sh
+tests/run_all.sh          # quick: ESPHome 2026.9.1, rebuilds only what changed
+tests/run_all.sh --full   # from scratch with 2026.9.1 and 2026.12.2
+```
+
+Neither builds for the ESP8266. The script looks for each ESPHome version in `ESPHOME_PYTHON`, `work/venv*`,
+`work/tools/venv*` and `python3`, and says how to install a missing one. Steps run in parallel; their logs are in
+`work/run_all/<version>/`.
+
+Quick mode keeps objects in `work/obj/`. An object is rebuilt when a file it was compiled from changes (g++
+`-MMD`), and all of them when the flags, the compiler, the ESPHome version or the generated source change.
+"Generated source" leaves out the tree's copies of `components/`, which are tracked file by file, and
+`build_info_data`. The config tests are skipped, with a message, when `components/*.py`, `tests/*.yaml` and
+`tests/test_*_config.py` all match HEAD.
+
+## Reader checks
+
 These checks exercise the component's actual `DataFrameReader` with clean,
 zero-prefixed, back-to-back, and invalid-CRC PING frames, plus the option that
 allows equal source and destination addresses.
@@ -214,8 +233,8 @@ python3 tests/test_estia_config.py
 esphome compile tests/estia_esp8266.yaml
 ```
 
-GitHub Actions (`.github/workflows/estia.yml`) runs the host checks and compiles every `*_esp8266.yaml`
-fixture here on each push to any branch, and on pull requests from other repositories.
+GitHub Actions (`.github/workflows/estia.yml`) runs `tests/run_all.sh --full` with each ESPHome version and
+compiles every `*_esp8266.yaml` fixture here, one job each (add a new fixture to the workflow's list), on each push to any branch, and on pull requests from other repositories.
 `monitor_scan_esp8266.yaml` builds the scan alone; `monitor_scan_full_esp8266.yaml` adds `quiet_time`,
 `max_pause`, the memory scan, `watch:` and `snapshot:`, which change the code by `#define`.
 
