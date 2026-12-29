@@ -2887,8 +2887,7 @@ void ToshibaAbClimate::autoreset_remote_error_() {
   this->send_command(command);
 
   command = DataFrame{};
-  write_set_parameter_flags(&command, this->remote_address_, this->master_address_, this->command_mode_read_, &last_state,
-                            COMMAND_SET_TEMP | COMMAND_SET_FAN, this->is_hm_variant());
+  this->write_flags_command_(&command, &last_state, COMMAND_SET_TEMP | COMMAND_SET_FAN);
   this->send_command(command);
 
   command = DataFrame{};
@@ -2956,6 +2955,24 @@ __attribute__((noinline)) void ToshibaAbClimate::decode_louver_broadcast_(const 
   const uint8_t position = (frame->data[3] >> 3) & 0x07;
   ESP_LOGD(TAG, "Louvre broadcast from 0x%02X: position %u", frame->source, position);
   this->publish_louver_(position);
+}
+
+// Only with five levels, so that other boards send what they always have.
+void ToshibaAbClimate::decode_hm_fan_half_(const DataFrame *frame, bool extended) {
+  if (!this->is_hm_variant() || !this->uses_five_fan_levels_())
+    return;
+  const uint8_t half_byte = (extended ? EXTENDED_STATUS_LOUVER_MIRROR_BYTE : STATUS_LOUVER_MIRROR_BYTE) +
+                            STATUS_FAN_HALF_OFFSET_FROM_MIRROR;
+  tcc_state.fan_half = frame->data_length > half_byte && (frame->data[half_byte] & STATUS_FAN_HALF_MASK) != 0;
+}
+
+void ToshibaAbClimate::write_flags_command_(DataFrame *command, const TccState *state, uint8_t set_flags) {
+  write_set_parameter_flags(command, this->remote_address_, this->master_address_, this->command_mode_read_, state,
+                            set_flags, this->is_hm_variant());
+  if (this->is_hm_variant() && this->uses_five_fan_levels_() && state->fan_half) {
+    command->data[SET_PARAMETER_PAYLOAD_HEADER_SIZE + 1] |= COMMAND_FAN_HALF;
+    command->data[command->data_length] = command->calculate_crc();
+  }
 }
 
 // Read-only fields from 0x1C STATUS and 0x58 EXTENDED STATUS. The caller has
@@ -3194,6 +3211,7 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
               static_cast<float>(frame->data[STATUS_DATA_TARGET_TEMP_BYTE]) /
                   TEMPERATURE_CONVERSION_RATIO -
               TEMPERATURE_CONVERSION_OFFSET;
+          this->decode_hm_fan_half_(frame, false);
           // Same flags byte as 0x58 (the 0x58 handler decodes filter too).
           tcc_state.preheating = (frame->data[STATUS_DATA_FLAGS_BYTE] & STATUS_FLAG_PREHEATING) ? 1 : 0;
 
@@ -3232,6 +3250,7 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
           tcc_state.vent =
               (frame->data[STATUS_DATA_FANVENT_BYTE] & STATUS_DATA_VENT_MASK) >> STATUS_DATA_VENT_SHIFT_BITS;
 
+          this->decode_hm_fan_half_(frame, true);
           tcc_state.target_temp =
               static_cast<float>(frame->data[STATUS_DATA_TARGET_TEMP_BYTE]) /
                   TEMPERATURE_CONVERSION_RATIO -
@@ -4794,14 +4813,15 @@ std::vector<DataFrame> ToshibaAbClimate::create_commands(const struct TccState *
     commands.push_back(command);
   }
 
-  if (new_state->fan != tcc_state.fan || (use_tu2c && new_state->fan_half != tcc_state.fan_half)) {
+  // fan_half stays false except with five levels.
+  if (new_state->fan != tcc_state.fan || new_state->fan_half != tcc_state.fan_half) {
     ESP_LOGD(TAG, "Changing fan");
     auto command = DataFrame{};
     if (use_tu2c) {
       write_set_parameter_flags_tu2c(&command, this->remote_address_, this->tu2c_master_address_, new_state,
                                         COMMAND_SET_FAN);
     } else {
-      write_set_parameter_flags(&command, this->remote_address_, this->master_address_, this->command_mode_read_, new_state, COMMAND_SET_FAN, this->is_hm_variant());
+      this->write_flags_command_(&command, new_state, COMMAND_SET_FAN);
     }
     commands.push_back(command);
   }
@@ -4813,7 +4833,7 @@ std::vector<DataFrame> ToshibaAbClimate::create_commands(const struct TccState *
       write_set_parameter_flags_tu2c(&command, this->remote_address_, this->tu2c_master_address_, new_state,
                                         COMMAND_SET_TEMP);
     } else {
-      write_set_parameter_flags(&command, this->remote_address_, this->master_address_, this->command_mode_read_, new_state, COMMAND_SET_TEMP, this->is_hm_variant());
+      this->write_flags_command_(&command, new_state, COMMAND_SET_TEMP);
     }
     commands.push_back(command);
   }
@@ -4922,6 +4942,16 @@ void ToshibaAbClimate::control(const climate::ClimateCall &call) {
     new_state.target_temp = call.get_target_temperature().value();
   }
 
+  // The AWSU52 offers no auto fan in fan-only mode. The rest of the call goes on.
+  bool refused_fan = false;
+  if (this->is_hm_variant() && this->uses_five_fan_levels_() && new_state.mode == MODE_FAN_ONLY &&
+      call.get_fan_mode() == climate::CLIMATE_FAN_AUTO) {
+    ESP_LOGW(TAG, "Auto fan is not available in fan-only mode; fan command not sent");
+    new_state.fan = tcc_state.fan;
+    new_state.fan_half = tcc_state.fan_half;
+    refused_fan = true;
+  }
+
 #ifdef USE_TOSHIBA_AB_SETPOINT_LIMITS
   // Resulting mode and setpoint, whichever of them the call carried.
   bool limited_setpoint = false;
@@ -4938,6 +4968,8 @@ void ToshibaAbClimate::control(const climate::ClimateCall &call) {
   }
 #endif
   send_new_state(&new_state);
+  if (refused_fan)
+    this->publish_state();  // Put HA back on the unit's fan speed.
 #ifdef USE_TOSHIBA_AB_SETPOINT_LIMITS
   if (limited_setpoint) {
     // Snap HA's slider back to what was sent.

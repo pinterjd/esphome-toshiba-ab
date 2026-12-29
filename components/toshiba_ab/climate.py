@@ -457,8 +457,8 @@ def _validate_hm_transmit_framing(config):
 def _validate_fan_levels(config):
     tu2c = config[CONF_FRAME_FORMAT] in ("tu2c", "u", "wrapped")
     config.setdefault(CONF_FAN_LEVELS, 5 if tu2c else 3)
-    if config[CONF_FAN_LEVELS] == 5 and not tu2c:
-        raise cv.Invalid("fan_levels: 5 requires frame_format: tu2c")
+    if config[CONF_FAN_LEVELS] == 5 and not tu2c and config[CONF_FRAME_FORMAT] != "hm":
+        raise cv.Invalid("fan_levels: 5 requires frame_format: tu2c or hm")
     return config
 
 

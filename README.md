@@ -837,6 +837,22 @@ climate:
     heat_max_temperature: 78°F
 ```
 
+### Five fan levels (`hm`)
+
+`fan_levels: 5` is available with `frame_format: hm` (and is the default on `tu2c`). On `hm` the
+default stays `3`. It adds the half steps of a wall head, in the order Low, Low-Medium, Medium,
+Medium-High, High, plus Auto. A level set on any remote is shown, and every fan or setpoint command
+keeps the half step. Auto in fan-only mode is refused with a warning, as the AWSU52 doesn't offer it.
+
+**Half steps sent by the board are not yet tested on hardware.**
+
+```yaml
+climate:
+  - platform: toshiba_ab
+    frame_format: hm
+    fan_levels: 5
+```
+
 ### Function switches (night operation, energy saving, soft cooling)
 
 With `frame_format: normal` or `hm`, an optional `functions:` block adds the switches the RBC-AWSU52

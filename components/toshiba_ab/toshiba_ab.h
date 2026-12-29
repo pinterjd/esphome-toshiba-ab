@@ -148,6 +148,9 @@ const uint8_t STATUS_FLAG_PREHEATING = 0x02;
 // Observed on a u-series VRF with heating priority: set about 20 s after
 // selecting cool or dry and about 30 s after selecting fan-only.
 const uint8_t STATUS_FLAG_MODE_CONFLICT = 0x04;
+// The half step in a TCC-Link/HM 11/4C command, beside the fan code. The status
+// reports it elsewhere (STATUS_FAN_HALF_MASK).
+const uint8_t COMMAND_FAN_HALF = 0x40;
 // Louvre position: bits 4..2 of STATUS_DATA_MODEPOWER_BYTE, mirrored in bits
 // 6..4 of a later byte (data[8] in 0x1C, data[10] in 0x58, which carries room
 // temperature and E9 at data[7..8]). 1 = swing; other codes are unit-specific.
@@ -1650,7 +1653,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
  public:
   void set_fan_levels(uint8_t levels) { fan_levels_ = levels; }
   bool uses_five_fan_levels_() const {
-    return data_reader.frame_format() == FrameFormat::TU2C && fan_levels_ == 5;
+    if (data_reader.frame_format() == FrameFormat::TU2C) return fan_levels_ != 3;
+    return this->is_hm_variant() && fan_levels_ == 5;
   }
   bool is_hm_variant() const { return data_reader.frame_format() == FrameFormat::HM; }
   bool is_estia_first_gen() const { return data_reader.frame_format() == FrameFormat::ESTIA; }
@@ -2290,6 +2294,11 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   optional<bool> preheating_state_;
   // Read-only louvre state (separate from the writable wall_mounted_louvre select).
   void decode_louver_broadcast_(const DataFrame *frame);
+  // The fan half step of an HM status, into tcc_state.fan_half.
+  void decode_hm_fan_half_(const DataFrame *frame, bool extended);
+  // An 11/4C for this bus: write_set_parameter_flags() plus what the board's
+  // options add to it.
+  void write_flags_command_(DataFrame *command, const TccState *state, uint8_t set_flags);
   void publish_louver_(uint8_t position);
   binary_sensor::BinarySensor *louver_swing_binary_sensor_{nullptr};
   optional<bool> louver_swing_state_;
@@ -2525,7 +2534,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   bool announce_busy_logged_{false};
   // frame_format: auto: a CRC-valid A0:00 frame has been seen since boot.
   bool hm_frame_seen_{false};
-  uint8_t fan_levels_{5};
+  uint8_t fan_levels_{0};  // 0: the format's default, five on TU2C and three elsewhere
   bool fan_modes_registered_{false};
   // If true, component will not send any commands to the central unit
   // (useful for read-only deployments). Default: false
