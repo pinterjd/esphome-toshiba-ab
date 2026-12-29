@@ -891,9 +891,11 @@ offer Lower and Bottom: choosing one there is refused with a warning. An IR remo
 read as Hold. Fan and setpoint commands carry the current position, so they don't move the louver
 ([frame details](docs/frame_formats.md#louver-positions-wall-head)).
 
-**Louver commands from the board are not yet tested on hardware.** With the default
-`hm_transmit_framing: classic` they go out as classic frames, which is expected to work but has not been
-tried for a louver change.
+**Confirmed on hardware (2026-12-29), in heat:** with the default `hm_transmit_framing: classic`,
+codes 1 to 7 sent by the board were ACKed and shown in the next status, and the louver moved to match
+([test details](docs/frame_formats.md#board-commands-on-a-wall-head)). Not yet tested on hardware:
+HM transmit framing, cool, dry and fan-only, the refused choices, and the select following an IR
+remote.
 
 ```yaml
 climate:
@@ -910,7 +912,11 @@ default stays `3`. It adds the half steps of a wall head, in the order Low, Low-
 Medium-High, High, plus Auto. A level set on any remote is shown, and every fan or setpoint command
 keeps the half step. Auto in fan-only mode is refused with a warning, as the AWSU52 doesn't offer it.
 
-**Half steps sent by the board are not yet tested on hardware.**
+**Confirmed on hardware (2026-12-29), in heat:** with the default `hm_transmit_framing: classic`,
+Auto and levels 1 to 5, including both half steps, were ACKed and shown in the next status. Fan speeds
+were not measured for each level. Not yet tested on hardware: HM transmit framing, cool, dry and
+fan-only, and the refusal of Auto in fan-only mode
+([test details](docs/frame_formats.md#board-commands-on-a-wall-head)).
 
 ```yaml
 climate:
