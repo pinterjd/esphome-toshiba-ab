@@ -175,6 +175,33 @@ climate:
           device_class: temperature
           accuracy_decimals: 1
 
+################# Wall-head and air-handler boards (HM) ##############
+# Short examples; features are chosen per board. See README.md.
+#
+# Wall head, no wired remote:
+#   - platform: toshiba_ab
+#     name: Bedroom
+#     frame_format: hm
+#     master: 0x03
+#     remote: 0x40
+#     fan_levels: 5            # HM and TU2C only; HM default 3. Half steps sent by the board: not yet tested
+#     wall_mounted_louvre:     # not yet tested on hardware
+#       name: Bedroom Louvre
+#     functions:
+#       energy_saving: Bedroom Energy Saving
+#
+# Air handler with an RBC-AWSU52 at 0x40:
+#   - platform: toshiba_ab
+#     name: Air Handler
+#     frame_format: hm
+#     master: 0x00
+#     remote: 0x41
+#     functions:
+#       night_operation:
+#         name: Night Operation
+#       energy_saving: Energy Saving
+#       soft_cooling: Soft Cooling
+
 ################# Available Sensors ##############
 #
 #  u-series VRF (HM, UL models): see docs/frame_formats.md, "Monitor codes".

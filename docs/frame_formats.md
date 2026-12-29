@@ -788,8 +788,8 @@ are not monitor codes: the same number means different things in each.
   (`40 03 15 06 08 E8 00 01 00 FF 4E` → `03 40 18 04 80 A2 00 E8 95`) and had no visible effect.
   Outdoor `E8 FF` has not been tried.
 - **Captured:** the indoor question in both framings and the outdoor one in HM, which units answer.
-- **Not yet confirmed:** the classic outdoor question. It is calculated from the HM one and has probably
-  never been sent to a unit.
+- **Captured** (2026-12-28, air handler log): the classic outdoor question is answered, in HM: 12,966 of
+  13,006.
 
 **Answers,** from unit `00` to the board at `41`:
 
@@ -852,7 +852,7 @@ and the answer in `0C <bytes> 00 <high> <low> 00`: unlike a monitor or E8 answer
 | Indoor, 16 bytes at `0140` | `41 00 15 07 08 0C 8F 00 01 40 00 99` | calculated |
 | Outdoor question, HM, 2 bytes at `0000` | `A0 00 17 10 00 00 41 08 00 00 80 00 EF 00 0C 81 00 00 00 00 4C FE` | captured |
 | Outdoor answer, HM, `E2 02` | `A0 00 1A 11 00 08 00 00 41 00 EF 00 80 00 0C E2 02 00 00 00 00 B1 2F` | captured |
-| Outdoor question, classic | `41 00 17 0A 08 80 EF 00 0C 81 00 00 00 00 B6` | calculated, never sent |
+| Outdoor question, classic | `41 00 17 0A 08 80 EF 00 0C 81 00 00 00 00 B6` | sent and answered, in HM: 2,721 of 2,748 (2026-12-28, air handler log) |
 
 The wired remote's 30 s ping is the indoor question for 2 bytes at `0048`. A refusal is `A2 00 0C`, busy is
 `A3 00 0C`; neither names an address.
@@ -949,6 +949,10 @@ With DN `32` = 1 (the ducted air handler), the room temperature in the `58` stat
 remote's `55` report, not the unit's own sensor. **Captured** in heating with the unit on: the status
 equalled the remote's previous report plus one raw step (0.5 °C) in 1718 of 1719 frames. The reason
 for the extra step is unknown. Not checked in cooling.
+
+**Captured 2026-12-28** on the wall head, heating with DN `32` = 1: in all 42 replies to the remote, the room
+temperature was the remote's previous report plus 0.5 °C. The board's own reports, with flag `00`, were
+ignored.
 
 **The byte after `81` in the wired remote's `55` report follows DN `32`.** Captured from the same AWSU52:
 `01` in all 2387 reports on the air handler (DN `32` = 1), `00` on the wall head with DN `32` = 0, and

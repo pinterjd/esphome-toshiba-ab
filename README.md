@@ -837,6 +837,40 @@ climate:
     heat_max_temperature: 78°F
 ```
 
+### Wall-head and air-handler boards (`hm`)
+
+Features are chosen per board; there is no unit type to set. A wall head with no wired remote:
+
+```yaml
+climate:
+  - platform: toshiba_ab
+    name: Bedroom
+    frame_format: hm
+    master: 0x03
+    remote: 0x40
+    fan_levels: 5
+    wall_mounted_louvre:
+      name: Bedroom Louvre
+    functions:
+      energy_saving: Bedroom Energy Saving
+```
+
+A ducted air handler with an RBC-AWSU52 wired remote at `0x40`:
+
+```yaml
+climate:
+  - platform: toshiba_ab
+    name: Air Handler
+    frame_format: hm
+    master: 0x00
+    remote: 0x41
+    functions:
+      night_operation:
+        name: Night Operation
+      energy_saving: Energy Saving
+      soft_cooling: Soft Cooling
+```
+
 ### Louvre select (wall-mounted units)
 
 `wall_mounted_louvre:` adds a select. The options depend on `frame_format`:
