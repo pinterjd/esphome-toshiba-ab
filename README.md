@@ -359,6 +359,12 @@ answer "not available" three times in a row are asked again only every 30 minute
 units may use a different code list (see `complete_example.yaml`); on u-series VRF, `0x61` is not
 a monitor code and outdoor air is `0x19`.
 
+On HM the board also checks `monitor_temperature_unit` against the room temperature in the unit's
+`0x58` status, which is always °C. If TA differs from it by more than 15 °C on 5 readings in a row, it
+logs one warning naming the raw value, both temperatures and whether `fahrenheit` or `celsius` fits
+better, and again only after a good reading. Nothing else changes. **It can't tell the default legacy
+scale from `fahrenheit`**, which nearly match at room temperature.
+
 With `frame_format: normal` or `hm`:
 
 - **TA (`0x02`, intake air):** every reading is published, but only a plausible one is used for the

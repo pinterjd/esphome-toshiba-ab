@@ -555,6 +555,20 @@ inline float hm_monitor_temperature(uint16_t raw, MonitorUnit unit) {
   }
 }
 
+// monitor_temperature_unit check: a TA this far from the status's room
+// temperature, this many times in a row, is reported. Older room temperatures
+// are not compared.
+static constexpr float TA_UNIT_MAX_DIFFERENCE_C = 15.0f;
+static constexpr uint8_t TA_UNIT_BAD_READINGS = 5;
+static constexpr uint32_t TA_UNIT_ROOM_MAX_AGE_MS = 10 * 60 * 1000;
+
+// Which of fahrenheit and celsius puts a raw TA nearer the room temperature.
+inline MonitorUnit better_monitor_unit(uint16_t raw, float room_c) {
+  const float f = hm_monitor_temperature(raw, MonitorUnit::FAHRENHEIT);
+  const float c = hm_monitor_temperature(raw, MonitorUnit::CELSIUS);
+  return std::fabs(f - room_c) <= std::fabs(c - room_c) ? MonitorUnit::FAHRENHEIT : MonitorUnit::CELSIUS;
+}
+
 // Scale of an HM monitor code without a code table (monitor_code_table:
 // none, the default): TA and TCJ are temperatures, everything else is raw,
 // as the component has always decoded them.
@@ -2438,6 +2452,13 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void publish_polled_sensor_value_(uint8_t id, uint16_t raw, bool signed_value = false);
   void publish_polled_sensor_state_(uint8_t id, float value);
   void publish_hm_monitor_value_(uint8_t id, uint16_t raw);
+  // Warns when monitor_temperature_unit looks wrong for this TA. HM only; it
+  // changes nothing.
+  void check_ta_unit_(uint16_t raw, float ta);
+  float ta_unit_room_c_{NAN};  // room temperature of the last 0x58
+  uint32_t ta_unit_room_ms_{0};
+  uint8_t ta_unit_bad_readings_{0};
+  uint16_t ta_unit_warnings_{0};
   MonitorBackoff *monitor_backoff_(uint8_t id, ReadSource source = ReadSource::MONITOR);
   MonitorBackoff intake_air_backoff_;
   float intake_air_valid_min_{0.0f};

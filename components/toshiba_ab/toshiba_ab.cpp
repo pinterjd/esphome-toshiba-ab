@@ -1739,6 +1739,8 @@ void ToshibaAbClimate::publish_polled_sensor_value_(uint8_t id, uint16_t raw, bo
   }
   const float value =
       signed_value || id == 0x02 ? static_cast<float>(static_cast<int16_t>(raw)) : static_cast<float>(raw);
+  if (id == 0x02)
+    this->check_ta_unit_(raw, value);
   this->publish_polled_sensor_state_(id, value);
   ESP_LOGD(TAG, "Sensor id=0x%02X raw=0x%04X -> %.3f", id, raw, value);
 }
@@ -1828,6 +1830,7 @@ void ToshibaAbClimate::publish_hm_monitor_value_(uint8_t id, uint16_t raw) {
   if (id == 0x02) {
     this->intake_air_backoff_.misses = 0;
     const float ta = hm_monitor_temperature(raw, unit);
+    this->check_ta_unit_(raw, ta);
     if (this->accept_intake_air_(ta_missing ? NAN : ta, raw))
       this->intake_air_temperature_ = ta;
     if (!ta_missing && this->intake_air_temperature_sensor_ != nullptr)
@@ -1848,6 +1851,27 @@ void ToshibaAbClimate::publish_hm_monitor_value_(uint8_t id, uint16_t raw) {
       ps.sensor->publish_state(value);
   }
   ESP_LOGD(TAG, "Monitor id=0x%02X raw=0x%04X (HM)", id, raw);
+}
+
+void __attribute__((noinline)) ToshibaAbClimate::check_ta_unit_(uint16_t raw, float ta) {
+  // A reading that can't be judged neither counts nor clears the count.
+  if (this->data_reader.frame_format() != FrameFormat::HM || raw == MONITOR_TEMPERATURE_SENTINEL ||
+      this->setting_guard_active_() || std::isnan(this->ta_unit_room_c_) ||
+      millis() - this->ta_unit_room_ms_ > TA_UNIT_ROOM_MAX_AGE_MS)
+    return;
+  const float room = this->ta_unit_room_c_;
+  if (std::fabs(ta - room) <= TA_UNIT_MAX_DIFFERENCE_C) {
+    this->ta_unit_bad_readings_ = 0;
+    return;
+  }
+  // Stays above the limit after the warning, until a good reading.
+  if (this->ta_unit_bad_readings_ >= TA_UNIT_BAD_READINGS || ++this->ta_unit_bad_readings_ < TA_UNIT_BAD_READINGS)
+    return;
+  this->ta_unit_warnings_++;
+  ESP_LOGW(TAG, "Check monitor_temperature_unit: TA raw 0x%04X reads %.1f °C, the unit's status says %.1f °C; "
+                "%s fits better",
+           raw, ta, room,
+           better_monitor_unit(raw, room) == MonitorUnit::FAHRENHEIT ? "fahrenheit" : "celsius");
 }
 
 // E8 answer: 1 to 6 bytes, unsigned, high byte first. Each entry takes its own.
@@ -3329,6 +3353,8 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
             tcc_state.room_temp =
                 static_cast<float>(frame->data[rt_off]) / TEMPERATURE_CONVERSION_RATIO -
                 TEMPERATURE_CONVERSION_OFFSET;
+            this->ta_unit_room_c_ = tcc_state.room_temp;
+            this->ta_unit_room_ms_ = millis();
           }
 
           tcc_state.preheating  = (frame->data[STATUS_DATA_FLAGS_BYTE] & 0b00000010) >> 1;
