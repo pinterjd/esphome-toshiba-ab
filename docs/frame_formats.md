@@ -576,8 +576,13 @@ in [HM framing](#hm-framing-on-a-wall-head).
 
 - **Polling:** for over 10 minutes all monitor, `E8`, status and `55` report frames were sent in HM and
   answered in HM, with no CRC errors, timeouts or E03.
-- **Commands:** 11 commands (louver, fan including a half step, setpoint, energy saving, power) were
-  each ACKed in HM with no retries and matched by the next status.
+- **Commands:** 11 commands, sent in heat from 01:34 to 01:36, were each ACKed in HM with no retries
+  and matched by the next status:
+  - louver: code 4 (Middle) only; the other codes were tested in classic only
+  - fan: level 4 (Medium-High), then level 3 (Medium)
+  - setpoint: 15.5 to 21.5 °C and back
+  - energy saving: on and off, twice
+  - power: off, then on
 - **Same bytes as the wired remote:** power off and on, and energy saving on and off, were
   byte-identical to the AWSU52's frames.
 

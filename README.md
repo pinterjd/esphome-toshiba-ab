@@ -895,8 +895,9 @@ read as Hold. Fan and setpoint commands carry the current position, so they don'
 
 **Confirmed on hardware (2026-12-29), in heat:** with the default `hm_transmit_framing: classic`,
 codes 1 to 7 sent by the board were ACKed and shown in the next status, and the louver moved to match
-([test details](docs/frame_formats.md#board-commands-on-a-wall-head)). Louver commands in
-`hm_transmit_framing: hm` were also ACKed and matched by the next status. Not yet tested on hardware:
+([test details](docs/frame_formats.md#board-commands-on-a-wall-head)). In
+`hm_transmit_framing: hm`, only code 4 (Middle) was sent; it was also ACKed and matched by the next
+status. Not yet tested on hardware:
 cool, dry and fan-only, the refused choices, and the select following an IR remote.
 
 ```yaml
