@@ -302,6 +302,10 @@ tables below (`raw` for an unknown code), and a number multiplies that default. 
 is raw × factor, as before the table existed: code meanings differ between systems (single splits
 use `0x60`–`0x62` for TE/TO/TD). Named scales work either way. Other protocols keep raw × factor.
 
+**Captured 2026-12-28** on the ducted air handler: DN `33` (temperature unit) at 0 (°C) from 23:25 to
+23:34, confirmed by reading it back, changed the AWSU52's display but not the monitor replies, which
+stayed in °F and psi. Not tested on a wall head or after a power cycle.
+
 Read on a u-series VRF (air handler line, all units idle in heat):
 
 | Code | Name | Unit / scale | Captured raw → value |
