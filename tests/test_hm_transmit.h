@@ -314,14 +314,24 @@ static void hm_query_checks() {
   send_one_hm(unit, [&]() { unit.control_vent(true); });
 }
 
+// The external sensor's report from 0x42 follows the option. The HM bytes are
+// calculated by the conversion rule, not captured.
+static void external_sensor_report_checks() {
+  for (const bool hm : {false, true}) {
+    SendUnit unit;
+    unit.master_address_ = 0x03;
+    unit.set_hm_transmit_framing(hm);
+    unit.send_remote_temp(21.5f);
+    unit.transmit();
+    assert(unit.uart.writes.back() ==
+           hex_bytes(hm ? "A0:00:11:09:00:00:42:08:03:00:89:71:46:B0:39" : "42:03:11:04:08:89:71:46:E2"));
+    assert(!unit.last_unconfirmed_command_.has_value());
+  }
+}
+
 static void hm_unconverted_checks() {
   SendUnit unit;
   unit.set_hm_transmit_framing(true);
-  // The external sensor's report, never seen in HM.
-  unit.send_remote_temp(21.5f);
-  const auto report = unit.write_queue_.front();
-  unit.transmit();
-  assert(unit.uart.writes.back() == std::vector<uint8_t>(report.raw, report.raw + report.size()));
   // Raw frames go as written, HM or classic.
   for (const char *raw : {"A0:00:15:09:00:00:40:08:00:00:07:00:C2:F3:DC", "40:00:15:07:08:0C:81:00:00:48:00:9F"}) {
     unit.last_unconfirmed_command_.reset();
@@ -336,6 +346,7 @@ static void hm_transmit_checks() {
   classic_session_checks();
   hm_tracked_command_checks();
   hm_query_checks();
+  external_sensor_report_checks();
   hm_unconverted_checks();
   std::cout << "HM transmit framing checks passed\n";
 }

@@ -205,8 +205,8 @@ With `frame_format: hm` you can also choose how the board transmits:
 
 Leave it at the default, which works on every system we've tested; HM units accept both, and `hm` gives
 the stronger CRC-16 check. It needs `frame_format: hm` (not `auto`). The external sensor's report
-(`report_sensor_temp`, from address `0x42`) stays classic with either setting, because it has never been
-seen in HM. Raw frames go out exactly as you write them.
+(`report_sensor_temp`, from address `0x42`) follows this setting too, but its HM form is calculated, not
+captured, and is untested on a unit. Raw frames go out exactly as you write them.
 
 ### Minimal ESPHome configuration
 

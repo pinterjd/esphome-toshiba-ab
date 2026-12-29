@@ -223,8 +223,15 @@ function switches, vent, power on, the louvre broadcast, the `E8 9E` read), and 
 them alike. `07`, `CF`, `E1`, `E2`, `ED` and `FB` have only been seen answered in classic when asked in
 classic; a reply in either framing is accepted for every code.
 
-The external sensor's report (`42 00 11 ... 08 89`) has never been seen in HM and stays classic. So does
-the classic announce, and raw frames go out as written.
+The external sensor's report (`42 00 11 ... 08 89`) is converted by the same rule. **Calculated, never
+captured, and untested on a unit:** 21.5 °C to unit `0x03`:
+
+```text
+classic  42 03 11 04 08 89 71 46 E2
+HM       A0 00 11 09 00 00 42 08 03 00 89 71 46 B0 39
+```
+
+The classic announce stays classic, and raw frames go out as written.
 
 HM frames are 6 to 8 bytes longer (about 37 ms at 2400 baud at most).
 
