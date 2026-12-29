@@ -282,17 +282,29 @@ static void memory_wire_checks() {
     board.run(2000);
     assert(board.sent.back().wire == hex_bytes(c.wire));
   }
-  // The real answers: 84 03 at indoor 0048, E2 02 at outdoor 0000.
-  for (const bool outdoor : {false, true}) {
+  // The real answers: 84 03 at indoor 0048, E2 02 at outdoor 0000. A unit may
+  // answer a classic question in either framing, so both are tried for each.
+  struct Answer {
+    bool outdoor;
+    const char *wire;
+  };
+  for (const Answer &a : {Answer{false, "00 41 18 08 80 0C 84 03 00 00 48 00 12"},
+                          Answer{false, nullptr},
+                          Answer{true, "A0 00 1A 11 00 08 00 00 41 00 EF 00 80 00 0C E2 02 00 00 00 00 B1 2F"},
+                          Answer{true, nullptr}}) {
+    const bool outdoor = a.outdoor;
+    // nullptr: the other framing, built from the captured values.
+    const auto reply = a.wire != nullptr ? hex_bytes(a.wire)
+                       : outdoor ? classic(0x00, 0x41, 0x1A,
+                                           {0x80, 0xEF, 0x80, 0x00, 0x0C, 0xE2, 0x02, 0x00, 0x00, 0x00, 0x00})
+                                 : hm_from_unit(0x00, 0x41, 0x18, {0x80, 0x0C, 0x84, 0x03, 0x00, 0x00, 0x48, 0x00});
     Board board;
     board.run(100);
     board.on_other = [&](const std::vector<uint8_t> &w) {
       const auto r = memory_read_of(w);
       if (!r) return;
       // Only the scan's own read of the real address is answered for real.
-      board.transmit(hex_bytes(outdoor ? "A0 00 1A 11 00 08 00 00 41 00 EF 00 80 00 0C E2 02 00 00 00 00 B1 2F"
-                                       : "00 41 18 08 80 0C 84 03 00 00 48 00 12"),
-                     ANSWER_DELAY_MS);
+      board.transmit(reply, ANSWER_DELAY_MS);
     };
     // The size check's own reads are not these addresses: skip it.
     assert(board.start_memory_scan(outdoor, outdoor ? 0x0000 : 0x0048, outdoor ? 0x0001 : 0x0049));

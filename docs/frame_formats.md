@@ -193,8 +193,16 @@ which stays in the converted frame.
 
 ### Transmitting in HM (`hm_transmit_framing: hm`)
 
-By default the board sends classic frames on an HM bus (apart from its HM announce and raw frames), and the
-unit answers each message in the framing it was asked in. With `hm_transmit_framing: hm` each classic
+By default the board sends classic frames on an HM bus (apart from its HM announce and raw frames). The
+framing of the reply doesn't always follow the question. In the 2026-12-28 logs, to classic questions:
+
+| Classic question | Answered in |
+|---|---|
+| Indoor `E8`, status (`15/0C`), commands | classic |
+| Outdoor `E8` and `0C` | HM |
+| Monitor query | mostly HM: over 99 % on the air handler; 12,423 HM and 2,512 classic on the wall head |
+
+The component accepts either framing for all of these. With `hm_transmit_framing: hm` each classic
 frame is converted just before it is written:
 
 ```text
