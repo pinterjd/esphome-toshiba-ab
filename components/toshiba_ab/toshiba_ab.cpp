@@ -1202,14 +1202,14 @@ void ToshibaAbClimate::handle_remote_address_collision_(uint8_t address, const c
 // LEN' counts from after itself up to the CRC-16/MCRF4XX, which covers all
 // before it. As the wired remote sends them, type 0x17 has a 00 after its first
 // data byte, and a monitor query (marker 2C) and type 0x55 one more at the end.
-// Not converted: a frame already wrapped, the external sensor's report (0x42,
-// never seen in HM) and the classic announce, which is sent for units that only
-// know classic.
+// Not converted: a frame already wrapped and the classic announce, which is sent
+// for units that only know classic. The external sensor's report (0x42) is
+// converted by the same rule, but has never been captured in HM.
 std::vector<uint8_t> __attribute__((noinline)) ToshibaAbClimate::hm_wire_from_classic_(const DataFrame &frame) {
   std::vector<uint8_t> out;
   const uint8_t len = frame.data_length;
   if (frame.is_tu2c() || frame.is_estia() || len < 2 || len > DATA_FRAME_MAX_SIZE - 16 ||
-      (frame.raw[0] == 0xA0 && frame.raw[1] == 0x00) || frame.source == TOSHIBA_TEMP_SENSOR ||
+      (frame.raw[0] == 0xA0 && frame.raw[1] == 0x00) ||
       (frame.dest == TOSHIBA_BROADCAST && frame.opcode1 == OPCODE_ERROR_HISTORY && len == 2 && frame.data[1] == 0x0D))
     return out;
   const bool query = frame.opcode1 == OPCODE_SENSOR_QUERY;
