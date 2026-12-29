@@ -2831,6 +2831,9 @@ void ToshibaAbClimate::sync_from_received_state() {
     else if (tcc_state.fan == FAN_PEED_MED) custom_fan = TU2C_FAN_MEDIUM_HIGH;
   }
   if (custom_fan != nullptr) {
+    // Newer ESPHome keeps the custom fan mode names on the entity, and they are
+    // only registered in traits(): without them the first status shows nothing.
+    this->traits();
     if (this->set_custom_fan_mode_(custom_fan)) changes++;
   } else if (this->set_fan_mode_(to_climate_fan(&tcc_state))) {
     changes++;
