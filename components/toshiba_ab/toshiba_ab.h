@@ -1505,6 +1505,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void set_wall_mounted_louvre_select(ToshibaAbWallMountedLouvreSelect *louvre) {
     wall_mounted_louvre_select_ = louvre;
   }
+  // The select has the HM positions (codes 1-7): frame_format: hm.
+  void set_wall_mounted_louvre_hm(bool hm) { wall_mounted_louvre_hm_ = hm; }
   bool control_wall_mounted_louvre(uint8_t position);
   void decode_wall_mounted_louvre_(const DataFrame *frame);
 
@@ -2313,6 +2315,13 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   binary_sensor::BinarySensor *connected_binary_sensor_{nullptr};
   ToshibaAbWallMountedLouvreSelect *wall_mounted_louvre_select_{nullptr};
   optional<uint8_t> wall_mounted_louvre_mode_;
+  bool wall_mounted_louvre_hm_{false};
+  uint8_t hm_louver_code_{0};  // the head's current louver code, 0 until it has said
+  bool uses_hm_louver_() const {
+    return wall_mounted_louvre_select_ != nullptr && wall_mounted_louvre_hm_ && this->is_hm_variant();
+  }
+  void set_hm_louver_code_(uint8_t code);
+  bool control_hm_louver_(uint8_t position);
   void send_estia_feature_(uint8_t selector, uint8_t enabled_value, bool on, const char *name);
   void publish_estia_feature_states_(uint8_t mode);
   switch_::Switch *vent_switch_{nullptr};

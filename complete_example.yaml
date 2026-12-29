@@ -104,6 +104,8 @@ climate:
     remote_sensor_temperature:  # Diagnostic: room temperature another wired remote on the bus reports
       name: "AC Wired Remote Temperature"
 
+    # Options: Swing, Top, Middle, Bottom, Lowest; with frame_format "hm": Swing, Top, Upper, Middle,
+    # Lower, Bottom, Hold. HM louvre commands are not yet tested on hardware.
     wall_mounted_louvre:        # Optional addon to select the louvre position, used for wall mounted units with this capability
       name: "AC Louvre"
       id: ac_louvre

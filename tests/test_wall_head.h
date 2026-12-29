@@ -225,6 +225,131 @@ static void three_level_unchanged_checks() {
           std::vector<uint8_t>{0x08, 0x4C, 0x0B, 0x1D, 0x76, 0x00, 0x33, 0x33, 0x00, 0x00, 0x00}));
 }
 
+static const char *const MIDDLE_COMMAND = "A0 00 11 10 00 00 40 08 03 00 4C 23 23 75 0F 44 44 00 00 22 CF 07";
+static const char *const MIDDLE_STATUS =
+    "A0 00 1C 18 00 08 03 00 FE 00 81 71 64 04 00 75 00 40 00 00 00 00 00 76 6E 00 00 00 35 57";
+static const std::vector<std::string> POSITIONS{"Swing", "Top", "Upper", "Middle", "Lower", "Bottom", "Hold"};
+
+struct Head : SendUnit {
+  ToshibaAbWallMountedLouvreSelect louvre{this};
+  unsigned publishes{0};
+  explicit Head(uint8_t levels = 5) {
+    set_master_address(0x03);
+    set_fan_levels(levels);
+    louvre.traits.set_options({"Swing", "Top", "Upper", "Middle", "Lower", "Bottom", "Hold"});
+    set_wall_mounted_louvre_select(&louvre);
+    set_wall_mounted_louvre_hm(true);
+    louvre.add_on_state_callback([this](size_t) { ++publishes; });
+  }
+  void choose(uint8_t code) { louvre.make_call().set_option(POSITIONS[code - 1]).perform(); }
+  void status(uint8_t mode, const Level &level, uint8_t code, uint8_t opcode = OPCODE_STATUS) {
+    from_head(*this, opcode, status_data(opcode, mode, level, code));
+  }
+};
+
+// The bytes on the wire for one louver command, in each transmit framing.
+static void louver_wire_checks(bool transmit_hm) {
+  Head unit;
+  unit.set_hm_transmit_framing(transmit_hm);
+  hear(unit, MIDDLE_STATUS);
+  assert(unit.louvre.active_index() == size_t(3));
+  unit.choose(4);
+  unit.flush();
+  assert(unit.uart.writes.size() == 1);
+  const auto &sent = unit.uart.writes[0];
+  if (!transmit_hm) {
+    assert(wire_text(sent) == "40 03 11 0B 08 4C 23 23 75 0F 44 44 00 00 00 67");
+    return;
+  }
+  // The capture up to its trailing bytes, where the board sends zeros.
+  const auto captured = hex_bytes(MIDDLE_COMMAND);
+  assert(sent.size() == captured.size() && std::equal(sent.begin(), sent.begin() + 17, captured.begin()));
+  assert(sent[17] == 0 && sent[18] == 0 && sent[19] == 0 && hm_wire_frame(sent).validate_hm_crc16());
+}
+
+static void louver_position_checks() {
+  for (const uint8_t opcode : {OPCODE_STATUS, OPCODE_EXTENDED_STATUS}) {
+    for (const uint8_t mode : {MODE_HEAT, MODE_FAN_ONLY, MODE_COOL, MODE_DRY}) {
+      const bool low_allowed = mode == MODE_HEAT || mode == MODE_FAN_ONLY;
+      for (uint8_t code = 1; code <= 7; ++code) {
+        Head unit;
+        unit.status(mode, LEVELS[2], 2, opcode);
+        assert(unit.louvre.active_index() == size_t(1));
+        const unsigned before = unit.publishes;
+        unit.choose(code);
+        if (!low_allowed && (code == 5 || code == 6)) {
+          // Refused, and the real position published again.
+          assert(unit.write_queue_.empty() && unit.publishes == before + 1);
+          assert(unit.louvre.active_index() == size_t(1));
+          continue;
+        }
+        assert((meaningful(command(unit)) ==
+                std::vector<uint8_t>{0x4C, uint8_t(0x20 | mode), uint8_t(0x40 | code << 3 | FAN_PEED_LOW), 0x75,
+                                     0x0F, uint8_t(code * 0x11), uint8_t(code * 0x11)}));
+        // The select waits for the unit.
+        assert(unit.publishes == before);
+        unit.status(mode, LEVELS[2], code, opcode);
+        assert(unit.louvre.active_index() == size_t(code - 1));
+      }
+    }
+  }
+  // Nothing before the head has said where its louver is.
+  Head fresh;
+  fresh.tcc_state.target_temp = 22.0f;
+  assert(!fresh.control_wall_mounted_louvre(4) && fresh.write_queue_.empty());
+}
+
+// The head's broadcast for an IR remote's change.
+static void louver_broadcast_checks() {
+  Head unit;
+  hear(unit, MIDDLE_STATUS);
+  hear(unit, "A0 00 10 0A 00 08 03 00 F0 00 4C 21 38 00 E2 1B");
+  assert(unit.louvre.active_index() == size_t(6));
+  hear(unit, "A0 00 10 0A 00 08 03 00 F0 00 4C 21 08 00 54 B9");
+  assert(unit.louvre.active_index() == size_t(0));
+  unit.make_call().set_target_temperature(24.0f).perform();
+  assert(command(unit).data[3] == (1 << 3 | FAN_PEED_HIGH));
+}
+
+// With the select, fan and setpoint commands carry the louver code. The level 2
+// and 4 commands are the captured ones.
+static void louver_carried_checks() {
+  struct Case {
+    const char *status, *command;
+    uint8_t from;  // index into LEVELS, to change from
+    const char *to;
+  };
+  for (const Case &c : {Case{LEVEL_2_STATUS, LEVEL_2_COMMAND, 1, "Low-Medium"},
+                        Case{LEVEL_4_STATUS, LEVEL_4_COMMAND, 3, "Medium-High"}}) {
+    Head unit;
+    unit.status(MODE_FAN_ONLY, LEVELS[c.from], 1);
+    unit.make_call().set_fan_mode(c.to).perform();
+    assert(meaningful(command(unit)) == meaningful(wire(c.command)));
+    // The head's answer.
+    hear(unit, c.status);
+    check_shown(unit, LEVELS[c.from + 1]);
+    assert(unit.louvre.active_index() == size_t(0));
+  }
+  for (uint8_t code = 1; code <= 7; ++code) {
+    Head unit;
+    unit.status(MODE_HEAT, LEVELS[4], code);
+    unit.make_call().set_target_temperature(24.0f).perform();
+    assert((meaningful(command(unit)) ==
+            std::vector<uint8_t>{0x4C, uint8_t(MODE_HEAT | COMMAND_SET_TEMP),
+                                 uint8_t(0x40 | code << 3 | FAN_PEED_MED), 0x76, 0x00, uint8_t(code << 4), 0x00}));
+  }
+  // Three levels with the select: the louvre and setpoint commands keep a half
+  // step set elsewhere, and choosing that speed removes it.
+  Head three(3);
+  three.status(MODE_HEAT, LEVELS[4], 2);
+  three.make_call().set_target_temperature(24.0f).perform();
+  assert(command(three).data[3] == (0x40 | 2 << 3 | FAN_PEED_MED));
+  three.choose(3);
+  assert(command(three).data[3] == (0x40 | 3 << 3 | FAN_PEED_MED));
+  three.make_call().set_fan_mode(climate::CLIMATE_FAN_MEDIUM).perform();
+  assert(command(three).data[3] == (2 << 3 | FAN_PEED_MED));
+}
+
 }  // namespace wall_head
 
 static void wall_head_checks() {
@@ -233,5 +358,9 @@ static void wall_head_checks() {
   wall_head::captured_level_checks();
   wall_head::fan_only_auto_checks();
   wall_head::three_level_unchanged_checks();
+  for (const bool transmit_hm : {false, true}) wall_head::louver_wire_checks(transmit_hm);
+  wall_head::louver_position_checks();
+  wall_head::louver_broadcast_checks();
+  wall_head::louver_carried_checks();
   std::cout << "Wall-head checks passed\n";
 }

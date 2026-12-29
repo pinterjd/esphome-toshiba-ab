@@ -837,6 +837,32 @@ climate:
     heat_max_temperature: 78°F
 ```
 
+### Louvre select (wall-mounted units)
+
+`wall_mounted_louvre:` adds a select. The options depend on `frame_format`:
+
+| `frame_format` | Options |
+|---|---|
+| `normal`, `auto` | Swing, Top, Middle, Bottom, Lowest |
+| `hm` | Swing, Top, Upper, Middle, Lower, Bottom, Hold |
+
+On `hm` it follows the status and the head's broadcast after an IR remote change. Cool and dry don't
+offer Lower and Bottom: choosing one there is refused with a warning. An IR remote's fixed positions all
+read as Hold. Fan and setpoint commands carry the current position, so they don't move the louver
+([frame details](docs/frame_formats.md#louver-positions-wall-head)).
+
+**Louver commands from the board are not yet tested on hardware.** With the default
+`hm_transmit_framing: classic` they go out as classic frames, which is expected to work but has not been
+tried for a louver change.
+
+```yaml
+climate:
+  - platform: toshiba_ab
+    frame_format: hm
+    wall_mounted_louvre:
+      name: Louvre
+```
+
 ### Five fan levels (`hm`)
 
 `fan_levels: 5` is available with `frame_format: hm` (and is the default on `tu2c`). On `hm` the

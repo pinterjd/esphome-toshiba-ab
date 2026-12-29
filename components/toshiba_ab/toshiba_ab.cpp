@@ -2316,7 +2316,21 @@ void ToshibaAbWallMountedLouvreSelect::control(const std::string &value) {
   // Wait for the unit's status rather than publishing the requested position.
 }
 
+void ToshibaAbClimate::set_hm_louver_code_(uint8_t code) {
+  if (code < 1 || code > 7)
+    return;
+  this->hm_louver_code_ = code;
+  const size_t index = code - 1;
+  if (this->wall_mounted_louvre_select_->active_index() != index)
+    this->wall_mounted_louvre_select_->publish_state(index);
+}
+
 void ToshibaAbClimate::decode_wall_mounted_louvre_(const DataFrame *frame) {
+  if (this->uses_hm_louver_()) {
+    if (frame->data_length > STATUS_DATA_TARGET_TEMP_BYTE)
+      this->set_hm_louver_code_((frame->data[STATUS_DATA_MODEPOWER_BYTE] >> 2) & 0x07);
+    return;
+  }
   if (this->wall_mounted_louvre_select_ == nullptr || this->data_reader.frame_format() != FrameFormat::NORMAL ||
       frame->data_length <= STATUS_DATA_TARGET_TEMP_BYTE) {
     return;
@@ -2334,7 +2348,46 @@ void ToshibaAbClimate::decode_wall_mounted_louvre_(const DataFrame *frame) {
   }
 }
 
+// The wired remote's louver command (MMK-UB0071 captures): 4C, 0x20 | mode,
+// <code> | fan, setpoint, 0F, <code> in both digits, to the unit. Built in the
+// classic layout; hm_transmit_framing decides what goes on the wire.
+bool ToshibaAbClimate::control_hm_louver_(uint8_t position) {
+  // A refusal puts HA back on the unit's position.
+  auto refuse = [this](const char *why) {
+    ESP_LOGW(TAG, "Louvre command not sent: %s", why);
+    if (this->hm_louver_code_ != 0)
+      this->wall_mounted_louvre_select_->publish_state(size_t(this->hm_louver_code_ - 1));
+    return false;
+  };
+  if (position < 1 || position > 7)
+    return false;
+  if (this->setting_guard_active_() && this->setting_guard_applies_())
+    return refuse("setting mode active");
+  if (this->hm_louver_code_ == 0 || !std::isfinite(this->tcc_state.target_temp))
+    return refuse("no unit status with a louvre position yet");
+  if ((this->tcc_state.mode == MODE_COOL || this->tcc_state.mode == MODE_DRY) && (position == 5 || position == 6))
+    return refuse("Lower and Bottom are not offered in cool and dry");
+  uint8_t payload[9] = {
+      static_cast<uint8_t>(0x20 | (this->tcc_state.mode & MODE_MASK)),
+      static_cast<uint8_t>((position << 3) | this->tcc_state.fan | (this->tcc_state.fan_half ? COMMAND_FAN_HALF : 0)),
+      temp_celcius_to_payload(this->tcc_state.target_temp),
+      0x0F,
+      static_cast<uint8_t>(position * 0x11),
+      static_cast<uint8_t>(position * 0x11),
+      EMPTY_DATA,
+      EMPTY_DATA,
+      EMPTY_DATA,
+  };
+  DataFrame command{};
+  write_set_parameter(&command, this->remote_address_, this->master_address_, this->command_mode_read_,
+                      OPCODE2_SET_TEMP_WITH_FAN, payload, sizeof(payload));
+  this->send_command(command);
+  return true;
+}
+
 bool ToshibaAbClimate::control_wall_mounted_louvre(uint8_t position) {
+  if (this->uses_hm_louver_())
+    return this->control_hm_louver_(position);
   if (this->wall_mounted_louvre_select_ == nullptr || position < 1 || position > 5) {
     return false;
   }
@@ -2944,7 +2997,8 @@ void ToshibaAbClimate::publish_louver_(uint8_t position) {
 // The status frames remain the source of truth; this only updates sooner.
 // Called for 0x10 frames from the configured master.
 __attribute__((noinline)) void ToshibaAbClimate::decode_louver_broadcast_(const DataFrame *frame) {
-  if (this->louver_swing_binary_sensor_ == nullptr && this->louver_position_sensor_ == nullptr)
+  if (this->louver_swing_binary_sensor_ == nullptr && this->louver_position_sensor_ == nullptr &&
+      !this->uses_hm_louver_())
     return;
   if (frame->dest != TOSHIBA_BROADCAST || frame->data_length < 4)
     return;
@@ -2955,11 +3009,14 @@ __attribute__((noinline)) void ToshibaAbClimate::decode_louver_broadcast_(const 
   const uint8_t position = (frame->data[3] >> 3) & 0x07;
   ESP_LOGD(TAG, "Louvre broadcast from 0x%02X: position %u", frame->source, position);
   this->publish_louver_(position);
+  if (this->uses_hm_louver_())
+    this->set_hm_louver_code_(position);
 }
 
-// Only with five levels, so that other boards send what they always have.
+// Only with five levels or the louvre select, so that other boards send what
+// they always have.
 void ToshibaAbClimate::decode_hm_fan_half_(const DataFrame *frame, bool extended) {
-  if (!this->is_hm_variant() || !this->uses_five_fan_levels_())
+  if (!this->is_hm_variant() || !(this->uses_five_fan_levels_() || this->uses_hm_louver_()))
     return;
   const uint8_t half_byte = (extended ? EXTENDED_STATUS_LOUVER_MIRROR_BYTE : STATUS_LOUVER_MIRROR_BYTE) +
                             STATUS_FAN_HALF_OFFSET_FROM_MIRROR;
@@ -2969,10 +3026,19 @@ void ToshibaAbClimate::decode_hm_fan_half_(const DataFrame *frame, bool extended
 void ToshibaAbClimate::write_flags_command_(DataFrame *command, const TccState *state, uint8_t set_flags) {
   write_set_parameter_flags(command, this->remote_address_, this->master_address_, this->command_mode_read_, state,
                             set_flags, this->is_hm_variant());
-  if (this->is_hm_variant() && this->uses_five_fan_levels_() && state->fan_half) {
-    command->data[SET_PARAMETER_PAYLOAD_HEADER_SIZE + 1] |= COMMAND_FAN_HALF;
-    command->data[command->data_length] = command->calculate_crc();
+  if (!this->is_hm_variant())
+    return;
+  uint8_t *payload = command->data + SET_PARAMETER_PAYLOAD_HEADER_SIZE;  // b1 b2 temp 00 pair pair
+  // With the louvre select, say where the louver is: the usual bytes are louver
+  // codes 5 (heat, auto) and 3, which the head would move to.
+  if (this->uses_hm_louver_() && this->hm_louver_code_ != 0) {
+    payload[1] = static_cast<uint8_t>((this->hm_louver_code_ << 3) | state->fan);
+    payload[4] = static_cast<uint8_t>(this->hm_louver_code_ << 4);
+    payload[5] = EMPTY_DATA;
   }
+  if (state->fan_half)
+    payload[1] |= COMMAND_FAN_HALF;
+  command->data[command->data_length] = command->calculate_crc();
 }
 
 // Read-only fields from 0x1C STATUS and 0x58 EXTENDED STATUS. The caller has
