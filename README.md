@@ -204,9 +204,11 @@ With `frame_format: hm` you can also choose how the board transmits:
 ```
 
 Leave it at the default, which works on every system we've tested; HM units accept both, and `hm` gives
-the stronger CRC-16 check. It needs `frame_format: hm` (not `auto`). The external sensor's report
-(`report_sensor_temp`, from address `0x42`) follows this setting too, but its HM form is calculated, not
-captured, and is untested on a unit. Raw frames go out exactly as you write them.
+the stronger CRC-16 check. It needs `frame_format: hm` (not `auto`). `hm` is confirmed on a wall head
+(MMK-UB0071HP-UL, [test details](docs/frame_formats.md#hm-framing-on-a-wall-head)), not yet on a ducted
+air handler. The external sensor's report (`report_sensor_temp`, from address `0x42`) follows this
+setting too, but its HM form is calculated, not captured, and is untested on a unit. Raw frames go out
+exactly as you write them.
 
 ### Minimal ESPHome configuration
 
@@ -891,9 +893,12 @@ offer Lower and Bottom: choosing one there is refused with a warning. An IR remo
 read as Hold. Fan and setpoint commands carry the current position, so they don't move the louver
 ([frame details](docs/frame_formats.md#louver-positions-wall-head)).
 
-**Louver commands from the board are not yet tested on hardware.** With the default
-`hm_transmit_framing: classic` they go out as classic frames, which is expected to work but has not been
-tried for a louver change.
+**Confirmed on hardware (2026-12-29), in heat:** with the default `hm_transmit_framing: classic`,
+codes 1 to 7 sent by the board were ACKed and shown in the next status, and the louver moved to match
+([test details](docs/frame_formats.md#board-commands-on-a-wall-head)). In
+`hm_transmit_framing: hm`, only code 4 (Middle) was sent; it was also ACKed and matched by the next
+status. Not yet tested on hardware:
+cool, dry and fan-only, the refused choices, and the select following an IR remote.
 
 ```yaml
 climate:
@@ -910,7 +915,12 @@ default stays `3`. It adds the half steps of a wall head, in the order Low, Low-
 Medium-High, High, plus Auto. A level set on any remote is shown, and every fan or setpoint command
 keeps the half step. Auto in fan-only mode is refused with a warning, as the AWSU52 doesn't offer it.
 
-**Half steps sent by the board are not yet tested on hardware.**
+**Confirmed on hardware (2026-12-29), in heat:** with the default `hm_transmit_framing: classic`,
+Auto and levels 1 to 5, including both half steps, were ACKed and shown in the next status. Fan speeds
+were not measured for each level. Fan commands in `hm_transmit_framing: hm`, including a half step,
+were also ACKed and matched by the next status. Not yet tested on hardware: cool, dry and fan-only, and
+the refusal of Auto in fan-only mode
+([test details](docs/frame_formats.md#board-commands-on-a-wall-head)).
 
 ```yaml
 climate:
