@@ -190,12 +190,16 @@ bool ToshibaAbClimate::function_stale_(const DataFrame &frame) const {
          !this->function_on_[index];
 }
 
-// Status read-back wins over what the switch shows. Air-handler layout only:
-// the block `<pair> <flags> 00 00 <soft cooling> 76 6E` after the target
-// temperature, the pair 55 55 or, in cool and fan mode, 33 33. Flags: 0x01
-// energy saving, 0x40 night operation. A wall head's status has no such block
-// and is not read. The last command is left alone, so resend_interval goes on
-// if the unit drops night operation by itself.
+// Status read-back wins over what the switch shows. Two shapes, both ending
+// `... 76 6E` after the target temperature:
+//   <pair> <flags> 00 00 <soft cooling>   pair 55 55 or, in cool and fan mode,
+//                                         33 33 (an air handler). Flags: 0x01
+//                                         energy saving, 0x40 night operation.
+//   <code>0 00 <flags> ...                a wall head, <code> its louver code
+//                                         1-7. Only energy saving, and only in
+//                                         0x1C, is known there.
+// The last command is left alone, so resend_interval goes on if the unit drops
+// night operation by itself.
 void ToshibaAbClimate::function_status_seen_(const DataFrame *frame) {
   if (!frame->is_hm_wrapped())
     return;
@@ -203,9 +207,13 @@ void ToshibaAbClimate::function_status_seen_(const DataFrame *frame) {
   const uint8_t pair = frame->opcode1 == OPCODE_STATUS ? 8 : 10;
   if (frame->opcode1 != OPCODE_STATUS && frame->opcode1 != OPCODE_EXTENDED_STATUS)
     return;
-  if (frame->data_length < pair + 8 || (frame->data[pair] != 0x55 && frame->data[pair] != 0x33) ||
-      frame->data[pair + 1] != frame->data[pair] ||
-      frame->data[pair + 6] != 0x76 || frame->data[pair + 7] != 0x6E)
+  if (frame->data_length < pair + 8 || frame->data[pair + 6] != 0x76 || frame->data[pair + 7] != 0x6E)
+    return;
+  const uint8_t first = frame->data[pair], second = frame->data[pair + 1];
+  const bool paired = (first == 0x55 || first == 0x33) && second == first;
+  const bool head = frame->opcode1 == OPCODE_STATUS && second == 0x00 && (first & 0x0F) == 0 && first >= 0x10 &&
+                    first <= 0x70;
+  if (!paired && !head)
     return;
   auto apply = [this](uint8_t index, bool on) {
     if (this->function_switch_[index] == nullptr || this->function_readback_held_(index))
@@ -213,8 +221,10 @@ void ToshibaAbClimate::function_status_seen_(const DataFrame *frame) {
     this->function_confirm_(index, on);
     this->function_switch_[index]->publish_state(on);
   };
-  apply(0, (frame->data[pair + 2] & 0x40) != 0);
   apply(1, (frame->data[pair + 2] & 0x01) != 0);
+  if (head)
+    return;
+  apply(0, (frame->data[pair + 2] & 0x40) != 0);
   // Soft cooling is verified in the 0x1C block only (00 -> 40 and back).
   if (frame->opcode1 == OPCODE_STATUS)
     apply(2, (frame->data[pair + 5] & 0x40) != 0);

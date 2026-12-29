@@ -861,9 +861,10 @@ climate:
 The switches follow every `11/54` frame on the bus, from any remote, ACKed or not. Where the status
 reads back the setting, the status wins: on an air handler's status (`<pair> <flags> 00 00
 <soft cooling> 76 6E`, the pair `55 55` or, in cool and fan mode, `33 33`) night operation and energy
-saving are read from `0x1C` and `0x58`, and soft cooling from `0x1C`. A status is ignored while a
-command waits for its ACK and for 3 s after any command, because it can still show the old setting. A
-wall head's status has no such block, so there the switches follow frames and your own commands only.
+saving are read from `0x1C` and `0x58`, and soft cooling from `0x1C`. A wall head sends `<louver
+code>0 00` where the pair is, and only energy saving is read from it, from `0x1C`: its night operation
+and soft cooling switches follow frames and your own commands only. A status is ignored while a
+command waits for its ACK and for 3 s after any command, because it can still show the old setting.
 A command that is not acknowledged puts the switch back to what the unit last confirmed. While a setting session runs, switch commands are dropped
 with a warning, like Home Assistant's. The switches don't restore their state at boot (a restored "on"
 would be sent to the unit); they show unknown until a frame or a command.

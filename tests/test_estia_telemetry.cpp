@@ -6799,6 +6799,7 @@ static void hm_classic_reply_checks() {
 #include "test_scheduler.h"
 #include "test_modes.h"
 #include "test_gaps.h"
+#include "test_wall_head.h"
 
 // The quiet time before a transmission counts from the last byte, not from the
 // last complete frame. Air handler bus, 2026-12-22 12:29:23: junk shifted the
@@ -6930,6 +6931,7 @@ int main() {
   bus_sim::scheduler_checks();
   mode_checks();
   gap_checks();
+  wall_head_checks();
   // What the board does is the same whichever framing it transmits in.
   test_hm_transmit_framing = true;
   hm_registration_checks();

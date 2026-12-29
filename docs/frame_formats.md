@@ -592,12 +592,17 @@ in `0x58`. Its bit 0 is energy saving (`40` → `41`) and bit 6
 2026-12-20 within about a second, three from the AWSU52 and one from the board, and matched the last
 command in every later status, in heat and in cool. `<B>` goes `00`→`40` with
 soft cooling on (`0x1C`, 15:10:47 → `00` at 15:11:04); its position in `0x58` is unverified, so only
-`0x1C` is read. The wall head's status (`81 35 44 00 00 67 00 50 00 …`) has no `55 55` block and
-nothing is read from it.
+`0x1C` is read. The wall head's status (`81 35 44 00 00 67 00 50 00 …`) has no `55 55` block: it has
+`<louver code>0 00` in that place.
 
 **Wall head, observed 2026-12-28:** energy saving on set the byte at the same offset 9 from the `81` marker
 in `0x1C` to `01`, and off set it to `00`. This was seen for one on/off pair; `0x58` and night operation
-were not checked on the head.
+were not checked on the head, so the component reads only energy saving in `0x1C` from that shape.
+
+```text
+A0 00 1C 18 00 08 03 00 FE 00 81 51 A4 04 00 6C 00 40 00 01 00 00 00 76 6E 00 00 00 A9 6A     # on
+A0 00 1C 18 00 08 03 00 FE 00 81 51 A4 04 00 6C 00 40 00 00 00 00 00 76 6E 00 00 00 E4 97     # off
+```
 
 ### Energy-saving percentage (indoor DN C2)
 
