@@ -230,7 +230,7 @@ wall head; their meaning on other units is not confirmed.
 |---|---|---|
 | `mode_conflict` | flags byte (`data[4]`) bit `0x04` | On when the requested mode differs from the outdoor unit's current operating mode. Cool and dry wait in standby; fan-only keeps running. Observed on a u-series VRF with heating priority: set about 20 s after selecting cool or dry (the head does not cool and its fan mostly stops) and about 30 s after selecting fan-only (it stayed set for 4+ minutes while the fan ran at about 945 rpm); cleared about 20 s after returning to heat. A wired remote shows "operation ready" for the standby case; an IR head shows nothing. |
 | `preheating` | flags byte bit `0x02` | Pre-heat / defrost. Observed during defrost and for about a minute of hot start after a large setpoint increase; the fan reads 0 rpm and the louvres stay parked. |
-| `louver_swing`, `louver_position` | mode/power byte (`data[2]`) bits 4..2, mirrored in bits 6..4 of `data[8]` (`0x1C`) or `data[10]` (`0x58`) | Raw 3-bit code; `louver_swing` is on for code 1. Observed on a u-series wall head: 1 swinging, 7 after any fixed position was set with the IR remote (fixed steps are not distinguished), 5 the earlier default in heat, 3 in fan, cool and dry. Only swing is certain. Also updated at once from the head's louvre broadcast (`0x10` to `0xF0`, opcode2 `0x4C`, then `0x20 \| mode` and `position << 3`), which it sends three times when the louvre is changed from the IR remote. Separate from the writable `wall_mounted_louvre` select, which stays classic-only. |
+| `louver_swing`, `louver_position` | mode/power byte (`data[2]`) bits 4..2, mirrored in bits 6..4 of `data[8]` (`0x1C`) or `data[10]` (`0x58`) | Raw 3-bit code; `louver_swing` is on for code 1. Observed on a u-series wall head: 1 swinging, 7 after any fixed position was set with the IR remote (fixed steps are not distinguished), 5 the earlier default in heat, 3 in fan, cool and dry. A wired remote does set and report each fixed position, see [Louver positions](#louver-positions-wall-head). Also updated at once from the head's louvre broadcast (`0x10` to `0xF0`, opcode2 `0x4C`, then `0x20 \| mode` and `position << 3`), which it sends three times when the louvre is changed from the IR remote. Separate from the writable `wall_mounted_louvre` select, which stays classic-only. |
 | `fan_step` | fan code (`data[3]` bits 7..5) and half-step bit `0x04` of `data[12]` (`0x1C`) or `data[14]` (`0x58`) | 1 low (code 5), 2 low + half, 3 medium (code 4), 4 medium + half, 5 high (code 3), 0 auto (code 2). Verified on a u-series wall head by stepping the IR remote one bar at a time. The climate entity keeps its three fan modes. |
 | `remote_sensor_temperature` | `0x55` from another remote (`0x40`–`0x49`, not this board's address): `data[3]`, raw/2 − 35 | Diagnostic. The room temperature a wired remote (e.g. an AWSU52) reports to the indoor unit about every 30 s. Classic and converted HM frames read `08 81 xx TT`, so it is at `data[3]`. |
 
@@ -443,18 +443,19 @@ nothing depends on the names. **Observed** is a capture, **inferred** is our rea
 
 | Frame | Name in the log | Notes |
 |---|---|---|
-| `11/4C` `A0 00 11 10 00 00 40 08 00 00 4C <b1> <b2> <setpoint> 00 <pair> <x> <x> 55` | `Remote command: full state` | Observed. The pair is `55 55`, or `33 33` in fan mode. Setpoint is raw / 2 − 35 °C (`7F` = 28.5, `6A` = 18.0). `b1`: mode in the low three bits (`01` heat, `03` fan), `0x08` = setpoint changed, `0x10` = fan changed. `b2`: `0x10` \| fan code (2 auto, 3 high, 4 medium, 5 low). The remote's Silent mode (indoor unit) sends the same frame as fan low, and the status shows the same fan code. The two `<x>` bytes are leftover buffer bytes, from a monitor reply's CRC (`18 44`, `26 BF`, `D6 08` seen), a status frame (`55 55`, `33 33`, `E9 00`) or `00 00`. They carry no meaning, the decoder ignores them, and any frame this component builds in this format must send `00 00`. |
-| `11/42 <mode>` | `Remote command: mode` | Observed 2026-12-22: `01` heat, `03` fan. ACKed `A1 00 42`. |
+| `11/4C` `A0 00 11 10 00 00 40 08 00 00 4C <b1> <b2> <setpoint> 00 <pair> <x> <x> 55` | `Remote command: full state` | Observed. The pair is `55 55`, or `33 33` in fan mode. Setpoint is raw / 2 − 35 °C (`7F` = 28.5, `6A` = 18.0). `b1`: mode in the low three bits (`01` heat, `02` cool, `03` fan, `04` dry), `0x08` = setpoint changed, `0x10` = fan changed, `0x20` = louver changed (wall head). `b2`: fan code in bits 2..0 (2 auto, 3 high, 4 medium, 5 low), louver code in bits 5..3 (2 in the air handler captures, so `0x10`), `0x40` = fan half step. On a wall head the pair is `<louver>0 00`, and a louver change differs, see [Louver positions](#louver-positions-wall-head). The remote's Silent mode (indoor unit) sends the same frame as fan low, and the status shows the same fan code. The two `<x>` bytes are leftover buffer bytes, from a monitor reply's CRC (`18 44`, `26 BF`, `D6 08` seen), a status frame (`55 55`, `33 33`, `E9 00`) or `00 00`. They carry no meaning, the decoder ignores them, and any frame this component builds in this format must send `00 00`. |
+| `11/42 <mode>` | `Remote command: mode` | Observed: `01` heat, `02` cool, `03` fan, `04` dry. ACKed `A1 00 42`. |
 | `11/54 <function> <value> 00 00 00` | `Remote command: function` | Observed, see [Function frames](#function-frames-1154). `04` night operation, `01` energy saving, `10` soft cooling, any other `function 0xNN`. |
 | `11/07 C2 <percent>` | `Remote command: energy saving percent` | Observed: `50` = 80 %, `4B` = 75 %, `4C` = 76 %. Writes indoor DN `C2`, see [Energy-saving percentage](#energy-saving-percentage-indoor-dn-c2). The AWSU52 sends it inside a session. |
 | `15/0A` | — | Captured: sent by the AWSU52 at re-initialisation. Undecoded. Reply data: `0A 00 0F 0E 80 6A 80 6A 80 6A 80 6A 04 56 00 08 00 00 00 00 00 03`. |
 | `15/07` | — | Direct read of one indoor DN, sent at re-initialisation and by the Easy DN menu, see [Direct read](#direct-read-1507). |
 | `11/24 03 61 00` `A0 00 11 0A 00 00 40 08 00 00 24 03 61 00 27 BA` | `Remote command: power consumption reset (inferred)` | Observed, ACKed `A1 00 24`: 2026-12-20 while clock sync was being toggled, and 2026-12-22 when the power consumption data was reset on the AWSU52. Turning clock sync off on 2026-12-22 sent no frame. Inferred, unconfirmed: the power consumption reset. |
 | `11/41 02`, `11/41 03` | `Remote command: power off`, `Remote command: power on` | Observed 2026-12-22: power off and on. |
+| `11/41 C0`, `11/41 80` | — | Observed 2026-12-28 on a wall head: test mode on (`A0 00 11 08 00 00 40 08 03 00 41 C0 7F 60`) and off (`… 41 80 3D 64`), ACKed `A1 00 41`. While on, bit `0x08` of the status flags byte (`data[4]`) is set in `1C` and `58`: `04` became `0C`. |
 | `10/4B` `A0 00 10 07 00 00 40 00 FE 00 4B 42 FA` ×3 | — | Observed 2026-12-22, to `0xFE`: filter sign reset. |
 | `15 … E8 00 01 00 9E` | `Remote Timer Read` | Observed 2026-12-22. The reply is a 16-bit count of the indoor fan's running hours since the last filter reset: 1024 when the AWSU52 showed 1476 of 2500 hours remaining, and 0 five seconds after the reset. |
-| `17 … 80 00 EF 00 E8 00 00 00 47` | — | Observed 2026-12-22, sent once on opening the Monitor screen. The reply was `… E8 00 00 00 43` while the screen showed 49 °F outdoors. Inferred: the outdoor temperature; the scaling is unknown from one sample. |
-| `15/08`, `15/0B` | — | Observed 2026-12-22, Model information screen: indoor model name and serial. Both were blank on this air handler: 16 × `20` and 16 × `FF`, each followed by `07 D0`. The outdoor versions use `17 … 80 00 EF 00 08` and `… 0B` and return ASCII. |
+| `17 … 80 00 EF 00 E8 00 00 00 47` | — | Observed 2026-12-22, sent once on opening the Monitor screen. The reply was `… E8 00 00 00 43` while the screen showed 49 °F outdoors. It is the outdoor temperature, one byte, raw / 2 − 24 °C: `43` is 9.5 °C (49.1 °F). Captured again 2026-12-28 on the wall-head bus: `38` is 4 °C (39.2 °F) while the screen showed 39 °F. See [E8 temperatures](#e8-temperatures). |
+| `15/08`, `15/0B` | — | Observed 2026-12-22, Model information screen: indoor model name and serial. Both were blank on this air handler: 16 × `20` and 16 × `FF`, each followed by `07 D0`. A wall head's `15/0B` returned an ASCII serial followed by `05 78`. These two bytes equal monitor code `FB` on the same unit (2000 and 1400); what they mean is unknown. The outdoor versions use `17 … 80 00 EF 00 08` and `… 0B` and return ASCII. |
 | `10/62` to `0xF2` ×3 | — | Observed 2026-12-22, on changing the AWSU52's header/follower setting. The master then sent the `15/08` probe (see [Remote address selection](#remote-address-selection)). |
 | `00 FE 10 02 80 8A E6` (classic, master) | VERBOSE `PING/ALIVE (classic frame on an HM bus)` | Observed after a re-init. Was a DEBUG line. |
 
@@ -481,6 +482,45 @@ Which actions start a session (the stopped units re-initialise and come back off
 range limits, clock, clock sync (turning it off), room name, language, display settings and alarm
 history. **Inferred:** the AWSU52 stores its alarm history itself.
 
+#### Louver positions (wall head)
+
+**Captured 2026-12-28** on an MMK-UB0071 with the AWSU52 wired to it, stepping one position at a time.
+The head's next status matched every louver command.
+
+| Code | Position on the AWSU52 | Heat, fan | Cool, dry |
+|---|---|---|---|
+| 1 | Swing | yes | yes |
+| 2 | Top | yes | yes |
+| 3 | One below top | yes | yes |
+| 4 | Middle | yes | yes, the lowest offered |
+| 5 | One above bottom | yes | — |
+| 6 | Bottom | yes | — |
+| 7 | Louver drawn with no position | yes | yes in dry; in cool only seen on entering the mode |
+
+- Stepping up from swing gives 7, then 6, 5, 4, 3, 2 and swing again. In dry, 7 is followed by 4.
+- **Inferred:** 7 means stopped wherever the swing left it. That the louver stops was not checked.
+- The command is `11/4C` with `b1` = `0x20` \| mode, the code in bits 5..3 of `b2`, and after the setpoint
+  `0F <nn> <nn>`, where both digits of `<nn>` are the code. Middle, in fan mode with fan high, at 23.5 °C:
+
+```text
+A0 00 11 10 00 00 40 08 03 00 4C 23 23 75 0F 44 44 00 00 22 CF 07     # command
+A0 00 1C 18 00 08 03 00 FE 00 81 71 64 04 00 75 00 40 00 00 00 00 00 76 6E 00 00 00 35 57     # status
+```
+
+#### Fan steps (`11/4C`)
+
+**Captured 2026-12-28** on the same head, in heat, cool, dry and fan. The half step is `0x40` in the
+command's `b2`, but bit `0x04` of `data[12]` in the `1C` status (see `fan_step`):
+
+| Step | Fan code | Half step | Low bits of `b2` |
+|---|---|---|---|
+| Auto (not offered in fan mode) | 2 | — | `02` |
+| 1 | 5 | — | `05` |
+| 2 | 5 | yes | `45` |
+| 3 | 4 | — | `04` |
+| 4 | 4 | yes | `44` |
+| 5 | 3 | — | `03` |
+
 #### Easy DN menu
 
 **Captured 2026-12-22.** Opening the AWSU52's Easy DN menu reads its codes with `15/07`. Set/Fix then
@@ -502,6 +542,16 @@ The menu names are from the RBC-AWSU52 installation manual:
 | Occupancy sensor | `B5` |
 | Vertical louver range | `0145` (inferred) |
 | Auto mode setting | `77` |
+
+**Captured 2026-12-28 on a wall head** (MMK-UB0071), saving `5D` as 1, 6 and 0, then `32` as 1:
+
+- `5D` was accepted and each new value read back. `32` = 1 was accepted (`11/07 32 01`); it was not read
+  back, but its effect was seen, see [Room temperature](#room-temperature-in-the-58-status).
+- `B5` and `0145` were refused (`A2`) on every save, and `15/07` reads of `B5`, `30` and `40` too.
+- An item answered `A3` is sent again about 0.8 s later, and was then accepted. A refused one is tried
+  three times.
+- Each save ended in the re-initialisation. The head's status returned about 25 s after Set/Fix, with the
+  head **off**. The first save also ended test mode.
 
 **Night operation timer.** The AWSU52 sends `54 04 20` only when its clock crosses the window's start
 time and `54 04 00` at the end. Saving a window that already contains the current time sends nothing.
@@ -544,6 +594,10 @@ command in every later status, in heat and in cool. `<B>` goes `00`→`40` with
 soft cooling on (`0x1C`, 15:10:47 → `00` at 15:11:04); its position in `0x58` is unverified, so only
 `0x1C` is read. The wall head's status (`81 35 44 00 00 67 00 50 00 …`) has no `55 55` block and
 nothing is read from it.
+
+**Wall head, observed 2026-12-28:** energy saving on set the byte at the same offset 9 from the `81` marker
+in `0x1C` to `01`, and off set it to `00`. This was seen for one on/off pair; `0x58` and night operation
+were not checked on the head.
 
 ### Energy-saving percentage (indoor DN C2)
 
@@ -754,8 +808,15 @@ of any kind, and takes an answer only if it comes from its master and matches th
 - **Limit:** if a lambda sends its own E8 question while the component has one waiting, the two answers
   can't be told apart. A board should use one or the other.
 
-**Temperatures** (`scale: temperature`) are one byte: raw / 2 − 24 °C up to 160 (`A0`, 56 °C), and
+#### E8 temperatures
+
+Temperatures (`scale: temperature`) are one byte: raw / 2 − 24 °C up to 160 (`A0`, 56 °C), and
 raw − 104 °C above (161 is 57 °C).
+
+**Outdoor `47` is the outdoor air temperature.** Two readings match the AWSU52's Monitor screen: `43` =
+49.1 °F (screen 49 °F, 2026-12-22) and `38` = 39.2 °F (screen 39 °F, 2026-12-28). On 2026-12-28, 21
+hourly readings between `35` and `3E` were within 1.7 °F of the nearest monitor code `19` reading
+(taken up to 2.5 minutes apart), 0.2 °F lower on average.
 
 ### `0C` reads (memory)
 
@@ -873,6 +934,21 @@ With DN `32` = 1 (the ducted air handler), the room temperature in the `58` stat
 remote's `55` report, not the unit's own sensor. **Captured** in heating with the unit on: the status
 equalled the remote's previous report plus one raw step (0.5 °C) in 1718 of 1719 frames. The reason
 for the extra step is unknown. Not checked in cooling.
+
+**The byte after `81` in the wired remote's `55` report follows DN `32`.** Captured from the same AWSU52:
+`01` in all 2387 reports on the air handler (DN `32` = 1), `00` on the wall head with DN `32` = 0, and
+`01` there from the first report after DN `32` was set to 1 (2026-12-28):
+
+```text
+A0 00 55 0B 00 00 40 08 03 00 81 00 85 00 00 C1 B5     # DN 32 = 0, 31.5 °C
+A0 00 55 0B 00 00 40 08 03 00 81 01 82 00 00 51 0B     # DN 32 = 1, 30.0 °C
+```
+
+- **Observed on the head, switched off:** with DN `32` = 0 its room temperature stayed on its own sensor
+  (25.5 °C) while the remote reported 31.5 °C. After the second report with `01` it read 29.5 °C, one
+  raw step below the remote's 30.0 °C.
+- **Inferred:** `01` marks a report the unit should control from.
+- **Untested:** whether a report from the board is used with `01`, and what the unit does if such reports stop.
 
 ### Behaviour observed on a running system (2026-12-20)
 
