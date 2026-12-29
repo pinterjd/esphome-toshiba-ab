@@ -190,7 +190,7 @@ refusals (HM bus, no status yet, position out of range).
 **Known failure `louvre-auto-6`.** A unit can report Auto as mode 6. `decode_status_mode()` reads that as Auto,
 but `decode_wall_mounted_louvre_()` keeps the 6, so `control_wall_mounted_louvre()` refuses every position while
 the unit is in Auto. Upstream main has the same bug (checked at `2dd5abe`). Boards on an HM bus can't hit it:
-the louvre select works on classic TCC-Link only. The check asserts the refusal, so it passes while the bug is
+the HM louvre select takes the mode as the climate entity reads it. The check asserts the refusal, so it passes while the bug is
 there and fails once it is fixed, until the check and this note are changed.
 
 `watch:` checks (`tests/test_watch_snapshot.h`) verify every number of all three sources once per interval,

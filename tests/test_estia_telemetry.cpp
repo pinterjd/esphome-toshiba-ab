@@ -3324,7 +3324,8 @@ static void hm_four_byte_command_ack_checks() {
       // Air handler, the same command from the board at 0x41.
       {0x00, 0x41, "41:00:11:0B:08:4C:09:2A:6A:00:55:55:00:00:00:56"},
   };
-  for (const auto &c : cases) {
+  // Each command, acknowledged in classic and in HM.
+  for (const auto &c : cases) for (const bool hm_ack : {false, true}) {
     RecordingUart uart;
     TestEstia unit;
     unit.set_uart_parent(&uart);
@@ -3359,15 +3360,13 @@ static void hm_four_byte_command_ack_checks() {
     // Neither does the marker in the wrong place (opcode2 00, A1 after it).
     still_pending(registration_hm(c.remote == 0x41 ? "00:41:18:04:80:00:A1:4C" : "03:40:18:04:80:00:A1:4C"));
 
-    if (c.remote == 0x40) {
-      // The captured classic reply, about 100 ms later.
-      const auto ack = hm_wire_frame(hex_bytes("03:40:18:04:80:A1:00:4C:32"));
-      assert(!ack.is_hm_wrapped() && unit.receive_data_frame(&ack));
-    } else {
-      // HM-converted reply addressed to us, as the air handler sends the AWSU52.
-      const auto ack = registration_hm("00:41:18:04:80:A1:00:4C");
-      assert(unit.receive_data_frame(&ack));
-    }
+    // The wall head's classic reply is captured; the HM form and both of the
+    // air handler's are the same frame in the other layout.
+    const bool head = c.remote == 0x40;
+    const auto ack = hm_ack ? registration_hm(head ? "03:40:18:04:80:A1:00:4C" : "00:41:18:04:80:A1:00:4C")
+                            : hm_wire_frame(hex_bytes(head ? "03:40:18:04:80:A1:00:4C:32"
+                                                           : "00:41:18:04:80:A1:00:4C:30"));
+    assert(ack.is_hm_wrapped() == hm_ack && unit.receive_data_frame(&ack));
     assert(!unit.last_unconfirmed_command_.has_value());
     // No retries.
     for (int i = 0; i < 3; ++i) {
@@ -6799,6 +6798,7 @@ static void hm_classic_reply_checks() {
 #include "test_scheduler.h"
 #include "test_modes.h"
 #include "test_gaps.h"
+#include "test_wall_head.h"
 
 // The quiet time before a transmission counts from the last byte, not from the
 // last complete frame. Air handler bus, 2026-12-22 12:29:23: junk shifted the
@@ -6930,6 +6930,7 @@ int main() {
   bus_sim::scheduler_checks();
   mode_checks();
   gap_checks();
+  wall_head_checks();
   // What the board does is the same whichever framing it transmits in.
   test_hm_transmit_framing = true;
   hm_registration_checks();

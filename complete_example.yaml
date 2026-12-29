@@ -104,6 +104,8 @@ climate:
     remote_sensor_temperature:  # Diagnostic: room temperature another wired remote on the bus reports
       name: "AC Wired Remote Temperature"
 
+    # Options: Swing, Top, Middle, Bottom, Lowest; with frame_format "hm": Swing, Top, Upper, Middle,
+    # Lower, Bottom, Hold. HM louvre commands are not yet tested on hardware.
     wall_mounted_louvre:        # Optional addon to select the louvre position, used for wall mounted units with this capability
       name: "AC Louvre"
       id: ac_louvre
@@ -172,6 +174,33 @@ climate:
           unit_of_measurement: "°C"
           device_class: temperature
           accuracy_decimals: 1
+
+################# Wall-head and air-handler boards (HM) ##############
+# Short examples; features are chosen per board. See README.md.
+#
+# Wall head, no wired remote:
+#   - platform: toshiba_ab
+#     name: Bedroom
+#     frame_format: hm
+#     master: 0x03
+#     remote: 0x40
+#     fan_levels: 5            # HM and TU2C only; HM default 3. Half steps sent by the board: not yet tested
+#     wall_mounted_louvre:     # not yet tested on hardware
+#       name: Bedroom Louvre
+#     functions:
+#       energy_saving: Bedroom Energy Saving
+#
+# Air handler with an RBC-AWSU52 at 0x40:
+#   - platform: toshiba_ab
+#     name: Air Handler
+#     frame_format: hm
+#     master: 0x00
+#     remote: 0x41
+#     functions:
+#       night_operation:
+#         name: Night Operation
+#       energy_saving: Energy Saving
+#       soft_cooling: Soft Cooling
 
 ################# Available Sensors ##############
 #

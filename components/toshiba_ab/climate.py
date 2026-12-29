@@ -457,16 +457,16 @@ def _validate_hm_transmit_framing(config):
 def _validate_fan_levels(config):
     tu2c = config[CONF_FRAME_FORMAT] in ("tu2c", "u", "wrapped")
     config.setdefault(CONF_FAN_LEVELS, 5 if tu2c else 3)
-    if config[CONF_FAN_LEVELS] == 5 and not tu2c:
-        raise cv.Invalid("fan_levels: 5 requires frame_format: tu2c")
+    if config[CONF_FAN_LEVELS] == 5 and not tu2c and config[CONF_FRAME_FORMAT] != "hm":
+        raise cv.Invalid("fan_levels: 5 requires frame_format: tu2c or hm")
     return config
 
 
 def _validate_wall_mounted_louvre(config):
     if CONF_WALL_MOUNTED_LOUVRE in config and config[CONF_FRAME_FORMAT] not in (
-        "auto", "n", "normal", "tcc-link"
+        "auto", "n", "normal", "tcc-link", "hm"
     ):
-        raise cv.Invalid("wall_mounted_louvre requires classic TCC-Link (auto or normal frame_format)")
+        raise cv.Invalid("wall_mounted_louvre requires frame_format: auto, normal or hm")
     if config.get(CONF_ZONE2_CLIMATE) and config[CONF_FRAME_FORMAT] != "a0":
         raise cv.Invalid("zone2_climate requires frame_format: a0")
     if CONF_CURVE_SHIFT in config and config[CONF_FRAME_FORMAT] != "estia":
@@ -1185,10 +1185,17 @@ async def to_code(config):
         cg.add(var.set_zone1_climate(zone1_climate))
 
     if CONF_WALL_MOUNTED_LOUVRE in config:
-        louvre = await select.new_select(
-            config[CONF_WALL_MOUNTED_LOUVRE], var, options=["Swing", "Top", "Middle", "Bottom", "Lowest"]
+        # HM wall heads have their own positions, in code order 1-7.
+        hm_louvre = config[CONF_FRAME_FORMAT] == "hm"
+        options = (
+            ["Swing", "Top", "Upper", "Middle", "Lower", "Bottom", "Hold"]
+            if hm_louvre
+            else ["Swing", "Top", "Middle", "Bottom", "Lowest"]
         )
+        louvre = await select.new_select(config[CONF_WALL_MOUNTED_LOUVRE], var, options=options)
         cg.add(var.set_wall_mounted_louvre_select(louvre))
+        if hm_louvre:
+            cg.add(var.set_wall_mounted_louvre_hm(True))
 
     if CONF_MASTER in config:
         cg.add(var.set_master_address(config[CONF_MASTER]))

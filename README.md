@@ -837,6 +837,82 @@ climate:
     heat_max_temperature: 78°F
 ```
 
+### Wall-head and air-handler boards (`hm`)
+
+Features are chosen per board; there is no unit type to set. A wall head with no wired remote:
+
+```yaml
+climate:
+  - platform: toshiba_ab
+    name: Bedroom
+    frame_format: hm
+    master: 0x03
+    remote: 0x40
+    fan_levels: 5
+    wall_mounted_louvre:
+      name: Bedroom Louvre
+    functions:
+      energy_saving: Bedroom Energy Saving
+```
+
+A ducted air handler with an RBC-AWSU52 wired remote at `0x40`:
+
+```yaml
+climate:
+  - platform: toshiba_ab
+    name: Air Handler
+    frame_format: hm
+    master: 0x00
+    remote: 0x41
+    functions:
+      night_operation:
+        name: Night Operation
+      energy_saving: Energy Saving
+      soft_cooling: Soft Cooling
+```
+
+### Louvre select (wall-mounted units)
+
+`wall_mounted_louvre:` adds a select. The options depend on `frame_format`:
+
+| `frame_format` | Options |
+|---|---|
+| `normal`, `auto` | Swing, Top, Middle, Bottom, Lowest |
+| `hm` | Swing, Top, Upper, Middle, Lower, Bottom, Hold |
+
+On `hm` it follows the status and the head's broadcast after an IR remote change. Cool and dry don't
+offer Lower and Bottom: choosing one there is refused with a warning. An IR remote's fixed positions all
+read as Hold. Fan and setpoint commands carry the current position, so they don't move the louver
+([frame details](docs/frame_formats.md#louver-positions-wall-head)).
+
+**Louver commands from the board are not yet tested on hardware.** With the default
+`hm_transmit_framing: classic` they go out as classic frames, which is expected to work but has not been
+tried for a louver change.
+
+```yaml
+climate:
+  - platform: toshiba_ab
+    frame_format: hm
+    wall_mounted_louvre:
+      name: Louvre
+```
+
+### Five fan levels (`hm`)
+
+`fan_levels: 5` is available with `frame_format: hm` (and is the default on `tu2c`). On `hm` the
+default stays `3`. It adds the half steps of a wall head, in the order Low, Low-Medium, Medium,
+Medium-High, High, plus Auto. A level set on any remote is shown, and every fan or setpoint command
+keeps the half step. Auto in fan-only mode is refused with a warning, as the AWSU52 doesn't offer it.
+
+**Half steps sent by the board are not yet tested on hardware.**
+
+```yaml
+climate:
+  - platform: toshiba_ab
+    frame_format: hm
+    fan_levels: 5
+```
+
 ### Function switches (night operation, energy saving, soft cooling)
 
 With `frame_format: normal` or `hm`, an optional `functions:` block adds the switches the RBC-AWSU52
@@ -861,9 +937,10 @@ climate:
 The switches follow every `11/54` frame on the bus, from any remote, ACKed or not. Where the status
 reads back the setting, the status wins: on an air handler's status (`<pair> <flags> 00 00
 <soft cooling> 76 6E`, the pair `55 55` or, in cool and fan mode, `33 33`) night operation and energy
-saving are read from `0x1C` and `0x58`, and soft cooling from `0x1C`. A status is ignored while a
-command waits for its ACK and for 3 s after any command, because it can still show the old setting. A
-wall head's status has no such block, so there the switches follow frames and your own commands only.
+saving are read from `0x1C` and `0x58`, and soft cooling from `0x1C`. A wall head sends `<louver
+code>0 00` where the pair is, and only energy saving is read from it, from `0x1C`: its night operation
+and soft cooling switches follow frames and your own commands only. A status is ignored while a
+command waits for its ACK and for 3 s after any command, because it can still show the old setting.
 A command that is not acknowledged puts the switch back to what the unit last confirmed. While a setting session runs, switch commands are dropped
 with a warning, like Home Assistant's. The switches don't restore their state at boot (a restored "on"
 would be sent to the unit); they show unknown until a frame or a command.

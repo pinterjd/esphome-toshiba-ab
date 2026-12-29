@@ -164,7 +164,7 @@ with tempfile.TemporaryDirectory(prefix="estia-config-", dir=work) as temp:
         ("tu2c", 3, 3), ("tu2c", 5, 5), ("normal", None, 3),
         ("auto", None, 3), ("hm", None, 3), ("a0", None, 3), ("estia", None, 3),
         ("normal", 3, 3), ("normal", 5, None), ("auto", 5, None),
-        ("hm", 5, None), ("a0", 5, None), ("estia", 5, None), ("tu2c", 4, None),
+        ("hm", 5, 5), ("a0", 5, None), ("estia", 5, None), ("tu2c", 4, None),
     ]:
         entity = {"platform": "toshiba_ab", "name": "Fan test", "frame_format": framing}
         if explicit is not None:

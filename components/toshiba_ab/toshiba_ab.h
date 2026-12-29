@@ -148,6 +148,9 @@ const uint8_t STATUS_FLAG_PREHEATING = 0x02;
 // Observed on a u-series VRF with heating priority: set about 20 s after
 // selecting cool or dry and about 30 s after selecting fan-only.
 const uint8_t STATUS_FLAG_MODE_CONFLICT = 0x04;
+// The half step in a TCC-Link/HM 11/4C command, beside the fan code. The status
+// reports it elsewhere (STATUS_FAN_HALF_MASK).
+const uint8_t COMMAND_FAN_HALF = 0x40;
 // Louvre position: bits 4..2 of STATUS_DATA_MODEPOWER_BYTE, mirrored in bits
 // 6..4 of a later byte (data[8] in 0x1C, data[10] in 0x58, which carries room
 // temperature and E9 at data[7..8]). 1 = swing; other codes are unit-specific.
@@ -1502,6 +1505,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void set_wall_mounted_louvre_select(ToshibaAbWallMountedLouvreSelect *louvre) {
     wall_mounted_louvre_select_ = louvre;
   }
+  // The select has the HM positions (codes 1-7): frame_format: hm.
+  void set_wall_mounted_louvre_hm(bool hm) { wall_mounted_louvre_hm_ = hm; }
   bool control_wall_mounted_louvre(uint8_t position);
   void decode_wall_mounted_louvre_(const DataFrame *frame);
 
@@ -1650,7 +1655,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
  public:
   void set_fan_levels(uint8_t levels) { fan_levels_ = levels; }
   bool uses_five_fan_levels_() const {
-    return data_reader.frame_format() == FrameFormat::TU2C && fan_levels_ == 5;
+    if (data_reader.frame_format() == FrameFormat::TU2C) return fan_levels_ != 3;
+    return this->is_hm_variant() && fan_levels_ == 5;
   }
   bool is_hm_variant() const { return data_reader.frame_format() == FrameFormat::HM; }
   bool is_estia_first_gen() const { return data_reader.frame_format() == FrameFormat::ESTIA; }
@@ -2290,6 +2296,11 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   optional<bool> preheating_state_;
   // Read-only louvre state (separate from the writable wall_mounted_louvre select).
   void decode_louver_broadcast_(const DataFrame *frame);
+  // The fan half step of an HM status, into tcc_state.fan_half.
+  void decode_hm_fan_half_(const DataFrame *frame, bool extended);
+  // An 11/4C for this bus: write_set_parameter_flags() plus what the board's
+  // options add to it.
+  void write_flags_command_(DataFrame *command, const TccState *state, uint8_t set_flags);
   void publish_louver_(uint8_t position);
   binary_sensor::BinarySensor *louver_swing_binary_sensor_{nullptr};
   optional<bool> louver_swing_state_;
@@ -2304,6 +2315,13 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   binary_sensor::BinarySensor *connected_binary_sensor_{nullptr};
   ToshibaAbWallMountedLouvreSelect *wall_mounted_louvre_select_{nullptr};
   optional<uint8_t> wall_mounted_louvre_mode_;
+  bool wall_mounted_louvre_hm_{false};
+  uint8_t hm_louver_code_{0};  // the head's current louver code, 0 until it has said
+  bool uses_hm_louver_() const {
+    return wall_mounted_louvre_select_ != nullptr && wall_mounted_louvre_hm_ && this->is_hm_variant();
+  }
+  void set_hm_louver_code_(uint8_t code);
+  bool control_hm_louver_(uint8_t position);
   void send_estia_feature_(uint8_t selector, uint8_t enabled_value, bool on, const char *name);
   void publish_estia_feature_states_(uint8_t mode);
   switch_::Switch *vent_switch_{nullptr};
@@ -2525,7 +2543,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   bool announce_busy_logged_{false};
   // frame_format: auto: a CRC-valid A0:00 frame has been seen since boot.
   bool hm_frame_seen_{false};
-  uint8_t fan_levels_{5};
+  uint8_t fan_levels_{0};  // 0: the format's default, five on TU2C and three elsewhere
   bool fan_modes_registered_{false};
   // If true, component will not send any commands to the central unit
   // (useful for read-only deployments). Default: false
