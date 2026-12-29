@@ -204,9 +204,11 @@ With `frame_format: hm` you can also choose how the board transmits:
 ```
 
 Leave it at the default, which works on every system we've tested; HM units accept both, and `hm` gives
-the stronger CRC-16 check. It needs `frame_format: hm` (not `auto`). The external sensor's report
-(`report_sensor_temp`, from address `0x42`) follows this setting too, but its HM form is calculated, not
-captured, and is untested on a unit. Raw frames go out exactly as you write them.
+the stronger CRC-16 check. It needs `frame_format: hm` (not `auto`). `hm` is confirmed on a wall head
+(MMK-UB0071HP-UL, [test details](docs/frame_formats.md#hm-framing-on-a-wall-head)), not yet on a ducted
+air handler. The external sensor's report (`report_sensor_temp`, from address `0x42`) follows this
+setting too, but its HM form is calculated, not captured, and is untested on a unit. Raw frames go out
+exactly as you write them.
 
 ### Minimal ESPHome configuration
 
@@ -893,9 +895,9 @@ read as Hold. Fan and setpoint commands carry the current position, so they don'
 
 **Confirmed on hardware (2026-12-29), in heat:** with the default `hm_transmit_framing: classic`,
 codes 1 to 7 sent by the board were ACKed and shown in the next status, and the louver moved to match
-([test details](docs/frame_formats.md#board-commands-on-a-wall-head)). Not yet tested on hardware:
-HM transmit framing, cool, dry and fan-only, the refused choices, and the select following an IR
-remote.
+([test details](docs/frame_formats.md#board-commands-on-a-wall-head)). Louver commands in
+`hm_transmit_framing: hm` were also ACKed and matched by the next status. Not yet tested on hardware:
+cool, dry and fan-only, the refused choices, and the select following an IR remote.
 
 ```yaml
 climate:
@@ -914,8 +916,9 @@ keeps the half step. Auto in fan-only mode is refused with a warning, as the AWS
 
 **Confirmed on hardware (2026-12-29), in heat:** with the default `hm_transmit_framing: classic`,
 Auto and levels 1 to 5, including both half steps, were ACKed and shown in the next status. Fan speeds
-were not measured for each level. Not yet tested on hardware: HM transmit framing, cool, dry and
-fan-only, and the refusal of Auto in fan-only mode
+were not measured for each level. Fan commands in `hm_transmit_framing: hm`, including a half step,
+were also ACKed and matched by the next status. Not yet tested on hardware: cool, dry and fan-only, and
+the refusal of Auto in fan-only mode
 ([test details](docs/frame_formats.md#board-commands-on-a-wall-head)).
 
 ```yaml

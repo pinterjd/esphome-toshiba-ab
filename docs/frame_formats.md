@@ -218,9 +218,10 @@ Two exceptions, both as a wired remote sends them:
 
 **Captured** from a wired remote, and matched byte for byte: the announce, the `15/0C` status question,
 `E8 94`, power off, mode/fan, full state, night operation on, the `55` temperature report and a monitor
-query. **Inferred:** that the same rule holds for every other frame the component sends (the other
-function switches, vent, power on, the louvre broadcast, the `E8 9E` read), and that the unit answers
-them alike. `07`, `CF`, `E1`, `E2`, `ED` and `FB` have only been seen answered in classic when asked in
+query. Power on and energy saving, converted by the same rule, have since matched the wired remote's
+frames byte for byte too (see [HM framing on a wall head](#hm-framing-on-a-wall-head)). **Inferred:**
+that the rule holds for every other frame the component sends (the other function switches, vent, the
+louvre broadcast, the `E8 9E` read), and that the unit answers them alike. `07`, `CF`, `E1`, `E2`, `ED` and `FB` have only been seen answered in classic when asked in
 classic; a reply in either framing is accepted for every code.
 
 The external sensor's report (`42 00 11 ... 08 89`) is converted by the same rule. **Calculated, never
@@ -529,8 +530,9 @@ A0 00 1C 18 00 08 03 00 FE 00 81 71 64 04 00 75 00 40 00 00 00 00 00 76 6E 00 00
 **The component** (`wall_mounted_louvre` on `hm`) builds this command in the classic layout, so
 `hm_transmit_framing` decides the wire format. Its fan and setpoint commands then carry the current code in
 `b2` and `<code>0 00` as the pair. Middle, fan mode, fan high, 23.5 °C in classic:
-`40 03 11 0B 08 4C 23 23 75 0F 44 44 00 00 00 67`. Confirmed on hardware in heat in classic framing, not
-in HM framing, see [Board commands on a wall head](#board-commands-on-a-wall-head).
+`40 03 11 0B 08 4C 23 23 75 0F 44 44 00 00 00 67`. Confirmed on hardware in heat in classic framing, see
+[Board commands on a wall head](#board-commands-on-a-wall-head), and also sent in
+[HM framing](#hm-framing-on-a-wall-head).
 
 #### Fan steps (`11/4C`)
 
@@ -548,7 +550,8 @@ command's `b2`, but bit `0x04` of `data[12]` in the `1C` status (see `fan_step`)
 
 With `fan_levels: 5` on `hm` the climate entity offers these as Low, Low-Medium, Medium, Medium-High
 and High, and every `11/4C` the board sends keeps the half step. It refuses auto in fan mode. Half steps
-sent by the board are confirmed on hardware in heat in classic framing, see below.
+sent by the board are confirmed on hardware in heat in classic framing, see below, and one was also sent
+in [HM framing](#hm-framing-on-a-wall-head).
 
 #### Board commands on a wall head
 
@@ -567,8 +570,20 @@ sent by the board are confirmed on hardware in heat in classic framing, see belo
   status showed `01`, then `00`, at `data[10]`.
 - **ACKs:** all 28 commands were ACKed with no retries: 26 of `11/4C` (`80 A1 00 4C`) and 2 of `11/54`.
 
-**Not yet tested on hardware:** sending in HM framing, the refused choices, the louver select following
-an IR remote, and cool, dry and fan-only modes.
+##### HM framing on a wall head
+
+**Confirmed 2026-12-29** on the same head and commit, with `hm_transmit_framing: hm`:
+
+- **Polling:** for over 10 minutes all monitor, `E8`, status and `55` report frames were sent in HM and
+  answered in HM, with no CRC errors, timeouts or E03.
+- **Commands:** 11 commands (louver, fan including a half step, setpoint, energy saving, power) were
+  each ACKed in HM with no retries and matched by the next status.
+- **Same bytes as the wired remote:** power off and on, and energy saving on and off, were
+  byte-identical to the AWSU52's frames.
+
+**Not yet tested on hardware:** HM framing on the ducted air handler or for the external sensor report
+(`0x42`), the refused choices, the louver select following an IR remote, and cool, dry and fan-only
+modes.
 
 #### Easy DN menu
 
