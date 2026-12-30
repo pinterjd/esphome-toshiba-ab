@@ -997,9 +997,8 @@ static void regular_temperature_checks() {
     return f;
   };
   report(0x01, 117);  // TA 24 C minus 0.5 C, independent of control temperature.
-  unit.intake_air_temperature_ = NAN;
   unit.target_temperature = 25.0f;
-  report(0x01, 117);  // The last reading again, not the target.
+  report(0x01, 117);  // TU2C's TA doesn't expire, and the target isn't sent.
   sensor::Sensor room;
   unit.set_ext_temp_source(&room);
   room.publish_state(22.5f);

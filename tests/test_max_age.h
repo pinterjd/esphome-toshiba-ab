@@ -40,9 +40,9 @@ static void expiry_and_recovery_checks() {
   assert(!unit.used() && unit.ext_temp_expired_);
   unit.ta(24.0f);
   assert(unit.report() == report_payload(23.5f) && unit.report_source_ == Source::TA);
-  // With TA stale too, the last real reading is resent: here still TA's.
+  // With TA stale too, the last TA is resent, never the expired value.
   unit.pass(TA_LAST_GOOD_MAX_AGE_MS);
-  assert(unit.report() == report_payload(23.5f) && unit.report_source_ == Source::LAST_READING);
+  assert(unit.report() == report_payload(23.5f) && unit.report_source_ == Source::LAST_TA);
   unit.room.publish_state(NAN);  // no sign of life
   assert(unit.ext_temp_expired_);
   unit.room.publish_state(21.0f);  // the same value again is one
@@ -110,6 +110,82 @@ static void heartbeat_first_checks() {
   assert(!unit.used());
 }
 
+// A value the report holds, with no fresh TA: until max_age after the sensor's
+// last sign of life, then the last TA, however old.
+static void held_value_checks() {
+  for (bool expire_by_unavailable : {false, true}) {
+    Unit unit(false);
+    unit.watch_ext_temp_age_();
+    unit.ta(24.0f);
+    unit.pass(TA_LAST_GOOD_MAX_AGE_MS);
+    unit.room.publish_state(21.0f);
+    assert(unit.report() == report_payload(21.0f));
+    if (expire_by_unavailable) {
+      unit.room.publish_state(NAN);
+      assert(unit.report() == report_payload(21.0f) && unit.report_source_ == Source::HELD_EXTERNAL);
+    }
+    unit.pass(MAX_AGE - 1000);
+    assert(unit.report() == report_payload(21.0f));
+    unit.pass(1000);
+    assert(unit.report() == report_payload(23.5f) && unit.report_source_ == Source::LAST_TA);
+    // Recovery, and the held value again.
+    unit.room.publish_state(20.0f);
+    assert(unit.report() == report_payload(20.0f) && unit.report_source_ == Source::EXTERNAL_SENSOR);
+    unit.room.publish_state(NAN);
+    assert(unit.report() == report_payload(20.0f) && unit.report_source_ == Source::HELD_EXTERNAL);
+  }
+}
+
+// A heartbeat that goes on while the sensor is unavailable, or reads out of
+// range, keeps the sensor alive but not the value the report holds.
+static void held_heartbeat_checks() {
+  for (float unusable : {NAN, 68.0f}) {
+    Unit unit(true);
+    unit.watch_ext_temp_age_();
+    unit.ta(24.0f);
+    unit.pass(TA_LAST_GOOD_MAX_AGE_MS);
+    unit.room.publish_state(21.0f);
+    unit.beat.publish_state(1.0f);
+    unit.beat.publish_state(2.0f);
+    assert(unit.report() == report_payload(21.0f));
+    unit.room.publish_state(unusable);
+    for (int minute = 1; minute <= 30; ++minute) {
+      unit.pass(MINUTE);
+      unit.beat.publish_state(2.0f + minute);
+      const int sent = unit.report();
+      if (minute < 15)
+        assert(sent == report_payload(21.0f));
+      else if (minute > 15)
+        assert(sent == report_payload(23.5f) && unit.report_source_ == Source::LAST_TA);
+    }
+    assert(!unit.ext_temp_expired_);
+    unit.room.publish_state(20.0f);
+    assert(unit.report() == report_payload(20.0f));
+  }
+}
+
+// No TA ever: the held value until max_age, then 60 s of nothing, the setpoint.
+static void held_no_ta_checks() {
+  Unit unit(false);
+  unit.watch_ext_temp_age_();
+  unit.room.publish_state(21.0f);
+  assert(unit.report() == report_payload(21.0f));
+  unit.room.publish_state(NAN);
+  unit.pass(MAX_AGE - 1000);
+  assert(unit.report() == report_payload(21.0f));
+  unit.pass(1000);
+  assert(unit.report() == -1);
+  unit.pass(REPORT_SETPOINT_DELAY_MS);
+  assert(unit.report() == report_payload(29.0f) && unit.report_source_ == Source::SETPOINT);
+  unit.room.publish_state(21.0f);
+  assert(unit.report() == report_payload(21.0f));
+  // The sensor dies again: the wait starts again.
+  unit.pass(MAX_AGE);
+  assert(unit.report() == -1);
+  unit.pass(REPORT_SETPOINT_DELAY_MS);
+  assert(unit.report() == report_payload(29.0f));
+}
+
 static void rollover_checks() {
   Unit unit(false);
   unit.watch_ext_temp_age_();
@@ -122,6 +198,23 @@ static void rollover_checks() {
   // 49.7 days on, the age by subtraction is small again: still expired.
   g_sim_ms = unit.ext_temp_life_ms_ + 1000;
   assert(!unit.used());
+  // A held value across the wrap, and it stays dropped.
+  Unit held(false);
+  held.watch_ext_temp_age_();
+  held.ta(24.0f);
+  held.pass(TA_LAST_GOOD_MAX_AGE_MS);
+  g_sim_ms = UINT32_MAX - 5 * MINUTE;
+  held.room.publish_state(21.0f);
+  held.intake_air_good_ms_ = g_sim_ms - TA_LAST_GOOD_MAX_AGE_MS;
+  assert(held.report() == report_payload(21.0f));
+  held.room.publish_state(NAN);
+  held.pass(10 * MINUTE);  // millis() wraps here
+  held.intake_air_good_ms_ = g_sim_ms - TA_LAST_GOOD_MAX_AGE_MS;
+  assert(held.report() == report_payload(21.0f));
+  held.pass(5 * MINUTE);
+  g_sim_ms = held.ext_temp_life_ms_ + 1000;
+  held.intake_air_good_ms_ = g_sim_ms - TA_LAST_GOOD_MAX_AGE_MS;
+  assert(held.report() == report_payload(23.5f) && held.report_source_ == Source::LAST_TA);
 }
 
 static void unset_checks() {
@@ -231,6 +324,9 @@ static void checks() {
   steady_source_checks();
   dead_after_reboot_checks();
   heartbeat_first_checks();
+  held_value_checks();
+  held_heartbeat_checks();
+  held_no_ta_checks();
   rollover_checks();
   unset_checks();
   report_0x42_checks();

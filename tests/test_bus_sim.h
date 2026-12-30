@@ -183,7 +183,7 @@ struct Board : Clock, TestEstia {
     mode = climate::CLIMATE_MODE_HEAT;
     target_temperature = 18.0f;
     current_temperature = 23.5f;
-    report_last_reading_ = 18.0f;  // so the regular report goes out before any TA
+    report_last_external_ = 18.0f;  // so the regular report goes out before any TA
     start_ms = g_sim_ms;
     g_scan_log_capture = &log;
     uart.on_write = [this](const std::vector<uint8_t> &w) { this->written(w); };
