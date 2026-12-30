@@ -473,7 +473,8 @@ def _warn_report_interval(config):
             and rst[CONF_INTERVAL].total_milliseconds > 120000):
         _LOGGER.warning(
             "report_sensor_temp: interval %s is over 120 s. u-series wall heads drop the reported temperature "
-            "153-183 s after the last report; use 60 s or less on them.", rst[CONF_INTERVAL])
+            "about 180 s after the last report (measured 153-183 s and 177-207 s); use 60 s or less on them.",
+            rst[CONF_INTERVAL])
     return config
 
 

@@ -270,8 +270,9 @@ the example configuration rather than this overview; see
 [`complete_example.yaml`](complete_example.yaml).
 
 If these reports stop, a u-series wall head holds the last value and then goes back to its own sensor,
-between 153 and 183 s after the last one, with no check code (tested in heat, classic framing; see
-[the test](docs/frame_formats.md#external-sensor-report-from-0x42-tested-2026-12-29)). Set
+with no check code. Two tests put that between 153 and 183 s and between 177 and 207 s after the last
+report, which fits one timer of about 180 s (inferred; tested in heat, classic framing; see
+[the tests](docs/frame_formats.md#external-sensor-report-from-0x42-tested-2026-12-29)). Set
 `report_sensor_temp`'s `interval` to 60 s or less on these heads: the default of 5 min is too long.
 With `frame_format: hm`, `enforce_use: true` and an interval over 120 s, the config check warns.
 
@@ -309,8 +310,9 @@ board goes on reporting it. `max_age` limits that. It is off by default.
 ```
 
 After `max_age` with no sign of life, the `0x42` reports stop, the regular temperature report treats the sensor as
-unavailable (see below), and the board logs one warning. A wall head then goes back to its own sensor 153 to
-183 s later (tested in heat only, not on a ducted unit). The next sign of life brings the sensor back.
+unavailable (see below), and the board logs one warning. A wall head then goes back to its own sensor about
+180 s after the last report (inferred from 153-183 s and 177-207 s in two tests; heat only, not on a ducted
+unit). The next sign of life brings the sensor back.
 
 - **Without `max_age_from`**, every value the sensor publishes is a sign of life, unchanged ones included. That
   suits a sensor wired to the board. Don't add a `delta` filter, which hides unchanged values.
