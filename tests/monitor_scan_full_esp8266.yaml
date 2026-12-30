@@ -37,6 +37,7 @@ climate:
     monitor_code_table: vrf_u_series
     defrosting:
       name: Defrosting
+    action_from_unit: true
     monitor_scan:
       button: Scan Monitor Codes
       stop_button: Stop Monitor Scan

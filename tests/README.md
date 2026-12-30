@@ -187,6 +187,10 @@ Further checks (`tests/test_gaps.h`) cover the vent bit of a `0x58` status, the 
 frame with no echo to hide it, and the wall-mounted louvre select: command bytes, status decoding and the
 refusals (HM bus, no status yet, position out of range).
 
+`tests/test_status_features.h` checks `defrosting:` (0x1C only, unknown at boot, HM only) and
+`action_from_unit:` on the simulated bus: each E8 `95` answer, no answer, answers stopping and returning, a
+mode change, defrost, and one question shared with `sensors:` and `watch:` entries.
+
 **Known failure `louvre-auto-6`.** A unit can report Auto as mode 6. `decode_status_mode()` reads that as Auto,
 but `decode_wall_mounted_louvre_()` keeps the 6, so `control_wall_mounted_louvre()` refuses every position while
 the unit is in Auto. Upstream main has the same bug (checked at `2dd5abe`). Boards on an HM bus can't hit it:

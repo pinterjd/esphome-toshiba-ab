@@ -192,6 +192,15 @@ with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
         except subprocess.CalledProcessError:
             continue
         raise AssertionError(f"defrosting accepted on {fmt}")
+    assert "set_action_from_unit" not in generate(temp, 63, {"frame_format": "hm", "action_from_unit": False})
+    assert "set_action_from_unit(true)" in generate(temp, 64, {"frame_format": "hm", "action_from_unit": True})
+    generate(temp, 65, {"frame_format": "normal", "action_from_unit": False})
+    for index, fmt in enumerate(("auto", "normal", "a0"), 66):
+        try:
+            generate(temp, index, {"frame_format": fmt, "action_from_unit": True})
+        except subprocess.CalledProcessError:
+            continue
+        raise AssertionError(f"action_from_unit accepted on {fmt}")
     # Setpoint limits: absent emits nothing; °F values are converted; a range
     # that is backwards is an error; limits outside visual only warn.
     source = generate(temp, 30, {"frame_format": "hm"})

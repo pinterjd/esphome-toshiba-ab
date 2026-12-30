@@ -331,6 +331,11 @@ void log_read_line(const char *tag, ReadSource source, uint16_t number, ReadStat
 // `scale: temperature` of an E8 entry: one byte, in °C.
 inline float e8_temperature(uint8_t raw) { return raw <= 160 ? raw / 2.0f - 24.0f : raw - 104.0f; }
 
+// action_from_unit: indoor E8 0x95, 1 running and 0 not (inferred).
+static constexpr uint8_t E8_RUNNING = 0x95;
+static constexpr uint32_t ACTION_ASK_INTERVAL_MS = 60000;
+static constexpr uint32_t ACTION_STALE_MS = 180000;
+
 // Back-off for a monitor code that keeps answering A2 ("not available").
 struct MonitorBackoff {
   uint8_t misses{0};       // consecutive A2 replies (saturating)
@@ -1566,6 +1571,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void set_mode_conflict_binary_sensor(binary_sensor::BinarySensor *sensor) { mode_conflict_binary_sensor_ = sensor; }
   void set_preheating_binary_sensor(binary_sensor::BinarySensor *sensor) { preheating_binary_sensor_ = sensor; }
   void set_defrosting_binary_sensor(binary_sensor::BinarySensor *sensor) { defrosting_binary_sensor_ = sensor; }
+  void set_action_from_unit(bool on) { action_from_unit_ = on; }
   void set_louver_swing_binary_sensor(binary_sensor::BinarySensor *sensor) { louver_swing_binary_sensor_ = sensor; }
   void set_louver_position_sensor(sensor::Sensor *sensor) { louver_position_sensor_ = sensor; }
   void set_fan_step_sensor(sensor::Sensor *sensor) { fan_step_sensor_ = sensor; }
@@ -2321,6 +2327,20 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   bool defrost_{false};
   uint32_t defrost_ms_{0};  // the last 0x1C with the flag on
   void defrost_tick_(uint32_t now);
+  // action_from_unit (status_features.cpp).
+  bool action_from_unit_{false};
+  optional<bool> running_;  // the last answer, in the current mode
+  uint32_t running_ms_{0};  // the last good answer; boot until the first
+  uint32_t running_next_ms_{0};
+  bool running_asked_{false};  // asked since the last mode change
+  bool running_lost_{false};
+  optional<climate::ClimateMode> action_mode_;  // empty before the first status
+  bool action_asks_(ReadSource source, uint8_t number, uint32_t interval_ms) const;
+  climate::ClimateAction current_action_();
+  void update_action_();
+  void note_action_mode_(climate::ClimateMode new_mode);
+  void running_answer_(const uint8_t *bytes, uint8_t len);
+  void action_tick_(uint32_t now);
   // Read-only louvre state (separate from the writable wall_mounted_louvre select).
   void decode_louver_broadcast_(const DataFrame *frame);
   // The fan half step of an HM status, into tcc_state.fan_half.

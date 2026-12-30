@@ -93,4 +93,200 @@ static void defrost_checks() {
   std::cout << "Defrost checks passed\n";
 }
 
+// A board with action_from_unit and a unit that answers E8 95 with `value`, or
+// as `kind` says.
+struct Action {
+  Board board;
+  std::vector<uint8_t> value{1};
+  Answer::Kind kind{Answer::VALUE};
+  uint32_t delay{bus_sim::ANSWER_DELAY_MS};
+  std::vector<climate::ClimateAction> published;
+  explicit Action(bool on = true) {
+    board.set_action_from_unit(on);
+    board.running_ms_ = board.running_next_ms_ = g_sim_ms;  // as setup() does
+    board.behaviour = [this](const Question &, unsigned) { return Answer{kind, value, delay}; };
+    board.add_on_state_callback([this](climate::Climate &c) { published.push_back(c.action); });
+  }
+  size_t asked() const { return board.count(ReadSource::E8, 0x95); }
+  climate::ClimateAction now() const { return board.action; }
+};
+
+using climate::CLIMATE_ACTION_COOLING;
+using climate::CLIMATE_ACTION_DEFROSTING;
+using climate::CLIMATE_ACTION_DRYING;
+using climate::CLIMATE_ACTION_FAN;
+using climate::CLIMATE_ACTION_HEATING;
+using climate::CLIMATE_ACTION_IDLE;
+using climate::CLIMATE_ACTION_OFF;
+
+static void action_checks() {
+  // Off by default: heat and cool are assumed to run, and nothing is asked.
+  {
+    Action unit(false);
+    hear(unit.board, status_1c(HEAT_ON));
+    assert(unit.now() == CLIMATE_ACTION_HEATING);
+    hear(unit.board, status_1c(COOL_ON));
+    assert(unit.now() == CLIMATE_ACTION_COOLING);
+    hear(unit.board, status_1c(HEAT_ON, 0x10));
+    assert(unit.now() == CLIMATE_ACTION_HEATING);
+    unit.board.run(200000);
+    assert(unit.board.asked().empty());
+  }
+  // Every row, each asked a minute apart.
+  {
+    Action unit;
+    unit.kind = Answer::NONE;
+    hear(unit.board, status_1c(HEAT_ON));
+    assert(unit.now() == CLIMATE_ACTION_IDLE);
+    unit.board.run(2000);
+    assert(unit.now() == CLIMATE_ACTION_IDLE && unit.asked() == 1);
+    unit.kind = Answer::VALUE;
+    unit.board.run(60000);
+    assert(unit.asked() == 2 && unit.now() == CLIMATE_ACTION_HEATING);
+    const size_t published = unit.published.size();
+    unit.board.run(120000);  // the same answer again: nothing to publish
+    assert(unit.asked() == 4 && unit.published.size() == published);
+    for (const std::vector<uint8_t> &value : {std::vector<uint8_t>{0}, {2}, {0, 1}}) {
+      unit.value = {1};
+      unit.board.run(60000);
+      assert(unit.now() == CLIMATE_ACTION_HEATING);
+      unit.value = value;
+      unit.board.run(60000);
+      assert(unit.now() == CLIMATE_ACTION_IDLE);
+    }
+    unit.value = {1};
+    hear(unit.board, status_1c(COOL_ON));
+    unit.board.run(3000);
+    assert(unit.now() == CLIMATE_ACTION_COOLING);
+    unit.value = {0};
+    unit.board.run(60000);
+    assert(unit.now() == CLIMATE_ACTION_IDLE);
+    // The other modes are as they were, whatever 95 says.
+    for (const uint8_t value : {0, 1}) {
+      unit.value = {value};
+      hear(unit.board, status_1c(FAN_ON));
+      unit.board.run(61000);
+      assert(unit.now() == CLIMATE_ACTION_FAN);
+      hear(unit.board, status_1c(DRY_ON));
+      unit.board.run(61000);
+      assert(unit.now() == CLIMATE_ACTION_DRYING);
+      hear(unit.board, status_1c(AUTO_ON));
+      unit.board.run(61000);
+      assert(unit.now() == CLIMATE_ACTION_IDLE);
+      hear(unit.board, status_1c(HEAT_OFF));
+      unit.board.run(61000);
+      assert(unit.now() == CLIMATE_ACTION_OFF);
+    }
+  }
+  // Answers stop: the last one holds for 3 minutes, then idle until one comes.
+  {
+    Action unit;
+    hear(unit.board, status_1c(HEAT_ON));
+    unit.board.run(2000);
+    assert(unit.now() == CLIMATE_ACTION_HEATING);
+    for (const auto kind : {Answer::NONE, Answer::A2, Answer::A3}) {
+      unit.kind = Answer::VALUE;
+      unit.board.run(190000);
+      assert(unit.now() == CLIMATE_ACTION_HEATING && !unit.board.running_lost_);
+      const uint32_t last_good = unit.board.running_ms_;
+      unit.kind = kind;
+      unit.board.run(last_good + 179000 - g_sim_ms);
+      assert(unit.now() == CLIMATE_ACTION_HEATING && !unit.board.running_lost_);
+      unit.board.run(2000);
+      assert(unit.now() == CLIMATE_ACTION_IDLE && unit.board.running_lost_);
+    }
+    unit.kind = Answer::VALUE;
+    unit.board.run(100000);
+    assert(unit.now() == CLIMATE_ACTION_HEATING && !unit.board.running_lost_);
+  }
+  // A mode change: idle until an answer to a question asked in the new mode.
+  {
+    Action unit;
+    hear(unit.board, status_1c(HEAT_ON));
+    unit.board.run(20000);
+    assert(unit.now() == CLIMATE_ACTION_HEATING && unit.asked() == 1);
+    unit.delay = 2000;
+    unit.board.transmit(status_1c(COOL_ON));
+    unit.board.run(1500);
+    assert(unit.now() == CLIMATE_ACTION_IDLE && unit.asked() == 2);  // asked at once
+    unit.board.run(3000);
+    assert(unit.now() == CLIMATE_ACTION_COOLING);
+    // The change comes while a question is out: its answer is the old mode's.
+    while (unit.asked() == 2) unit.board.step();
+    unit.board.transmit(status_1c(HEAT_ON), 100);
+    unit.board.run(3000);  // the old answer is in, the new one is not
+    assert(unit.now() == CLIMATE_ACTION_IDLE);
+    unit.board.run(3000);
+    assert(unit.now() == CLIMATE_ACTION_HEATING && unit.asked() == 4);
+  }
+  // Defrost shows in heat only, with or without the sensor.
+  {
+    Action unit;
+    hear(unit.board, status_1c(HEAT_ON, 0x10));
+    assert(unit.now() == CLIMATE_ACTION_DEFROSTING);
+    hear(unit.board, status_58(HEAT_ON, 0x6A));  // says nothing about it
+    assert(unit.now() == CLIMATE_ACTION_DEFROSTING);
+    hear(unit.board, status_1c(COOL_ON, 0x10));
+    unit.board.run(3000);
+    assert(unit.now() == CLIMATE_ACTION_COOLING);
+    hear(unit.board, status_1c(FAN_ON, 0x10));
+    assert(unit.now() == CLIMATE_ACTION_FAN);
+    hear(unit.board, status_1c(DRY_ON, 0x10));
+    assert(unit.now() == CLIMATE_ACTION_DRYING);
+    hear(unit.board, status_1c(AUTO_ON, 0x10));
+    assert(unit.now() == CLIMATE_ACTION_IDLE);
+    hear(unit.board, status_1c(HEAT_OFF, 0x10));
+    assert(unit.now() == CLIMATE_ACTION_OFF);
+    hear(unit.board, status_1c(HEAT_ON));
+    unit.board.run(3000);
+    assert(unit.now() == CLIMATE_ACTION_HEATING);
+  }
+  // A lost end of defrost: the normal rules again after 10 minutes.
+  {
+    Action unit;
+    hear(unit.board, status_1c(HEAT_ON, 0x10));
+    unit.board.run(590000);
+    assert(unit.now() == CLIMATE_ACTION_DEFROSTING);
+    unit.board.run(11000);
+    assert(unit.now() == CLIMATE_ACTION_HEATING);
+  }
+  // Read-only: nothing asked, so nothing assumed.
+  {
+    Action unit;
+    unit.board.set_read_only(true);
+    hear(unit.board, status_1c(HEAT_ON));
+    unit.board.run(200000);
+    assert(unit.asked() == 0 && unit.now() == CLIMATE_ACTION_IDLE);
+  }
+  // One question serves a sensors: entry and the action.
+  for (const uint32_t interval : {30000u, 60000u, 300000u}) {
+    bus_sim::SchedulerScope scope;
+    Action unit;
+    sensor::Sensor sensor;
+    std::vector<float> values;
+    sensor.add_on_state_callback([&](float v) { values.push_back(v); });
+    unit.board.add_polled_sensor(0x95, 1.0f, interval, &sensor, uint8_t(MonitorScale::RAW), ReadSource::E8, 0, 0);
+    unit.board.start_scheduled();
+    hear(unit.board, status_1c(HEAT_ON));
+    unit.board.run(600000);
+    const size_t expected = 600000 / std::min(interval, 60000u);
+    assert(unit.asked() >= expected - 1 && unit.asked() <= expected + 1);
+    assert(values.size() == unit.asked() && unit.now() == CLIMATE_ACTION_HEATING);
+  }
+  // And a watch: entry, which logs the answers.
+  for (const uint32_t interval : {30000u, 60000u, 300000u}) {
+    Action unit;
+    unit.board.running_next_ms_ = g_sim_ms + 15000;
+    bus_sim::WatchSetup watch(unit.board, {{ReadSource::E8, 0x95}}, interval);
+    bus_sim::flip(watch.sw, true);
+    hear(unit.board, status_1c(HEAT_ON));
+    unit.board.run(600000);
+    const size_t expected = 600000 / std::min(interval, 60000u);
+    assert(unit.asked() >= expected - 1 && unit.asked() <= expected + 1);
+    assert(unit.board.lines("[e8_watch] E8 95 value 01") >= 600000 / interval - 1);
+    assert(unit.now() == CLIMATE_ACTION_HEATING);
+  }
+  std::cout << "Climate action checks passed\n";
+}
+
 }  // namespace status_test

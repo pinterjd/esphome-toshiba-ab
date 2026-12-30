@@ -73,7 +73,9 @@ __attribute__((noinline)) void ToshibaAbClimate::watch_tick_(uint32_t now) {
     return;
   Watched &w = this->watched_[this->watch_index_];
   // Already waiting (a sensors: entry, say): that one question answers both.
-  w.due = this->push_sensor_query_(w.number, w.source) || this->query_waiting_(w.number, w.source);
+  // action_from_unit asks 0x95 anyway: its next answer is logged.
+  w.due = this->action_asks_(w.source, w.number, this->watch_interval_ms_) ||
+          this->push_sensor_query_(w.number, w.source) || this->query_waiting_(w.number, w.source);
   this->watch_index_ = (this->watch_index_ + 1) % this->watched_.size();
   const uint32_t slot = this->watch_interval_ms_ / this->watched_.size();
   this->watch_next_ms_ += slot;

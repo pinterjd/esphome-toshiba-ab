@@ -354,6 +354,7 @@ CONF_FILTER_ALERT = "filter_alert" #report filter alert status as binary sensor
 CONF_MODE_CONFLICT = "mode_conflict"
 CONF_PREHEATING = "preheating"
 CONF_DEFROSTING = "defrosting"
+CONF_ACTION_FROM_UNIT = "action_from_unit"
 CONF_LOUVER_SWING = "louver_swing"
 CONF_LOUVER_POSITION = "louver_position"
 CONF_FAN_STEP = "fan_step"
@@ -505,6 +506,8 @@ def _validate_wall_mounted_louvre(config):
         raise cv.Invalid("functions requires a Normal or HM bus (frame_format: auto, normal or hm)")
     if CONF_DEFROSTING in config and config[CONF_FRAME_FORMAT] != "hm":
         raise cv.Invalid(f"{CONF_DEFROSTING} requires frame_format: hm")
+    if config[CONF_ACTION_FROM_UNIT] and config[CONF_FRAME_FORMAT] != "hm":
+        raise cv.Invalid(f"{CONF_ACTION_FROM_UNIT} requires frame_format: hm")
     if CONF_SILENT_MODE in config and config[CONF_FRAME_FORMAT] != "estia":
         raise cv.Invalid("silent_mode requires frame_format: estia (first-generation R410A)")
     if (CONF_FAULT_CODE in config or CONF_FAULT_ACTIVE in config) and config[CONF_FRAME_FORMAT] not in ("estia", "hm"):
@@ -974,6 +977,8 @@ CONFIG_SCHEMA = cv.All(
         cv.Optional(CONF_PREHEATING): binary_sensor.binary_sensor_schema(),
         # Outdoor defrost, from 0x1C STATUS (HM only).
         cv.Optional(CONF_DEFROSTING): binary_sensor.binary_sensor_schema(),
+        # The climate action from indoor E8 0x95 and the defrost flag (HM only).
+        cv.Optional(CONF_ACTION_FROM_UNIT, default=False): cv.boolean,
         cv.Optional(CONF_LOUVER_SWING): binary_sensor.binary_sensor_schema(),
         cv.Optional(CONF_LOUVER_POSITION): sensor.sensor_schema(accuracy_decimals=0),
         cv.Optional(CONF_FAN_STEP): sensor.sensor_schema(accuracy_decimals=0),
@@ -1431,6 +1436,8 @@ async def to_code(config):
     if CONF_DEFROSTING in config:
         sens = await binary_sensor.new_binary_sensor(config[CONF_DEFROSTING])
         cg.add(var.set_defrosting_binary_sensor(sens))
+    if config[CONF_ACTION_FROM_UNIT]:
+        cg.add(var.set_action_from_unit(True))
     if CONF_LOUVER_SWING in config:
         sens = await binary_sensor.new_binary_sensor(config[CONF_LOUVER_SWING])
         cg.add(var.set_louver_swing_binary_sensor(sens))
