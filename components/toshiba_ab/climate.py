@@ -360,11 +360,15 @@ CONF_LOUVER_SWING = "louver_swing"
 CONF_LOUVER_POSITION = "louver_position"
 CONF_FAN_STEP = "fan_step"
 CONF_REMOTE_SENSOR_TEMPERATURE = "remote_sensor_temperature"
+CONF_MAX_AGE = "max_age"
+CONF_MAX_AGE_FROM = "max_age_from"
 
 def _normalize_report_sensor_temp(config):
     # Accept the legacy alias; the explicit new name takes precedence.
     config["enforce_use"] = config.get("enforce_use", config.get("enabled", False))
     config.pop("enabled", None)
+    if CONF_MAX_AGE_FROM in config and CONF_MAX_AGE not in config:
+        raise cv.Invalid("max_age_from requires max_age")
     return config
 
 
@@ -373,6 +377,12 @@ REPORT_SENSOR_TEMP_SCHEMA = cv.All(cv.Schema({
     cv.Optional("enabled"): cv.boolean,
     cv.Required(CONF_SENSOR): cv.use_id(sensor.Sensor),
     cv.Optional(CONF_INTERVAL, default="5min"): cv.positive_time_period_milliseconds,
+    # Unset: the sensor's last value is used for as long as it has one.
+    cv.Optional(CONF_MAX_AGE): cv.All(
+        cv.positive_time_period_milliseconds,
+        cv.Range(min=cv.TimePeriod(seconds=1), max=cv.TimePeriod(days=24)),
+    ),
+    cv.Optional(CONF_MAX_AGE_FROM): cv.use_id(sensor.Sensor),
 }), _normalize_report_sensor_temp)
 
 
@@ -454,6 +464,16 @@ def _validate_hm_transmit_framing(config):
             "hm_transmit_framing: hm requires frame_format: hm "
             f"(frame_format is {config[CONF_FRAME_FORMAT]})"
         )
+    return config
+
+
+def _warn_report_interval(config):
+    rst = config.get(CONF_REPORT_SENSOR_TEMP)
+    if (rst and rst["enforce_use"] and config[CONF_FRAME_FORMAT] == "hm"
+            and rst[CONF_INTERVAL].total_milliseconds > 120000):
+        _LOGGER.warning(
+            "report_sensor_temp: interval %s is over 120 s. u-series wall heads drop the reported temperature "
+            "153-183 s after the last report; use 60 s or less on them.", rst[CONF_INTERVAL])
     return config
 
 
@@ -1089,6 +1109,7 @@ CONFIG_SCHEMA = cv.All(
     _validate_wall_mounted_louvre,
     _validate_fan_levels,
     _validate_hm_transmit_framing,
+    _warn_report_interval,
 )
 
 
@@ -1603,6 +1624,11 @@ async def to_code(config):
         cg.add(var.set_ext_temp_enabled(rst["enforce_use"]))
         cg.add(var.set_ext_temp_interval(cg.uint32(rst[CONF_INTERVAL])))
         cg.add(var.set_ext_temp_sensor_name(rst[CONF_SENSOR].id))
+        if CONF_MAX_AGE in rst:
+            cg.add(var.set_ext_temp_max_age(cg.uint32(rst[CONF_MAX_AGE])))
+        if CONF_MAX_AGE_FROM in rst:
+            beat = await cg.get_variable(rst[CONF_MAX_AGE_FROM])
+            cg.add(var.set_ext_temp_heartbeat(beat))
 
 
 @automation.register_action(

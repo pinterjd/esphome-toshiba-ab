@@ -1945,6 +1945,16 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void set_ext_temp_source(sensor::Sensor *s) { ext_temp_sensor_ = s; }
   void set_ext_temp_interval(uint32_t ms) { ext_temp_interval_ms_ = ms; }
   void set_ext_temp_enabled(bool en) { ext_temp_enabled_ = en; }
+  void set_ext_temp_max_age(uint32_t ms) { ext_temp_max_age_ms_ = ms; }
+  void set_ext_temp_heartbeat(sensor::Sensor *s) { ext_temp_heartbeat_ = s; }
+  // max_age: how long the external sensor's value is used without a sign of life.
+  void watch_ext_temp_age_();
+  void ext_temp_start_clock_();
+  void ext_temp_sign_of_life_();
+  void ext_temp_heartbeat_value_(float value);
+  void ext_temp_age_tick_();
+  bool ext_temp_in_range_(float t) const;
+  float ext_temp_value_();  // NAN when unknown, expired or out of range
   void send_remote_temp(float temp_c);  // builds & enqueues remote-temp frame
   void set_ext_temp_sensor_name(const std::string &name) { this->ext_temp_sensor_name_ = name; }
   
@@ -2587,6 +2597,14 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   sensor::Sensor *ext_temp_sensor_{nullptr};
   uint32_t ext_temp_interval_ms_{300000};  // 5 min default
   bool ext_temp_enabled_{false};
+  uint32_t ext_temp_max_age_ms_{0};  // 0: no limit
+  sensor::Sensor *ext_temp_heartbeat_{nullptr};
+  float ext_temp_heartbeat_last_{NAN};
+  uint32_t ext_temp_life_ms_{0};
+  bool ext_temp_clock_started_{false};
+  bool ext_temp_expired_{false};
+  bool ext_temp_out_of_range_{false};
+  uint16_t ext_temp_range_warnings_{0};
   // Flag set when a broadcast announce ACK containing 0x0D is received
   bool announce_ack_received_{false};
   // Keep announcing after an automatic address change until the newly selected
