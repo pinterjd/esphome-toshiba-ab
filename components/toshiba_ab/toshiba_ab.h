@@ -7,7 +7,7 @@
 #include "esphome/components/switch/switch.h"
 #include "esphome/components/text_sensor/text_sensor.h"
 #include "esphome/components/uart/uart.h"
-#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
+#if defined(USE_TOSHIBA_AB_MONITOR_SCAN) || defined(USE_TOSHIBA_AB_FILTER_RESET)
 #include "esphome/components/button/button.h"
 #endif
 #ifdef USE_TOSHIBA_AB_FUNCTIONS
@@ -143,9 +143,16 @@ const uint8_t STATUS_DATA_FLAGS_BYTE = 4;
 // STATUS_DATA_FLAGS_BYTE bits (0x80 filter is decoded inline).
 // 0x02: pre-heat / defrost (hot start); the fan stops and louvres park.
 const uint8_t STATUS_FLAG_PREHEATING = 0x02;
+// Outdoor defrost, HM 0x1C STATUS only: the byte after the setpoint. In 0x58 the
+// same index holds the room temperature.
+const uint8_t STATUS_DEFROST_BYTE = 7;
+const uint8_t STATUS_DEFROST_MASK = 0x10;
+// The longest defrost seen is 270 s. After this long without a 0x1C that has the
+// flag on, the one that ended it was lost.
+static constexpr uint32_t DEFROST_TIMEOUT_MS = 10UL * 60UL * 1000UL;
 // 0x04: mode conflict: the requested mode differs from the outdoor unit's
-// current operating mode. Cool and dry wait in standby; fan-only keeps running.
-// Observed on a u-series VRF with heating priority: set about 20 s after
+// current operating mode. Cool and dry wait in standby; in fan-only the fan stops
+// while the system heats. Observed on a u-series VRF with heating priority: set about 20 s after
 // selecting cool or dry and about 30 s after selecting fan-only.
 const uint8_t STATUS_FLAG_MODE_CONFLICT = 0x04;
 // The half step in a TCC-Link/HM 11/4C command, beside the fan code. The status
@@ -323,6 +330,11 @@ void log_read_line(const char *tag, ReadSource source, uint16_t number, ReadStat
 
 // `scale: temperature` of an E8 entry: one byte, in °C.
 inline float e8_temperature(uint8_t raw) { return raw <= 160 ? raw / 2.0f - 24.0f : raw - 104.0f; }
+
+// action_from_unit: indoor E8 0x95, 1 running and 0 not (checked in heat).
+static constexpr uint8_t E8_RUNNING = 0x95;
+static constexpr uint32_t ACTION_ASK_INTERVAL_MS = 60000;
+static constexpr uint32_t ACTION_STALE_MS = 180000;
 
 // Back-off for a monitor code that keeps answering A2 ("not available").
 struct MonitorBackoff {
@@ -604,7 +616,7 @@ inline MonitorScale hm_monitor_default_scale(uint8_t id) {
     case 0x08:  // indoor PMV opening, pulses x1/10
     case 0xB5:  // instantaneous power, W x1/10
       return MonitorScale::MUL10;
-    case 0xB6:  // integrated energy, Wh x1/100
+    case 0xB6:  // energy used in the last full hour, Wh x1/100
       return MonitorScale::MUL100;
     // Read on a u-series VRF, no scaling defined (use `scale:` to change):
     case 0x6F:  // outdoor unit capacity, tons x10 (`scale: div10` gives tons)
@@ -1558,6 +1570,10 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void set_filter_alert_sensor(binary_sensor::BinarySensor *sensor) { filter_alert_sensor_ = sensor; }
   void set_mode_conflict_binary_sensor(binary_sensor::BinarySensor *sensor) { mode_conflict_binary_sensor_ = sensor; }
   void set_preheating_binary_sensor(binary_sensor::BinarySensor *sensor) { preheating_binary_sensor_ = sensor; }
+  void set_defrosting_binary_sensor(binary_sensor::BinarySensor *sensor) { defrosting_binary_sensor_ = sensor; }
+  void set_action_from_unit(bool on) { action_from_unit_ = on; }
+  // The filter_reset: button: the wired remote's filter sign reset (HM only).
+  bool send_filter_reset();
   void set_louver_swing_binary_sensor(binary_sensor::BinarySensor *sensor) { louver_swing_binary_sensor_ = sensor; }
   void set_louver_position_sensor(sensor::Sensor *sensor) { louver_position_sensor_ = sensor; }
   void set_fan_step_sensor(sensor::Sensor *sensor) { fan_step_sensor_ = sensor; }
@@ -1856,6 +1872,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
     return !announce_ack_received_ && millis() - boot_millis_ < INITIAL_FRAME_SEND_BLOCK_MILLIS * 2;
   }
   std::vector<uint8_t> hm_announce_frame_() const;
+  std::vector<uint8_t> hm_filter_reset_frame_() const;
   DataFrame classic_announce_frame_() const;
   void hm_announce_step_(uint32_t now);
   bool announce_waiting_(bool drop);
@@ -2308,6 +2325,25 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   optional<bool> mode_conflict_state_;
   binary_sensor::BinarySensor *preheating_binary_sensor_{nullptr};
   optional<bool> preheating_state_;
+  binary_sensor::BinarySensor *defrosting_binary_sensor_{nullptr};
+  optional<bool> defrosting_state_;  // unknown until the first HM 0x1C STATUS
+  bool defrost_{false};
+  uint32_t defrost_ms_{0};  // the last 0x1C with the flag on
+  void defrost_tick_(uint32_t now);
+  // action_from_unit (status_features.cpp).
+  bool action_from_unit_{false};
+  optional<bool> running_;  // the last answer, in the current mode
+  uint32_t running_ms_{0};  // the last good answer; boot until the first
+  uint32_t running_next_ms_{0};
+  bool running_asked_{false};  // asked since the last mode change
+  bool running_lost_{false};
+  optional<climate::ClimateMode> action_mode_;  // empty before the first status
+  bool action_asks_(ReadSource source, uint8_t number, uint32_t interval_ms) const;
+  climate::ClimateAction current_action_();
+  void update_action_();
+  void note_action_mode_(climate::ClimateMode new_mode);
+  void running_answer_(const uint8_t *bytes, uint8_t len);
+  void action_tick_(uint32_t now);
   // Read-only louvre state (separate from the writable wall_mounted_louvre select).
   void decode_louver_broadcast_(const DataFrame *frame);
   // The fan half step of an HM status, into tcc_state.fan_half.
@@ -2810,6 +2846,17 @@ class ToshibaAbE8ScanButton : public button::Button {
   void press_action() override { climate_->start_e8_scan(source_); }
   ToshibaAbClimate *climate_;
   ReadSource source_;
+};
+#endif
+
+#ifdef USE_TOSHIBA_AB_FILTER_RESET
+class ToshibaAbFilterResetButton : public button::Button {
+ public:
+  explicit ToshibaAbFilterResetButton(ToshibaAbClimate *climate) : climate_(climate) {}
+
+ protected:
+  void press_action() override { climate_->send_filter_reset(); }
+  ToshibaAbClimate *climate_;
 };
 #endif
 

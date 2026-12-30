@@ -244,8 +244,9 @@ wall head; their meaning on other units is not confirmed.
 
 | Entity | Source | Notes |
 |---|---|---|
-| `mode_conflict` | flags byte (`data[4]`) bit `0x04` | On when the requested mode differs from the outdoor unit's current operating mode. Cool and dry wait in standby; fan-only keeps running. Observed on a u-series VRF with heating priority: set about 20 s after selecting cool or dry (the head does not cool and its fan mostly stops) and about 30 s after selecting fan-only (it stayed set for 4+ minutes while the fan ran at about 945 rpm); cleared about 20 s after returning to heat. A wired remote shows "operation ready" for the standby case; an IR head shows nothing. |
+| `mode_conflict` | flags byte (`data[4]`) bit `0x04` | On when the requested mode differs from the outdoor unit's current operating mode. Cool and dry wait in standby; in fan-only the fan stops while the system heats. Observed on a u-series VRF with heating priority: set about 20 s after selecting cool or dry (the head does not cool and its fan mostly stops) and about 30 s after selecting fan-only (it stayed set for 4+ minutes; the 945 rpm fan reading taken then was during a defrost); cleared about 20 s after returning to heat. A wired remote shows "operation ready" for the standby case; an IR head shows nothing. |
 | `preheating` | flags byte bit `0x02` | Pre-heat / defrost. Observed during defrost and for about a minute of hot start after a large setpoint increase; the fan reads 0 rpm and the louvres stay parked. |
+| `defrosting` | `0x1C` only, bit `0x10` of `data[7]`, HM only | Outdoor defrost, see [Defrost and hot start](#defrost-and-hot-start). Unknown until the first `0x1C`. In `0x58`, `data[7]` is the room temperature. |
 | `louver_swing`, `louver_position` | mode/power byte (`data[2]`) bits 4..2, mirrored in bits 6..4 of `data[8]` (`0x1C`) or `data[10]` (`0x58`) | Raw 3-bit code; `louver_swing` is on for code 1. Observed on a u-series wall head: 1 swinging, 7 after any fixed position was set with the IR remote (fixed steps are not distinguished), 5 the earlier default in heat, 3 in fan, cool and dry. A wired remote does set and report each fixed position, see [Louver positions](#louver-positions-wall-head). Also updated at once from the head's louvre broadcast (`0x10` to `0xF0`, opcode2 `0x4C`, then `0x20 \| mode` and `position << 3`), which it sends three times when the louvre is changed from the IR remote. Separate from the writable `wall_mounted_louvre` select. |
 | `fan_step` | fan code (`data[3]` bits 7..5) and half-step bit `0x04` of `data[12]` (`0x1C`) or `data[14]` (`0x58`) | 1 low (code 5), 2 low + half, 3 medium (code 4), 4 medium + half, 5 high (code 3), 0 auto (code 2). Verified on a u-series wall head by stepping the IR remote one bar at a time. The climate entity has three fan modes unless `fan_levels: 5` is set. |
 | `remote_sensor_temperature` | `0x55` from another remote (`0x40`–`0x49`, not this board's address): `data[3]`, raw/2 − 35 | Diagnostic. The room temperature a wired remote (e.g. an AWSU52) reports to the indoor unit about every 30 s. Classic and converted HM frames read `08 81 xx TT`, so it is at `data[3]`. |
@@ -348,7 +349,7 @@ is what the scan read at the outdoor unit and the remaining codes, air handler /
 | `6F` | Outdoor unit capacity | tons ×10 (raw by default; `scale: div10` gives tons) | 4.0 | 4.0 |
 | `B0` | Heat/cool recovery control | 0 normal, 10 heating recovery, 1 cooling recovery | 0 | 0 |
 | `B5` | Instantaneous power | W ×1/10 (`mul10`): value = raw × 10 W | 2180 W | 2920 W |
-| `B6` | Integrated energy | Wh ×1/100 (`mul100`): value = raw × 100 Wh | 0 | 1200 Wh |
+| `B6` | Energy used in the last full hour (not a running total) | Wh ×1/100 (`mul100`): value = raw × 100 Wh | 0 | 1200 Wh |
 | `B8` | Termination resistor setting | indoor address, 9999 = none | 1 | 1 |
 | `B9` | Communications protocol | 0 TCC-LINK, 1 TU2C-LINK | 1 | 1 |
 | `BA` | U line speed | 0 9600 bps, 1 19200 bps | 1 | 1 |
@@ -472,7 +473,7 @@ nothing depends on the names. **Observed** is a capture, **inferred** is our rea
 | `11/24 03 61 00` `A0 00 11 0A 00 00 40 08 00 00 24 03 61 00 27 BA` | `Remote command: power consumption reset (inferred)` | Observed, ACKed `A1 00 24`: 2026-12-20 while clock sync was being toggled, and 2026-12-22 when the power consumption data was reset on the AWSU52. Turning clock sync off on 2026-12-22 sent no frame. Inferred, unconfirmed: the power consumption reset. |
 | `11/41 02`, `11/41 03` | `Remote command: power off`, `Remote command: power on` | Observed 2026-12-22: power off and on. |
 | `11/41 C0`, `11/41 80` | — | Observed 2026-12-28 on a wall head: test mode on (`A0 00 11 08 00 00 40 08 03 00 41 C0 7F 60`) and off (`… 41 80 3D 64`), ACKed `A1 00 41`. While on, bit `0x08` of the status flags byte (`data[4]`) is set in `1C` and `58`: `04` became `0C`. |
-| `10/4B` `A0 00 10 07 00 00 40 00 FE 00 4B 42 FA` ×3 | — | Observed 2026-12-22, to `0xFE`: filter sign reset. |
+| `10/4B` `A0 00 10 07 00 00 40 00 FE 00 4B 42 FA` ×3 | — | Observed 2026-12-22, to `0xFE`: [filter sign reset](#filter-sign-reset-104b). |
 | `15 … E8 00 01 00 9E` | `Remote Timer Read` | Observed 2026-12-22. The reply is a 16-bit count of the indoor fan's running hours since the last filter reset: 1024 when the AWSU52 showed 1476 of 2500 hours remaining, and 0 five seconds after the reset. |
 | `17 … 80 00 EF 00 E8 00 00 00 47` | — | Observed 2026-12-22, sent once on opening the Monitor screen. The reply was `… E8 00 00 00 43` while the screen showed 49 °F outdoors. It is the outdoor temperature, one byte, raw / 2 − 24 °C: `43` is 9.5 °C (49.1 °F). Captured again 2026-12-28 on the wall-head bus: `38` is 4 °C (39.2 °F) while the screen showed 39 °F. See [E8 temperatures](#e8-temperatures). |
 | `15/08`, `15/0B` | — | Observed 2026-12-22, Model information screen: indoor model name and serial. Both were blank on this air handler: 16 × `20` and 16 × `FF`, each followed by `07 D0`. A wall head's `15/0B` returned an ASCII serial followed by `05 78`. These two bytes equal monitor code `FB` on the same unit (2000 and 1400); what they mean is unknown. The outdoor versions use `17 … 80 00 EF 00 08` and `… 0B` and return ASCII. |
@@ -950,6 +951,44 @@ u-series VRF system. Read it with a [`source: e8`](#e8-reads-indoor-and-outdoor)
 - **Observed:** levels 0, 3, 8, 11, 12, 13, 14 and 15 on the air handler. The level follows this unit's
   own call, not the compressor, and is 0 during a mode conflict. What the steps mean is not known.
 
+### Running, fan speed and filter hours (`E8 … 95`, `9A`, `9E`)
+
+Indoor E8 numbers, asked like the [call level](#call-level-e8--94). Seen only on a u-series VRF system.
+
+**`95`, whether the unit is running:** 1 running, 0 not.
+
+- **Checked in heat on 2026-12-29**, two units, about 2,400 readings over 20 h, against call level
+  (`E8 94`) and compressor speed (monitor `68`).
+- It was 1 in 48 readings, all with that unit calling and the compressor on.
+- It was 0 in about 1,560 readings where the compressor ran but that unit wasn't calling.
+- Two readings had a call above 0 and `95` = 0: one with the compressor off, one with it on. The readings
+  are up to a minute apart, so these are probably timing (inferred).
+- **Cooling is still only a few snapshots. Dry and auto are unchecked.**
+
+**`9A`, running fan speed** (inferred): 1 stopped, 3 high, 4 medium, 5 low.
+
+- **Observed, meaning unknown:** 6, on the wall head on 2026-12-29 (heat, not calling, fan medium, 506 rpm).
+
+**`9E`, filter hours:** two bytes, the indoor fan's running hours since the filter sign was last reset.
+
+### Filter sign reset (`10/4B`)
+
+The wired remote sends this to `0xFE`, three times for each press:
+
+```text
+A0 00 10 07 00 00 40 00 FE 00 4B 42 FA
+```
+
+The wired remote's reset works on both a ducted unit and a wall head, with the same frame captured on both.
+
+- **Ducted unit** (2026-12-22): `E8 9E` read 0 five seconds later.
+- **Wall head** (2026-12-28): reset from the wired remote between 19:54 and 20:32, while the board was off the
+  bus, so that press isn't in the log. `E8 9E` read 34 at 19:27 and 0 at 20:33, the first read after the board
+  was back. The frame was captured from a later reset at 20:49, when the counter was already 0: two presses,
+  three frames each, about 0.7 to 1.3 s apart.
+- **Not yet sent by a board.** The component's `filter_reset` button builds this frame with the board's own
+  address and sends it three times, back to back as the bus allows. Success shows as `E8 9E` going to 0.
+
 ### Check codes
 
 **Captured** 2026-12-22 on the ducted air handler (master `0x00`) and the wall head (master `0x03`).
@@ -1029,6 +1068,28 @@ A0 00 55 0B 00 00 40 08 03 00 81 01 82 00 00 51 0B     # DN 32 = 1, 30.0 °C
 - **Inferred:** `01` marks a report the unit should control from.
 - **Untested:** whether a report from the board is used with `01`, and what the unit does if such reports stop.
 
+### External sensor report from `0x42` (tested 2026-12-29)
+
+**Captured** on the wall head (master `0x03`), on, in heat, classic framing, sent from `0x42` every 30 s:
+
+```text
+42 03 11 04 08 89 6C 46 FF  (19.0 °C)  ->  03 42 18 04 80 A1 00 89 F5
+42 03 11 04 08 89 7E 46 ED  (28.0 °C)  ->  the same ACK
+```
+
+- The `0x58` room temperature became 19.5 °C, then 28.5 °C, in the first status after each change (about
+  3 s): the reported value plus 0.5 °C.
+- **DN `32` was 0:** written to 0 and acknowledged on 2026-12-28 at 21:28; the test ran on 2026-12-29 at
+  01:50. So this report overrides the unit's own sensor with DN `32` = 0. Before and after the test the
+  status sat about 1.5 °C below the unit's intake, as it does on its own sensor.
+- **Inferred**, from the +0.5 °C: the 2 °C heating shift (DN `06`) didn't appear in the value.
+- When the reports stopped, the head held the last value, then went back to its own sensor between 153 and
+  183 s after the last one. No check code.
+- **So set `interval` to 60 s or less** for these heads. With the default of 5 min, the head would be back
+  on its own sensor for about 2 minutes or more of every 5 (calculated from the times above, not run).
+- **Not tested:** whether the head starts and stops heating on this value (the setpoint was 15.5 °C, so it
+  never called), cooling, HM framing of this report, or a ducted unit.
+
 ### Behaviour observed on a running system (2026-12-20)
 
 System: MCY-MUB0488HS2P-UL outdoor unit, an air handler (`0x00`) and wall heads, outdoor DN `027` = 0,
@@ -1099,6 +1160,22 @@ Both set the pre-heat flag `02` in the status flags byte (the component's `prehe
   and 02:09–02:15 on the air handler.
 - **Observed, hot start:** under a minute, right after a compressor start with cold coils. Seen
   09:58:36–09:59:14.
+
+**Defrost flag.** Bit `0x10` of `data[7]` in the `0x1C` status, the byte after the setpoint (`data[6]`),
+marks a defrost alone, where `02` is also set for a hot start. In `0x58` the same index is the room
+temperature. A conflicted head in fan-only during a defrost, from the head (converted):
+
+```text
+... 81 6D 84 04 00 6A 10 30 ...
+```
+
+- **Observed 2026-12-20 to 2026-12-26:** on in all 14 heating defrosts and at no other time, on two
+  u-series indoor units, for 135 to 270 s.
+- **Observed 2026-12-29:** five more heating defrosts. Both units flagged all five within a second of each
+  other, for 240 to 255 s, and the flag was off in every other `0x1C` that day.
+- Seen only on HM. `0x1C` is sent only on a change, so a board that boots during a defrost misses its start,
+  and a lost frame could miss its end: the component clears the state 10 minutes after the last `0x1C` with
+  the flag on.
 
 #### Setpoints outside the AWSU52's range
 

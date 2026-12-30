@@ -35,6 +35,11 @@ climate:
       name: TX Echo Mismatches
     monitor_temperature_unit: fahrenheit
     monitor_code_table: vrf_u_series
+    defrosting:
+      name: Defrosting
+    action_from_unit: true
+    filter_reset:
+      name: Reset Filter Sign
     monitor_scan:
       button: Scan Monitor Codes
       stop_button: Stop Monitor Scan

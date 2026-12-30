@@ -1135,11 +1135,13 @@ void ToshibaAbClimate::handle_remote_address_collision_(uint8_t address, const c
   this->write_queue_ = {};
   this->last_unconfirmed_command_.reset();
   if (this->data_reader.frame_format() == FrameFormat::HM) {
-    // Our HM announce waits in the raw queue; other raw frames stay.
+    // Our HM announce and filter reset wait in the raw queue; other raw frames stay.
     const std::vector<uint8_t> announce = this->hm_announce_frame_();
+    const std::vector<uint8_t> filter_reset = this->hm_filter_reset_frame_();
     std::queue<std::vector<uint8_t>> retained;
     for (; !this->raw_write_queue_.empty(); this->raw_write_queue_.pop()) {
-      if (this->raw_write_queue_.front() != announce) retained.push(std::move(this->raw_write_queue_.front()));
+      const auto &front = this->raw_write_queue_.front();
+      if (front != announce && front != filter_reset) retained.push(std::move(this->raw_write_queue_.front()));
     }
     this->raw_write_queue_ = std::move(retained);
   }
@@ -1423,8 +1425,12 @@ void ToshibaAbClimate::add_polled_sensor(uint8_t id, float scale, uint32_t inter
   if (interval_ms > 0) {
     const uint32_t first_poll_delay_ms = 15000 + static_cast<uint32_t>(sensor_index) * 2000;
     this->set_timeout(first_poll_delay_ms, [this, id, source, interval_ms]() {
-      this->enqueue_sensor_query_(id, source);
-      this->set_interval(interval_ms, [this, id, source]() { this->enqueue_sensor_query_(id, source); });
+      if (!this->action_asks_(source, id, interval_ms))
+        this->enqueue_sensor_query_(id, source);
+      this->set_interval(interval_ms, [this, id, source, interval_ms]() {
+        if (!this->action_asks_(source, id, interval_ms))
+          this->enqueue_sensor_query_(id, source);
+      });
     });
   }
   
@@ -1514,6 +1520,10 @@ void __attribute__((noinline)) ToshibaAbClimate::send_e8_query_(uint8_t id, Read
   this->last_sensor_query_source_ = source;
   this->sensor_query_outstanding_ = true;
   this->last_sensor_query_ms_ = millis();
+  if (source == ReadSource::E8 && id == E8_RUNNING) {  // whoever asks, the next is due a minute on
+    this->running_asked_ = true;
+    this->running_next_ms_ = this->last_sensor_query_ms_ + ACTION_ASK_INTERVAL_MS;
+  }
   DataFrame cmd{};
   if (source == ReadSource::E8) {
     const uint8_t tail[] = {0x00, 0x01, 0x00, id};
@@ -1934,6 +1944,8 @@ bool __attribute__((noinline)) ToshibaAbClimate::take_e8_answer_(const DataFrame
   }
   this->sensor_query_outstanding_ = false;
   this->last_sensor_query_id_ = 0xFF;
+  if (source == ReadSource::E8 && id == E8_RUNNING && !refused && !this->setting_guard_active_())
+    this->running_answer_(d + 4, len - 4);
 #ifdef USE_TOSHIBA_AB_MONITOR_SCAN
   if (this->scan_.active && this->scan_.awaiting && !this->setting_guard_active_()) {
     this->scan_answer_(d[0] == 0xA3 ? ReadStatus::BUSY : refused ? ReadStatus::NOT_AVAILABLE : ReadStatus::VALUE,
@@ -2565,6 +2577,8 @@ void ToshibaAbClimate::dump_config() {
 
 void ToshibaAbClimate::setup() {
   this->boot_millis_ = millis();
+  this->running_ms_ = this->boot_millis_;
+  this->running_next_ms_ = this->boot_millis_ + 15000;  // as the first sensors: poll
 #if TOSHIBA_AB_RAW_LOG
   this->data_reader.set_raw_queue(&this->raw_queue_);
 #endif
@@ -2843,7 +2857,9 @@ void ToshibaAbClimate::sync_from_received_state() {
     changes++;
   }
 
-  auto new_action = to_climate_action(&tcc_state);
+  if (this->action_from_unit_)
+    this->note_action_mode_(new_mode);
+  auto new_action = this->current_action_();
   if (new_action != action) {
     action = new_action;
     changes++;
@@ -3079,6 +3095,12 @@ __attribute__((noinline)) void ToshibaAbClimate::decode_status_extras_(const Dat
                            (flags & STATUS_FLAG_MODE_CONFLICT) != 0);
   publish_binary_on_change(this->preheating_binary_sensor_, this->preheating_state_,
                            (flags & STATUS_FLAG_PREHEATING) != 0);
+  if (!extended && this->data_reader.frame_format() == FrameFormat::HM && frame->data_length > STATUS_DEFROST_BYTE) {
+    this->defrost_ = (frame->data[STATUS_DEFROST_BYTE] & STATUS_DEFROST_MASK) != 0;
+    if (this->defrost_)
+      this->defrost_ms_ = millis();
+    publish_binary_on_change(this->defrosting_binary_sensor_, this->defrosting_state_, this->defrost_);
+  }
 
   if (this->louver_swing_binary_sensor_ != nullptr || this->louver_position_sensor_ != nullptr) {
     const uint8_t position = (frame->data[STATUS_DATA_MODEPOWER_BYTE] >> 2) & 0x07;
@@ -3102,6 +3124,17 @@ __attribute__((noinline)) void ToshibaAbClimate::decode_status_extras_(const Dat
       ESP_LOGV(TAG, "Fan code %u%s has no known step", fan_code, half ? " +half" : "");
     }
   }
+}
+
+// From loop().
+void __attribute__((noinline)) ToshibaAbClimate::defrost_tick_(uint32_t now) {
+  // now may be a little older than defrost_ms_: signed.
+  if (!this->defrost_ || static_cast<int32_t>(now - this->defrost_ms_) < static_cast<int32_t>(DEFROST_TIMEOUT_MS))
+    return;
+  this->defrost_ = false;
+  ESP_LOGW(TAG, "No end of defrost in 10 minutes: cleared");
+  publish_binary_on_change(this->defrosting_binary_sensor_, this->defrosting_state_, false);
+  this->update_action_();
 }
 
 void ToshibaAbClimate::update_remote_error_(bool active) {
@@ -4467,6 +4500,8 @@ void ToshibaAbClimate::loop() {
 #ifdef USE_TOSHIBA_AB_WATCH
   this->watch_tick_(now);
 #endif
+  this->defrost_tick_(now);
+  this->action_tick_(now);
   // Before the send block, so a due announce can go in this pass.
   this->hm_announce_step_(now);
   const bool bus_can_send = !this->read_only_ && !initial_send_block_active && !rx_pending &&
