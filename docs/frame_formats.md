@@ -967,6 +967,8 @@ Indoor E8 numbers, asked like the [call level](#call-level-e8--94). Seen only on
 
 **`9A`, running fan speed** (inferred): 1 stopped, 3 high, 4 medium, 5 low.
 
+- **Observed, meaning unknown:** 6, on the wall head on 2026-12-29 (heat, not calling, fan medium, 506 rpm).
+
 **`9E`, filter hours:** two bytes, the indoor fan's running hours since the filter sign was last reset.
 
 ### Filter sign reset (`10/4B`)
@@ -1083,6 +1085,8 @@ A0 00 55 0B 00 00 40 08 03 00 81 01 82 00 00 51 0B     # DN 32 = 1, 30.0 °C
 - **Inferred**, from the +0.5 °C: the 2 °C heating shift (DN `06`) didn't appear in the value.
 - When the reports stopped, the head held the last value, then went back to its own sensor between 153 and
   183 s after the last one. No check code.
+- **So set `interval` to 60 s or less** for these heads. With the default of 5 min, the head would be back
+  on its own sensor for about 2 minutes or more of every 5 (calculated from the times above, not run).
 - **Not tested:** whether the head starts and stops heating on this value (the setpoint was 15.5 °C, so it
   never called), cooling, HM framing of this report, or a ducted unit.
 

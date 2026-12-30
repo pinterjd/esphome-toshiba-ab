@@ -258,7 +258,8 @@ the example configuration rather than this overview; see
 
 If these reports stop, a u-series wall head holds the last value and then goes back to its own sensor,
 between 153 and 183 s after the last one, with no check code (tested in heat, classic framing; see
-[the test](docs/frame_formats.md#external-sensor-report-from-0x42-tested-2026-12-29)).
+[the test](docs/frame_formats.md#external-sensor-report-from-0x42-tested-2026-12-29)). Set
+`report_sensor_temp`'s `interval` to 60 s or less on these heads: the default of 5 min is too long.
 
 </details>
 
