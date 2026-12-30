@@ -55,6 +55,9 @@ static std::vector<std::string> classic_session(FrameFormat format) {
   unit.send_ping();
   unit.flush();
   unit.target_temperature = 21.0f;
+  // TA - 0.5 = 21.0, the value the recorded sessions carry.
+  unit.intake_air_temperature_ = 21.5f;
+  unit.intake_air_good_ms_ = millis();
   unit.send_regular_remote_temperature_();
   unit.flush();
   unit.send_remote_temp(21.5f);
@@ -303,7 +306,8 @@ static void hm_query_checks() {
   // The rest: sent once in HM, echo recognized.
   SendUnit unit;
   unit.set_hm_transmit_framing(true);
-  unit.target_temperature = 21.0f;
+  unit.intake_air_temperature_ = 21.5f;
+  unit.intake_air_good_ms_ = millis();
   send_one_hm(unit, [&]() { unit.send_regular_remote_temperature_(); });
   send_one_hm(unit, [&]() { unit.send_read_block(0xE8, 0x0001, 0x009E); });
   unit.tcc_state.power = 1;

@@ -407,10 +407,20 @@ The first rejection in a row is logged at INFO with the code and raw value, and 
 ```
 
 The regular temperature report (`0x55`, sent by the header remote or with
-`always_report_temperature`) uses the external sensor if its value is in that range. Otherwise it
-uses the last plausible TA − 0.5 °C if that is under 10 minutes old, and otherwise the target
-temperature. A value outside the range is never sent: with none of the three available, the report
-is skipped.
+`always_report_temperature`) carries the first of these:
+
+1. The external sensor, if its value is in that range.
+2. TA − 0.5 °C, if the last plausible TA is under 10 minutes old.
+3. The last of those two, resent unchanged until a new one arrives.
+4. With no such reading since boot: the room temperature in the unit's status, taken once from a status that
+   came before the board's first `0x55` or `0x42` report. Later statuses don't change it.
+5. Otherwise nothing. The board keeps asking for TA, and warns after 60 s, because a u-series head raises E03
+   about three minutes without this report.
+
+The setpoint is never sent, and neither is a value outside the range. Each fallback logs one warning. The
+status is used only once because with DN `32` = 1 it follows the reports (+0.5 °C in heating), so sending it
+back would feed on itself. The one value saved at boot may still echo a report from before the reboot.
+Resending the last reading (step 3) has no time limit: the unit goes on with that temperature.
 
 ### Read E8 numbers (Normal and HM)
 

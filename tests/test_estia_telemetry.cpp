@@ -999,9 +999,7 @@ static void regular_temperature_checks() {
   report(0x01, 117);  // TA 24 C minus 0.5 C, independent of control temperature.
   unit.intake_air_temperature_ = NAN;
   unit.target_temperature = 25.0f;
-  report(0x01, 120);
-  unit.target_temperature = NAN;
-  report(0x01, 110);  // Default 20 C.
+  report(0x01, 117);  // The last reading again, not the target.
   sensor::Sensor room;
   unit.set_ext_temp_source(&room);
   room.publish_state(22.5f);
@@ -4356,7 +4354,8 @@ static void setting_mode_checks() {
     unit.announce_ack_received_ = true;
     unit.read_only_ = false;
     unit.set_setting_mode_guard(true);
-    unit.target_temperature = 22.0f;
+    unit.intake_air_temperature_ = 22.0f;
+    unit.intake_air_good_ms_ = millis();
     unit.send_regular_remote_temperature_();
     assert(unit.write_queue_.size() == 1);
     unit.write_queue_ = {};
@@ -4479,16 +4478,12 @@ static void plausibility_checks() {
     const uint8_t sent = unit.write_queue_.front().data[3];
     assert(sent == report_payload(unit.intake_air_temperature_ - 0.5f) && sent != 0x08);
     unit.write_queue_ = {};
-    // After 10 minutes the last good TA is too old: the target is used.
+    // After 10 minutes that TA is resent, not the target.
     unit.intake_air_good_ms_ = millis() - TA_LAST_GOOD_MAX_AGE_MS;
     unit.target_temperature = 21.0f;
     unit.send_regular_remote_temperature_();
-    assert(unit.write_queue_.front().data[3] == report_payload(21.0f));
+    assert(unit.write_queue_.front().data[3] == sent);
     unit.write_queue_ = {};
-    // Nothing plausible: nothing is sent.
-    unit.target_temperature = NAN;
-    unit.send_regular_remote_temperature_();
-    assert(unit.write_queue_.empty());
     // An external sensor out of range falls back to TA.
     sensor::Sensor room;
     unit.set_ext_temp_source(&room);
@@ -4751,7 +4746,8 @@ static void power_restore_checks() {
     unit.announce_ack_received_ = true;
     unit.read_only_ = false;
     unit.set_setting_mode_guard(true);
-    unit.target_temperature = 22.0f;
+    unit.intake_air_temperature_ = 22.0f;
+    unit.intake_air_good_ms_ = millis();
     assert(feed_frame(unit, status_with_power(HEAD_STATUS_OFF, true)));
   };
   const auto head_reinit = hm_wire_frame(hm_wrap(hex_bytes("A0 00 95 0B 00 08 03 00 F0 96 84 9C E7 00 10")));
@@ -4858,7 +4854,6 @@ static void power_restore_checks() {
     };
     Hinted h;
     hinted(h);
-    h.unit.target_temperature = 22.0f;
     h.unit.enqueue_sensor_query_(0x02);
     h.hint.publish_state(true);
     assert(h.unit.setting_guard_ == TestEstia::SettingGuard::IN_SESSION);
@@ -4889,7 +4884,6 @@ static void power_restore_checks() {
     // No status after the first report: one more at 20 s, then the failsafe still applies.
     Hinted h;
     hinted(h);
-    h.unit.target_temperature = 22.0f;
     h.hint.publish_state(true);
     h.hint.publish_state(false);
     assert(h.unit.write_queue_.size() == 1);
@@ -4915,7 +4909,8 @@ static void power_restore_checks() {
     TestEstia always;
     hm_monitor_setup(always);
     always.set_always_report_temperature(true);
-    always.target_temperature = 22.0f;
+    always.intake_air_temperature_ = 22.0f;
+    always.intake_air_good_ms_ = millis();
     assert(feed(always, ENTER_10_61));
     assert(feed(always, EXIT_10_62));
     assert(always.write_queue_.size() == 1 && always.write_queue_.front().opcode1 == OPCODE_TEMPERATURE);
@@ -6801,6 +6796,7 @@ static void hm_classic_reply_checks() {
 #include "test_wall_head.h"
 #include "test_ta_unit.h"
 #include "test_status_features.h"
+#include "test_report_fallback.h"
 
 // The quiet time before a transmission counts from the last byte, not from the
 // last complete frame. Air handler bus, 2026-12-22 12:29:23: junk shifted the
@@ -6937,6 +6933,7 @@ int main() {
   status_test::defrost_checks();
   status_test::action_checks();
   status_test::filter_reset_checks();
+  report_test::checks();
   // What the board does is the same whichever framing it transmits in.
   test_hm_transmit_framing = true;
   hm_registration_checks();
