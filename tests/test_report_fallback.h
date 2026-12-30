@@ -82,14 +82,14 @@ static void external_sensor_checks() {
   unit.set_ext_temp_source(&unit.room);
   unit.room.publish_state(22.5f);
   unit.ta(24.0f);
-  assert(unit.report() == report_payload(22.5f) && unit.report_source_ == Source::EXTERNAL);
+  assert(unit.report() == report_payload(22.5f) && unit.report_source_ == Source::EXTERNAL_SENSOR);
   // Unavailable: TA while fresh, then that TA resent.
   unit.room.publish_state(NAN);
   assert(unit.report() == report_payload(23.5f) && unit.report_source_ == Source::TA);
   unit.later(TA_LAST_GOOD_MAX_AGE_MS);
   assert(unit.report() == report_payload(23.5f) && unit.report_source_ == Source::LAST_READING);
   unit.room.publish_state(20.0f);
-  assert(unit.report() == report_payload(20.0f) && unit.report_source_ == Source::EXTERNAL);
+  assert(unit.report() == report_payload(20.0f) && unit.report_source_ == Source::EXTERNAL_SENSOR);
   // With TA already stale, the external value is the last reading.
   unit.room.publish_state(NAN);
   assert(unit.report() == report_payload(20.0f) && unit.report_source_ == Source::LAST_READING);

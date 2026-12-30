@@ -1750,7 +1750,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void tu2c_remote_announce();
   void tu2c_send_ping();
   void send_regular_remote_temperature_();
-  enum class ReportSource : uint8_t { NONE, EXTERNAL, TA, LAST_READING, BOOT_STATUS, NOTHING };
+  enum class ReportSource : uint8_t { NONE, EXTERNAL_SENSOR, TA, LAST_READING, BOOT_STATUS, NOTHING };
   bool select_report_temperature_(bool tu2c, float &temperature);
   void set_always_report_temperature(bool enabled) { always_report_temperature_ = enabled; }
   // hm_transmit_framing: hm. Only config validation allows it, with frame_format: hm.

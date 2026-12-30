@@ -1293,7 +1293,7 @@ bool ToshibaAbClimate::select_report_temperature_(bool tu2c, float &temperature)
   const float ta = this->intake_air_temperature_ - 0.5f;
   ReportSource source = ReportSource::NOTHING;
   if (valid(external)) {
-    source = ReportSource::EXTERNAL;
+    source = ReportSource::EXTERNAL_SENSOR;
     temperature = this->report_last_reading_ = external;
   } else if (valid(ta) && (tu2c || this->intake_air_age_ms_() < TA_LAST_GOOD_MAX_AGE_MS)) {
     source = ReportSource::TA;
