@@ -36,10 +36,10 @@ from esphome.core import CORE
 
 DEPENDENCIES = ["uart"]
 def AUTO_LOAD(config=None):
-    # The button component is loaded only for monitor_scan and snapshot (a falsy config is a
-    # tooling probe for the maximal set), so other configurations are unchanged.
+    # The button component is loaded only for monitor_scan, snapshot and filter_reset (a falsy config
+    # is a tooling probe for the maximal set), so other configurations are unchanged.
     loads = ["climate", "binary_sensor", "sensor", "select", "switch", "text_sensor"]
-    if not config or CONF_MONITOR_SCAN in config or CONF_SNAPSHOT in config:
+    if not config or CONF_MONITOR_SCAN in config or CONF_SNAPSHOT in config or CONF_FILTER_RESET in config:
         loads.append("button")
     return loads
 CODEOWNERS = ["@muxa"]
@@ -353,6 +353,9 @@ CONF_REPORT_SENSOR_TEMP = "report_sensor_temp" # Report external temperature (fr
 CONF_FILTER_ALERT = "filter_alert" #report filter alert status as binary sensor
 CONF_MODE_CONFLICT = "mode_conflict"
 CONF_PREHEATING = "preheating"
+CONF_DEFROSTING = "defrosting"
+CONF_ACTION_FROM_UNIT = "action_from_unit"
+CONF_FILTER_RESET = "filter_reset"
 CONF_LOUVER_SWING = "louver_swing"
 CONF_LOUVER_POSITION = "louver_position"
 CONF_FAN_STEP = "fan_step"
@@ -502,6 +505,12 @@ def _validate_wall_mounted_louvre(config):
                     "Home Assistant can't reach it", key, config[key], vmin, vmax)
     if CONF_FUNCTIONS in config and config[CONF_FRAME_FORMAT] not in ("auto", "n", "normal", "tcc-link", "hm"):
         raise cv.Invalid("functions requires a Normal or HM bus (frame_format: auto, normal or hm)")
+    if CONF_DEFROSTING in config and config[CONF_FRAME_FORMAT] != "hm":
+        raise cv.Invalid(f"{CONF_DEFROSTING} requires frame_format: hm")
+    if config[CONF_ACTION_FROM_UNIT] and config[CONF_FRAME_FORMAT] != "hm":
+        raise cv.Invalid(f"{CONF_ACTION_FROM_UNIT} requires frame_format: hm")
+    if CONF_FILTER_RESET in config and config[CONF_FRAME_FORMAT] != "hm":
+        raise cv.Invalid(f"{CONF_FILTER_RESET} requires frame_format: hm")
     if CONF_SILENT_MODE in config and config[CONF_FRAME_FORMAT] != "estia":
         raise cv.Invalid("silent_mode requires frame_format: estia (first-generation R410A)")
     if (CONF_FAULT_CODE in config or CONF_FAULT_ACTIVE in config) and config[CONF_FRAME_FORMAT] not in ("estia", "hm"):
@@ -969,6 +978,15 @@ CONFIG_SCHEMA = cv.All(
         # Read-only status extras (0x1C/0x58 flags byte).
         cv.Optional(CONF_MODE_CONFLICT): binary_sensor.binary_sensor_schema(),
         cv.Optional(CONF_PREHEATING): binary_sensor.binary_sensor_schema(),
+        # Outdoor defrost, from 0x1C STATUS (HM only).
+        cv.Optional(CONF_DEFROSTING): binary_sensor.binary_sensor_schema(),
+        # The climate action from indoor E8 0x95 and the defrost flag (HM only).
+        cv.Optional(CONF_ACTION_FROM_UNIT, default=False): cv.boolean,
+        # A button that resets the filter sign, as the wired remote does (HM only).
+        cv.Optional(CONF_FILTER_RESET): button.button_schema(
+            toshiba_ab_ns.class_("ToshibaAbFilterResetButton", button.Button),
+            entity_category=ENTITY_CATEGORY_CONFIG,
+        ),
         cv.Optional(CONF_LOUVER_SWING): binary_sensor.binary_sensor_schema(),
         cv.Optional(CONF_LOUVER_POSITION): sensor.sensor_schema(accuracy_decimals=0),
         cv.Optional(CONF_FAN_STEP): sensor.sensor_schema(accuracy_decimals=0),
@@ -1423,6 +1441,14 @@ async def to_code(config):
     if CONF_PREHEATING in config:
         sens = await binary_sensor.new_binary_sensor(config[CONF_PREHEATING])
         cg.add(var.set_preheating_binary_sensor(sens))
+    if CONF_DEFROSTING in config:
+        sens = await binary_sensor.new_binary_sensor(config[CONF_DEFROSTING])
+        cg.add(var.set_defrosting_binary_sensor(sens))
+    if config[CONF_ACTION_FROM_UNIT]:
+        cg.add(var.set_action_from_unit(True))
+    if CONF_FILTER_RESET in config:
+        cg.add_define("USE_TOSHIBA_AB_FILTER_RESET")
+        await button.new_button(config[CONF_FILTER_RESET], var)
     if CONF_LOUVER_SWING in config:
         sens = await binary_sensor.new_binary_sensor(config[CONF_LOUVER_SWING])
         cg.add(var.set_louver_swing_binary_sensor(sens))

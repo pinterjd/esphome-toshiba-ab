@@ -269,6 +269,11 @@ temperature. The relevant I²C, sensor and `report_sensor_temp` YAML belongs in
 the example configuration rather than this overview; see
 [`complete_example.yaml`](complete_example.yaml).
 
+If these reports stop, a u-series wall head holds the last value and then goes back to its own sensor,
+between 153 and 183 s after the last one, with no check code (tested in heat, classic framing; see
+[the test](docs/frame_formats.md#external-sensor-report-from-0x42-tested-2026-12-29)). Set
+`report_sensor_temp`'s `interval` to 60 s or less on these heads: the default of 5 min is too long.
+
 </details>
 
 <details>
@@ -983,6 +988,68 @@ night operation off without any such command, the switch shows it and the re-sen
 `energy_saving_percent` only shows the percentage set on the wired remote (`11/07 C2 <percent>`). The
 component doesn't offer setting it. It is unknown until the first such frame, and restored from flash
 after a reboot.
+
+Two more that are useful on a u-series VRF, filter hours and the running fan speed:
+
+```yaml
+    sensors:
+      - source: e8
+        address: 0x9E              # two bytes: fan running hours since the filter sign reset
+        interval: 1h
+        sensor:
+          name: "Filter Hours"
+          unit_of_measurement: "h"
+          accuracy_decimals: 0
+      - source: e8
+        address: 0x9A              # 1 stopped, 3 high, 4 medium, 5 low (inferred)
+        interval: 60s
+        sensor:
+          name: "Running Fan Speed"
+          accuracy_decimals: 0
+```
+
+### Defrost, climate action and filter reset (`hm`)
+
+Three options, each off unless set, and each needing `frame_format: hm`:
+
+```yaml
+climate:
+  - platform: toshiba_ab
+    frame_format: hm
+    defrosting:
+      name: "Defrosting"
+    action_from_unit: true
+    filter_reset:
+      name: "Reset Filter Sign"
+```
+
+**`defrosting`** is on during an outdoor defrost, in every mode. It comes from the `0x1C` status, which the
+unit sends only on a change, so it stays unknown after a boot until the first one. If the status that ends a
+defrost is lost, it turns off 10 minutes after the last one that showed a defrost. `preheating` is separate:
+it is also on for a hot start.
+
+**`action_from_unit`** (default `false`). Without it, heat always shows as heating and cool as cooling. With
+it, the board asks the indoor unit [E8 `95`](docs/frame_formats.md#running-fan-speed-and-filter-hours-e8--95-9a-9e)
+every 60 s:
+
+- In heat and cool, 1 shows heating or cooling and 0 shows idle. In heat, a defrost shows as defrosting. Off,
+  fan only, dry and auto show what they did before.
+- It shows idle until the first answer, after a mode change until a new one, after 3 minutes without a good
+  one, and on any other value. It never assumes the unit is running.
+- **Read-only mode** asks nothing, so heat and cool show idle. So does a long monitor scan.
+- **One question serves all:** a `sensors:` or `watch:` entry for `95` at 60 s or slower doesn't ask by
+  itself. It takes these answers, so it updates every 60 s. A faster entry asks as configured, and its answers
+  count for the action.
+- Checked in heat on two units. Cooling rests on a few snapshots; dry and auto are unchecked.
+
+**`filter_reset`** is a button that does what the wired remote's filter sign reset does. It sends only when
+pressed, never retries, and logs why if it refuses (read-only, a setting session, a scan or snapshot, the board
+not yet allowed to send, or the last press still being sent).
+
+- The wired remote's reset works on a ducted unit and on a wall head, with the same frame captured on both (on
+  the wall head, from a later press than the one that cleared the counter). **It has not yet been sent by a
+  board.**
+- To check it, read the filter hours (E8 `9E`) before and after: success shows as 0.
 
 ### Check codes (HM)
 

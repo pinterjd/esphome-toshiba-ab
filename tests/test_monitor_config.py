@@ -183,6 +183,33 @@ with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
         raise AssertionError("sensors: 0xFF accepted on hm")
     generate(temp, 25, {"frame_format": "normal", "sensors": [item(0xFF)]})  # other formats unchanged
     generate(temp, 26, {"frame_format": "hm", "sensors": [item(0xFE)]})
+    # Status features: absent emits nothing; HM only.
+    assert "set_defrosting_binary_sensor" not in generate(temp, 27, {"frame_format": "hm"})
+    assert "set_defrosting_binary_sensor(" in generate(temp, 28, {"frame_format": "hm", "defrosting": {"name": "D"}})
+    for index, fmt in enumerate(("auto", "normal", "a0"), 60):
+        try:
+            generate(temp, index, {"frame_format": fmt, "defrosting": {"name": "D"}})
+        except subprocess.CalledProcessError:
+            continue
+        raise AssertionError(f"defrosting accepted on {fmt}")
+    assert "set_action_from_unit" not in generate(temp, 63, {"frame_format": "hm", "action_from_unit": False})
+    assert "set_action_from_unit(true)" in generate(temp, 64, {"frame_format": "hm", "action_from_unit": True})
+    generate(temp, 65, {"frame_format": "normal", "action_from_unit": False})
+    for index, fmt in enumerate(("auto", "normal", "a0"), 66):
+        try:
+            generate(temp, index, {"frame_format": fmt, "action_from_unit": True})
+        except subprocess.CalledProcessError:
+            continue
+        raise AssertionError(f"action_from_unit accepted on {fmt}")
+    assert "ToshibaAbFilterResetButton" not in generate(temp, 70, {"frame_format": "hm"})
+    source = generate(temp, 71, {"frame_format": "hm", "filter_reset": {"name": "R"}})
+    assert "ToshibaAbFilterResetButton" in source and "send_filter_reset" not in source
+    for index, fmt in enumerate(("auto", "normal", "a0"), 72):
+        try:
+            generate(temp, index, {"frame_format": fmt, "filter_reset": {"name": "R"}})
+        except subprocess.CalledProcessError:
+            continue
+        raise AssertionError(f"filter_reset accepted on {fmt}")
     # Setpoint limits: absent emits nothing; °F values are converted; a range
     # that is backwards is an error; limits outside visual only warn.
     source = generate(temp, 30, {"frame_format": "hm"})

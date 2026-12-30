@@ -3036,8 +3036,8 @@ static void hm_status_extras_checks() {
     fresh.set_mode_conflict_binary_sensor(&conflict2);
     fresh.classic("03:FE:58:1C:80:81:4D:44:04:00:68:71:E9:00:30:00:00:00:00:00:76:6E:00:00:00:00:00:00:00:00:00:00:6D");
     assert(conflict2.has_state() && conflict2.state);
-    // Fan-only (fan medium) also sets it, about 30 s after switching from heat,
-    // and the fan keeps running meanwhile.
+    // Fan-only (fan medium) also sets it, about 30 s after switching from heat.
+    // The fan stops while the system heats.
     HeadUnit fan_only;
     binary_sensor::BinarySensor conflict3;
     fan_only.set_mode_conflict_binary_sensor(&conflict3);
@@ -6800,6 +6800,7 @@ static void hm_classic_reply_checks() {
 #include "test_gaps.h"
 #include "test_wall_head.h"
 #include "test_ta_unit.h"
+#include "test_status_features.h"
 
 // The quiet time before a transmission counts from the last byte, not from the
 // last complete frame. Air handler bus, 2026-12-22 12:29:23: junk shifted the
@@ -6933,6 +6934,9 @@ int main() {
   gap_checks();
   wall_head_checks();
   ta_unit_checks();
+  status_test::defrost_checks();
+  status_test::action_checks();
+  status_test::filter_reset_checks();
   // What the board does is the same whichever framing it transmits in.
   test_hm_transmit_framing = true;
   hm_registration_checks();

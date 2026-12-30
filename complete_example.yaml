@@ -92,7 +92,7 @@ climate:
 
     # --- Optional read-only status entities (decoded from 0x1C/0x58 status) ---
     mode_conflict:              # On when the requested mode differs from the outdoor unit's current operating
-      name: "AC Mode Conflict"  # mode: cool and dry wait in standby, fan-only keeps running (observed on u-series VRF)
+      name: "AC Mode Conflict"  # mode: cool and dry wait in standby, the fan stops in fan-only (observed on u-series VRF)
     preheating:                 # On during pre-heat / defrost (hot start); the fan stops meanwhile
       name: "AC Pre-heating"
     louver_swing:               # Read-only: on while the louvre swings (position code 1)
@@ -120,10 +120,11 @@ climate:
 
     report_sensor_temp:         # optional
       enforce_use: false        # default false, when "true" forces AC unit to use this temperature as room temperature control regardless of AC unit settings
-                                # this option is only implemented in tcc-link
+                                # the report is built for TCC-Link and HM, not TU2C
       sensor: bme280_temp       # must match an existing temp sensor id in this yaml file
                                 # it can be any temperature sensor supported, including other HA sensors configured here
-      interval: 1min            # default 5min if omitted
+      interval: 1min            # default 5min if omitted. u-series wall heads need 60s or less: they
+                                # drop the value 153-183 s after the last report
 
     ## Regular remote temperature reports (TCC-Link/HM and TU2C).
     ## false: header address only; true: report from any assigned remote address.
