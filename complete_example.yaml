@@ -123,6 +123,11 @@ climate:
                                 # the report is built for TCC-Link and HM, not TU2C
       sensor: bme280_temp       # must match an existing temp sensor id in this yaml file
                                 # it can be any temperature sensor supported, including other HA sensors configured here
+                                # It must be in °C. For a Home Assistant sensor in °F, add to that sensor:
+                                #   unit_of_measurement: "°C"
+                                #   filters:
+                                #     - lambda: return (x - 32.0f) * 5.0f / 9.0f;  # fahrenheit to celsius
+                                # Values outside intake_air_valid_range (0-45 °C) are not sent.
       interval: 1min            # default 5min if omitted. u-series wall heads need 60s or less: they
                                 # drop the value 153-183 s after the last report
       # max_age: 15min          # optional: stop using the sensor after this long without a sign of life

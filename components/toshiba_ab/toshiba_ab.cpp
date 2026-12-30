@@ -920,9 +920,9 @@ void write_read_envelope(DataFrame *cmd, uint8_t remote_address, uint8_t master_
 // Keep it independent of the runtime wall-remote address so collision-driven
 // remote address changes cannot move temperature reports to another address.
 void ToshibaAbClimate::send_remote_temp(float temp_c) {
-  // sanity
-  if (!std::isfinite(temp_c) || temp_c < -40.0f || temp_c > 80.0f) {
-    ESP_LOGW(TAG, "send_remote_temp: invalid temp %.2f°C", temp_c);
+  // Also for callers other than report_sensor_temp.
+  if (!this->ext_temp_in_range_(temp_c)) {
+    ESP_LOGW(TAG, "send_remote_temp: %.2f °C is outside intake_air_valid_range, not sent", temp_c);
     return;
   }
 
@@ -1326,10 +1326,32 @@ void ToshibaAbClimate::ext_temp_age_tick_() {
            this->ext_temp_max_age_ms_ / 1000);
 }
 
+// intake_air_valid_range, and what the report's one byte can carry if that
+// range is left open.
+bool ToshibaAbClimate::ext_temp_in_range_(float t) const {
+  return std::isfinite(t) && t >= this->intake_air_valid_min_ && t <= this->intake_air_valid_max_ && t >= -35.0f &&
+         t <= 80.0f;
+}
+
 float ToshibaAbClimate::ext_temp_value_() {
   if (this->ext_temp_sensor_ == nullptr || !this->ext_temp_sensor_->has_state()) return NAN;
   this->ext_temp_age_tick_();
-  return this->ext_temp_expired_ ? NAN : this->ext_temp_sensor_->state;
+  const float value = this->ext_temp_sensor_->state;
+  if (std::isfinite(value)) {
+    const bool out = !this->ext_temp_in_range_(value);
+    if (out && !this->ext_temp_out_of_range_) {
+      this->ext_temp_range_warnings_++;
+      ESP_LOGW(TAG,
+               "External temperature sensor reads %.1f, outside intake_air_valid_range: not using it. "
+               "It must be in °C; is it in °F?",
+               value);
+    } else if (!out && this->ext_temp_out_of_range_) {
+      ESP_LOGI(TAG, "External temperature sensor is back in range: using it");
+    }
+    this->ext_temp_out_of_range_ = out;
+    if (out) return NAN;
+  }
+  return this->ext_temp_expired_ ? NAN : value;
 }
 
 // What the periodic temperature report carries. In order:
@@ -2872,7 +2894,7 @@ void ToshibaAbClimate::setup() {
     this->set_interval(this->ext_temp_interval_ms_, [this]() {
       const float t = this->ext_temp_value_();
 
-      if (std::isfinite(t) && t > -40.0f && t < 80.0f) {
+      if (std::isfinite(t)) {
         ESP_LOGV(TAG, "Using external temp: enqueuing temp %.1f°C", t);
         this->send_remote_temp(t);   // enqueues; loop() controls bus timing
       } else {

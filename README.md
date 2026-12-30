@@ -275,6 +275,25 @@ between 153 and 183 s after the last one, with no check code (tested in heat, cl
 `report_sensor_temp`'s `interval` to 60 s or less on these heads: the default of 5 min is too long.
 With `frame_format: hm`, `enforce_use: true` and an interval over 120 s, the config check warns.
 
+#### The sensor must be in °C
+
+The board takes the sensor's number as °C. Home Assistant sends the number in whatever unit the entity shows,
+so on a °F system convert it:
+
+```yaml
+sensor:
+  - platform: homeassistant
+    id: room_temp
+    entity_id: sensor.room_temperature
+    unit_of_measurement: "°C"
+    filters:
+      - lambda: return (x - 32.0f) * 5.0f / 9.0f;  # fahrenheit to celsius
+```
+
+A value outside `intake_air_valid_range` (default 0 to 45 °C) is not sent in either report, the sensor counts as
+unavailable, and the board warns once. **This does not catch every °F value:** 32 to 45 °F looks like a warm room
+in °C. Check the number the board logs.
+
 #### Stop using a dead sensor (`max_age`)
 
 A sensor from Home Assistant keeps its last value when the source freezes or the connection drops, and the
@@ -820,7 +839,7 @@ master's reply to it (one more goes out after 20 s without a status).
 |---|---|---|
 | `setting_mode` | none | Optional binary sensor, and turns the guard on: on while a session runs or settles. |
 | `setting_mode_settle_time` | `60s` | Wait after the first status following the session's exit. |
-| `intake_air_valid_range` | `{min: 0, max: 45}` | Range of the values the regular temperature report may send, °C ([above](#read-unit-sensors-service-monitor-codes)). |
+| `intake_air_valid_range` | `{min: 0, max: 45}` | Range of the values the temperature reports (`0x55` and `report_sensor_temp`'s `0x42`) may send, °C ([above](#read-unit-sensors-service-monitor-codes)). |
 | `sensors:` … `valid_range` | open | Per-entry valid range in published units. |
 | `restore_power_after_setting_mode` | `false` | Turn the unit back on after a session if it was on before. |
 | `restore_power_switch` | none | Optional switch to turn the restore off at runtime (restores to on by default). |

@@ -1953,7 +1953,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void ext_temp_sign_of_life_();
   void ext_temp_heartbeat_value_(float value);
   void ext_temp_age_tick_();
-  float ext_temp_value_();  // NAN when unknown or expired
+  bool ext_temp_in_range_(float t) const;
+  float ext_temp_value_();  // NAN when unknown, expired or out of range
   void send_remote_temp(float temp_c);  // builds & enqueues remote-temp frame
   void set_ext_temp_sensor_name(const std::string &name) { this->ext_temp_sensor_name_ = name; }
   
@@ -2602,6 +2603,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   uint32_t ext_temp_life_ms_{0};
   bool ext_temp_clock_started_{false};
   bool ext_temp_expired_{false};
+  bool ext_temp_out_of_range_{false};
+  uint16_t ext_temp_range_warnings_{0};
   // Flag set when a broadcast announce ACK containing 0x0D is received
   bool announce_ack_received_{false};
   // Keep announcing after an automatic address change until the newly selected

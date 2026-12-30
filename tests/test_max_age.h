@@ -160,7 +160,73 @@ static void report_0x42_checks() {
   assert(reports() > before);
 }
 
+// intake_air_valid_range applies to both reports: a °F sensor is never sent.
+static void range_checks() {
+  {
+    bus_sim::SchedulerScope scope;
+    bus_sim::Board board(0x00, 0x40);
+    sensor::Sensor room;
+    board.set_ext_temp_source(&room);
+    board.set_ext_temp_enabled(true);
+    board.set_ext_temp_interval(MINUTE);
+    room.publish_state(68.0f);
+    board.start_scheduled();
+    // The temperature bytes of the 0x42 frames sent so far.
+    const auto sent = [&]() {
+      std::vector<int> out;
+      for (const auto &s : board.sent)
+        if (s.wire.size() > 6 && s.wire[0] == TOSHIBA_TEMP_SENSOR) out.push_back(s.wire[6]);
+      return out;
+    };
+    board.run(10 * MINUTE);
+    assert(sent().empty() && board.ext_temp_range_warnings_ == 1);
+    for (const auto &s : board.sent) assert(s.wire.size() < 8 || s.wire[2] != 0x55 || s.wire[7] != report_payload(68.0f));
+    room.publish_state(20.0f);
+    board.run(3 * MINUTE);
+    assert(!sent().empty() && !board.ext_temp_out_of_range_);
+    for (int byte : sent()) assert(byte == report_payload(20.0f));
+  }
+  report_test::Unit unit;
+  unit.set_ext_temp_source(&unit.room);
+  unit.ta(24.0f);
+  for (float c : {0.0f, 20.0f, 45.0f}) {
+    unit.room.publish_state(c);
+    assert(unit.report() == report_payload(c) && unit.report_source_ == Source::EXTERNAL_SENSOR);
+    unit.write_queue_ = {};
+    unit.send_remote_temp(c);
+    assert(unit.write_queue_.size() == 1);
+  }
+  for (float c : {-0.5f, 45.5f, 68.0f}) {
+    unit.room.publish_state(c);
+    assert(unit.report() == report_payload(23.5f) && unit.report_source_ == Source::TA);
+    unit.write_queue_ = {};
+    unit.send_remote_temp(c);
+    assert(unit.write_queue_.empty());
+  }
+  assert(unit.ext_temp_range_warnings_ == 1);  // once per occurrence
+  unit.room.publish_state(NAN);
+  assert(!std::isfinite(unit.ext_temp_value_()));
+  unit.room.publish_state(68.0f);
+  assert(!std::isfinite(unit.ext_temp_value_()) && unit.ext_temp_range_warnings_ == 1);
+  unit.room.publish_state(20.0f);
+  assert(unit.report() == report_payload(20.0f));
+  unit.room.publish_state(68.0f);
+  assert(!std::isfinite(unit.ext_temp_value_()) && unit.ext_temp_range_warnings_ == 2);
+  // A configured range is the one applied; an open one still stops at 80.
+  unit.set_intake_air_valid_range(10.0f, 30.0f);
+  unit.room.publish_state(9.5f);
+  assert(!std::isfinite(unit.ext_temp_value_()));
+  unit.room.publish_state(30.0f);
+  assert(unit.ext_temp_value_() == 30.0f);
+  unit.set_intake_air_valid_range(-1000.0f, 1000.0f);
+  for (float c : {-35.5f, 80.5f}) {
+    unit.room.publish_state(c);
+    assert(!std::isfinite(unit.ext_temp_value_()));
+  }
+}
+
 static void checks() {
+  range_checks();
   expiry_and_recovery_checks();
   steady_source_checks();
   dead_after_reboot_checks();
