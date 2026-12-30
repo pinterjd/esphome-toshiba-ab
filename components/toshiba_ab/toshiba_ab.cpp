@@ -1272,6 +1272,77 @@ void ToshibaAbClimate::remote_announce() {
   this->send_command(this->classic_announce_frame_());
 }
 
+// What the periodic temperature report carries. In order:
+//   1. the external sensor,
+//   2. TA - 0.5, while the last accepted TA is under 10 minutes old,
+//   3. the last of those two, resent unchanged,
+//   4. with no such reading since boot, the unit's status room temperature,
+//   5. nothing. Never the setpoint or a made-up number.
+// With DN 32 = 1 the status room temperature follows the reports (+0.5 heating,
+// -0.5 off), so sending it back would feed on itself. Only one value is used,
+// saved from before this board's first report since boot. It may still echo a
+// report from before the reboot: one saved value can't feed back.
+// Normal/HM send nothing outside the valid range. TU2C keeps its unfiltered
+// TA, which doesn't expire, and has no status fallback.
+bool ToshibaAbClimate::select_report_temperature_(bool tu2c, float &temperature) {
+  const float lo = this->intake_air_valid_min_, hi = this->intake_air_valid_max_;
+  auto valid = [tu2c, lo, hi](float t) { return std::isfinite(t) && (tu2c || (t >= lo && t <= hi)); };
+  const float external = this->ext_temp_sensor_ != nullptr && this->ext_temp_sensor_->has_state()
+                             ? this->ext_temp_sensor_->state
+                             : NAN;
+  const float ta = this->intake_air_temperature_ - 0.5f;
+  ReportSource source = ReportSource::NOTHING;
+  if (valid(external)) {
+    source = ReportSource::EXTERNAL_SENSOR;
+    temperature = this->report_last_reading_ = external;
+  } else if (valid(ta) && (tu2c || this->intake_air_age_ms_() < TA_LAST_GOOD_MAX_AGE_MS)) {
+    source = ReportSource::TA;
+    temperature = this->report_last_reading_ = ta;
+  } else {
+    // A TA that went stale before it was ever reported is still a reading.
+    if (std::isnan(this->report_last_reading_) && valid(ta)) this->report_last_reading_ = ta;
+    if (std::isfinite(this->report_last_reading_)) {
+      source = ReportSource::LAST_READING;
+      temperature = this->report_last_reading_;
+    } else if (!tu2c && std::isfinite(this->report_boot_room_c_)) {
+      source = ReportSource::BOOT_STATUS;
+      temperature = this->report_boot_room_c_;
+    }
+    // Keep reading TA: after three A2 replies it is otherwise asked only every 30 minutes.
+    this->intake_air_backoff_.misses = 0;
+  }
+
+  const bool changed = source != this->report_source_;
+  this->report_source_ = source;
+  switch (source) {
+    case ReportSource::TA:
+      if (changed && this->ext_temp_sensor_ != nullptr)
+        ESP_LOGW(TAG, "External temperature sensor unavailable: reporting TA - 0.5 °C");
+      break;
+    case ReportSource::LAST_READING:
+      if (changed)
+        ESP_LOGW(TAG, "No current temperature reading: resending the last one, %.1f °C", temperature);
+      break;
+    case ReportSource::BOOT_STATUS:
+      if (changed)
+        ESP_LOGW(TAG, "No temperature reading since boot: reporting the unit's status room temperature, %.1f °C",
+                 temperature);
+      break;
+    case ReportSource::NOTHING:
+      if (changed) {
+        this->report_nothing_since_ms_ = millis();
+        this->report_nothing_warned_ = false;
+      } else if (!this->report_nothing_warned_ && millis() - this->report_nothing_since_ms_ >= 60000) {
+        this->report_nothing_warned_ = true;
+        ESP_LOGW(TAG, "No temperature to report for 60 s: the unit may raise E03 at about 3 minutes");
+      }
+      return false;
+    default:
+      break;
+  }
+  return true;
+}
+
 // Periodic wall-remote temperature report, distinct from the independent
 // sensor report sent by send_remote_temp(). Header-only unless explicitly enabled.
 void ToshibaAbClimate::send_regular_remote_temperature_() {
@@ -1287,34 +1358,8 @@ void ToshibaAbClimate::send_regular_remote_temperature_() {
     return;
   }
 
-  const bool sensor_reading = this->ext_temp_sensor_ && this->ext_temp_sensor_->has_state() &&
-                              std::isfinite(this->ext_temp_sensor_->state);
-  float temperature = 20.0f;
-  if (tu2c) {
-    if (sensor_reading)
-      temperature = this->ext_temp_sensor_->state;
-    else if (std::isfinite(this->intake_air_temperature_))
-      temperature = this->intake_air_temperature_ - 0.5f;
-    else if (std::isfinite(this->target_temperature))
-      temperature = this->target_temperature;
-  } else {
-    // Normal/HM: the external sensor if plausible, else TA - 0.5 while the
-    // last accepted TA is under 10 minutes old, else the target. Never send
-    // a value outside the valid range.
-    const float lo = this->intake_air_valid_min_, hi = this->intake_air_valid_max_;
-    auto valid = [lo, hi](float t) { return std::isfinite(t) && t >= lo && t <= hi; };
-    if (sensor_reading && valid(this->ext_temp_sensor_->state)) {
-      temperature = this->ext_temp_sensor_->state;
-    } else if (std::isfinite(this->intake_air_temperature_) && this->intake_air_age_ms_() < TA_LAST_GOOD_MAX_AGE_MS &&
-               valid(this->intake_air_temperature_ - 0.5f)) {
-      temperature = this->intake_air_temperature_ - 0.5f;
-    } else if (valid(this->target_temperature)) {
-      temperature = this->target_temperature;
-    } else {
-      ESP_LOGV(TAG, "Regular temperature report skipped: no plausible temperature");
-      return;
-    }
-  }
+  float temperature;
+  if (!this->select_report_temperature_(tu2c, temperature)) return;
   const uint8_t raw = temp_celcius_to_payload(temperature);
   DataFrame cmd{};
   if (tu2c) {
@@ -3388,6 +3433,11 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
                 TEMPERATURE_CONVERSION_OFFSET;
             this->ta_unit_room_c_ = tcc_state.room_temp;
             this->ta_unit_room_ms_ = millis();
+            // The one status value select_report_temperature_() may use.
+            if (!this->room_report_queued_ && std::isnan(this->report_boot_room_c_) &&
+                tcc_state.room_temp >= this->intake_air_valid_min_ &&
+                tcc_state.room_temp <= this->intake_air_valid_max_)
+              this->report_boot_room_c_ = tcc_state.room_temp;
           }
 
           tcc_state.preheating  = (frame->data[STATUS_DATA_FLAGS_BYTE] & 0b00000010) >> 1;
@@ -5446,6 +5496,12 @@ void ToshibaAbClimate::send_command(const struct DataFrame command) {
   if (!this->enqueue_command_(command)) {
     return;
   }
+  // From here the status room temperature may echo this board: the regular
+  // report, or the 0x42 one, which reads back as the sent value + 0.5
+  // (tested 2026-12-29).
+  if (!command.is_tu2c() && (command.opcode1 == OPCODE_TEMPERATURE ||
+                             (command.source == TOSHIBA_TEMP_SENSOR && command.opcode1 == OPCODE_PARAMETER)))
+    this->room_report_queued_ = true;
 
   if (command.is_tu2c()) {
     log_tu2c_data_frame("Enqueue command", &command);

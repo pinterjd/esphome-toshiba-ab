@@ -219,7 +219,7 @@ static void intake_air_checks() {
     sensor::Sensor ta;
     board.set_intake_air_temperature_sensor(&ta);
     board.always_report_temperature_ = true;
-    board.target_temperature = 21.0f;
+    board.report_last_reading_ = 21.0f;  // the report has something to carry
     auto &e8 = board.add(source, 0x02);
     const auto report = [&]() {
       board.send_regular_remote_temperature_();

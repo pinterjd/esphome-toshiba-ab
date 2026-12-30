@@ -45,7 +45,7 @@ static void scheduled_temperature_report_checks() {
   board.ping_interval_ms_ = 20000;
   board.start_scheduled();
   board.run(100000);
-  // 18 °C, the target: no TA has been read and there is no sensor.
+  // 18 °C, the Board's last reading: no TA has been read and there is no sensor.
   const auto reports = sent_at(board, [](const std::vector<uint8_t> &w) {
     return w.size() > 8 && w[2] == 0x55 && w[7] == (18 + 35) * 2;
   });

@@ -1067,6 +1067,9 @@ A0 00 55 0B 00 00 40 08 03 00 81 01 82 00 00 51 0B     # DN 32 = 1, 30.0 °C
   raw step below the remote's 30.0 °C.
 - **Inferred:** `01` marks a report the unit should control from.
 - **Untested:** whether a report from the board is used with `01`, and what the unit does if such reports stop.
+- The board can't read this from the status, so a status room temperature that matches its own report may be
+  an echo. The component uses the status in its report only once, from before its first report since boot
+  (see the README).
 
 ### External sensor report from `0x42` (tested 2026-12-29)
 
@@ -1553,8 +1556,9 @@ F0:F0:0D:50:<MASTER>:C0:61:38:<FLAG>:<TEMP>:00:<CRC>:A0
 
 `TEMP = (°C + 35) × 2`; `CRC` is the additive checksum of the bytes from
 `0D` through the trailing `00`. A valid configured temperature sensor supplies
-the reading. Otherwise the report uses current temperature minus 0.5 °C, then
-target temperature, then 20 °C. `FLAG` is always `01`, regardless of temperature
+the reading. Otherwise the report uses intake air (TA) minus 0.5 °C, then the last
+of those two again. With neither since boot, nothing is sent: never the setpoint or a
+made-up number. `FLAG` is always `01`, regardless of temperature
 source: regular TU2C header-remote reports start with `61:38:01`. Only address `0x50` reports: automatic
 collision recovery to another address disables these reports. Startup silence and
 read-only mode also apply.

@@ -1750,6 +1750,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void tu2c_remote_announce();
   void tu2c_send_ping();
   void send_regular_remote_temperature_();
+  enum class ReportSource : uint8_t { NONE, EXTERNAL_SENSOR, TA, LAST_READING, BOOT_STATUS, NOTHING };
+  bool select_report_temperature_(bool tu2c, float &temperature);
   void set_always_report_temperature(bool enabled) { always_report_temperature_ = enabled; }
   // hm_transmit_framing: hm. Only config validation allows it, with frame_format: hm.
   void set_hm_transmit_framing(bool hm) { hm_transmit_framing_ = hm; }
@@ -2494,6 +2496,12 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   float ta_unit_room_c_{NAN};  // room temperature of the last 0x58
   uint32_t ta_unit_room_ms_{0};
   uint8_t ta_unit_bad_readings_{0};
+  ReportSource report_source_{ReportSource::NONE};
+  float report_last_reading_{NAN};  // last external sensor or TA - 0.5 value
+  float report_boot_room_c_{NAN};   // status room temperature from before the first report
+  bool room_report_queued_{false};  // a 0x55 or 0x42 report since boot
+  bool report_nothing_warned_{false};
+  uint32_t report_nothing_since_ms_{0};
   uint16_t ta_unit_warnings_{0};
   MonitorBackoff *monitor_backoff_(uint8_t id, ReadSource source = ReadSource::MONITOR);
   MonitorBackoff intake_air_backoff_;

@@ -8,6 +8,11 @@ ESTIA hydronic heat-pump systems that communicate over the two-wire **AB bus**.
 
 <img src="hardware/v3.3_SMD/v3_3_SMD.JPG" width="60%" alt="Toshiba AB v3.3_SMD board"> <img src="card.JPG" width="30%" alt="Assembled Toshiba AB board">
 
+**[Download ready-to-flash firmware](firmware/README.md#choose-your-firmware)** for
+TCC-Link, HM, TU2C, ESTIA R32 or ESTIA R410A. No YAML or compilation required.
+Already have a pre-flashed board? [Set up Wi-Fi](firmware/README.md#set-up-wi-fi)
+and [update it wirelessly](firmware/README.md#update-over-wi-fi).
+
 ## Changelog
 
 ### November 2026 — v3.3 DIY hardware revision
@@ -107,9 +112,17 @@ then use the selection tables below and the
 
 ## Start here: flash and connect the board
 
-These essential installation steps are deliberately kept visible rather than
-inside a collapsible section. Read the complete [hardware guide](docs/hardware.md)
-before building a board or substituting components.
+Read the [hardware guide](docs/hardware.md) before connecting the board.
+Choose the setup that matches your board.
+
+- **Pre-flashed board** — Follow [step 2](#2-connect-the-board-to-the-ac-system)
+  if wiring is needed, then [configure Wi-Fi](firmware/README.md#set-up-wi-fi).
+  Allow up to **90 seconds** for the password-free setup network to appear.
+- **Blank board** — [Choose a binary and install it over USB](firmware/README.md).
+  Each build includes the Home Assistant API, Wi-Fi captive portal, web server
+  and over-the-air (OTA) updates.
+- **Custom configuration** — Follow step 1 below to build from YAML, for example
+  to enable API encryption or change the UART pins.
 
 ### 1. Flash ESPHome over USB
 
@@ -394,10 +407,20 @@ The first rejection in a row is logged at INFO with the code and raw value, and 
 ```
 
 The regular temperature report (`0x55`, sent by the header remote or with
-`always_report_temperature`) uses the external sensor if its value is in that range. Otherwise it
-uses the last plausible TA − 0.5 °C if that is under 10 minutes old, and otherwise the target
-temperature. A value outside the range is never sent: with none of the three available, the report
-is skipped.
+`always_report_temperature`) carries the first of these:
+
+1. The external sensor, if its value is in that range.
+2. TA − 0.5 °C, if the last plausible TA is under 10 minutes old.
+3. The last of those two, resent unchanged until a new one arrives.
+4. With no such reading since boot: the room temperature in the unit's status, taken once from a status that
+   came before the board's first `0x55` or `0x42` report. Later statuses don't change it.
+5. Otherwise nothing. The board keeps asking for TA, and warns after 60 s, because a u-series head raises E03
+   about three minutes without this report.
+
+The setpoint is never sent, and neither is a value outside the range. Each fallback logs one warning. The
+status is used only once because with DN `32` = 1 it follows the reports (+0.5 °C in heating), so sending it
+back would feed on itself. The one value saved at boot may still echo a report from before the reboot.
+Resending the last reading (step 3) has no time limit: the unit goes on with that temperature.
 
 ### Read E8 numbers (Normal and HM)
 
