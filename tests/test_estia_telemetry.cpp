@@ -6797,6 +6797,7 @@ static void hm_classic_reply_checks() {
 #include "test_ta_unit.h"
 #include "test_status_features.h"
 #include "test_report_fallback.h"
+#include "test_max_age.h"
 
 // The quiet time before a transmission counts from the last byte, not from the
 // last complete frame. Air handler bus, 2026-12-22 12:29:23: junk shifted the
@@ -6934,6 +6935,7 @@ int main() {
   status_test::action_checks();
   status_test::filter_reset_checks();
   report_test::checks();
+  max_age_test::checks();
   // What the board does is the same whichever framing it transmits in.
   test_hm_transmit_framing = true;
   hm_registration_checks();

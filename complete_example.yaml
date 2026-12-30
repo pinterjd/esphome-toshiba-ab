@@ -125,6 +125,9 @@ climate:
                                 # it can be any temperature sensor supported, including other HA sensors configured here
       interval: 1min            # default 5min if omitted. u-series wall heads need 60s or less: they
                                 # drop the value 153-183 s after the last report
+      # max_age: 15min          # optional: stop using the sensor after this long without a sign of life
+      # max_age_from: room_alive  # optional: a heartbeat sensor, needed for Home Assistant sources.
+                                # Test it in a steady room first: see "Stop using a dead sensor" in the README
 
     ## Regular remote temperature reports (TCC-Link/HM and TU2C).
     ## false: header address only; true: report from any assigned remote address.

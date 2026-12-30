@@ -1272,6 +1272,66 @@ void ToshibaAbClimate::remote_announce() {
   this->send_command(this->classic_announce_frame_());
 }
 
+// max_age. A sign of life is a publish of the sensor or, with max_age_from, a
+// change of that sensor's value. The first value after boot starts the clock
+// but proves nothing: Home Assistant sends its last state on every connection.
+void ToshibaAbClimate::watch_ext_temp_age_() {
+  if (this->ext_temp_max_age_ms_ == 0 || this->ext_temp_sensor_ == nullptr) return;
+  auto source = [this](float value) {
+    if (!std::isfinite(value)) return;
+    if (!this->ext_temp_clock_started_) {
+      this->ext_temp_start_clock_();
+    } else if (this->ext_temp_heartbeat_ == nullptr) {
+      this->ext_temp_sign_of_life_();
+    }
+  };
+  this->ext_temp_sensor_->add_on_state_callback(source);
+  if (this->ext_temp_sensor_->has_state()) source(this->ext_temp_sensor_->state);
+  if (this->ext_temp_heartbeat_ == nullptr) return;
+  this->ext_temp_heartbeat_->add_on_state_callback([this](float value) { this->ext_temp_heartbeat_value_(value); });
+  if (this->ext_temp_heartbeat_->has_state()) this->ext_temp_heartbeat_value_(this->ext_temp_heartbeat_->state);
+}
+
+void ToshibaAbClimate::ext_temp_start_clock_() {
+  this->ext_temp_clock_started_ = true;
+  this->ext_temp_life_ms_ = millis();
+}
+
+void ToshibaAbClimate::ext_temp_heartbeat_value_(float value) {
+  if (!std::isfinite(value)) return;
+  const bool changed = std::isfinite(this->ext_temp_heartbeat_last_) && value != this->ext_temp_heartbeat_last_;
+  this->ext_temp_heartbeat_last_ = value;
+  if (!this->ext_temp_clock_started_) {
+    this->ext_temp_start_clock_();
+  } else if (changed) {
+    this->ext_temp_sign_of_life_();
+  }
+}
+
+void ToshibaAbClimate::ext_temp_sign_of_life_() {
+  this->ext_temp_life_ms_ = millis();
+  if (!this->ext_temp_expired_) return;
+  this->ext_temp_expired_ = false;
+  ESP_LOGI(TAG, "External temperature sensor is alive again: using it");
+}
+
+// From the 1 s timer too: the expiry is latched, so millis() wrapping around
+// can't make an old value look new.
+void ToshibaAbClimate::ext_temp_age_tick_() {
+  if (!this->ext_temp_clock_started_ || this->ext_temp_expired_ ||
+      millis() - this->ext_temp_life_ms_ < this->ext_temp_max_age_ms_)
+    return;
+  this->ext_temp_expired_ = true;
+  ESP_LOGW(TAG, "External temperature sensor: no sign of life for %" PRIu32 " s, not using it",
+           this->ext_temp_max_age_ms_ / 1000);
+}
+
+float ToshibaAbClimate::ext_temp_value_() {
+  if (this->ext_temp_sensor_ == nullptr || !this->ext_temp_sensor_->has_state()) return NAN;
+  this->ext_temp_age_tick_();
+  return this->ext_temp_expired_ ? NAN : this->ext_temp_sensor_->state;
+}
+
 // What the periodic temperature report carries. In order:
 //   1. the external sensor,
 //   2. TA - 0.5, while the last accepted TA is under 10 minutes old,
@@ -1287,9 +1347,7 @@ void ToshibaAbClimate::remote_announce() {
 bool ToshibaAbClimate::select_report_temperature_(bool tu2c, float &temperature) {
   const float lo = this->intake_air_valid_min_, hi = this->intake_air_valid_max_;
   auto valid = [tu2c, lo, hi](float t) { return std::isfinite(t) && (tu2c || (t >= lo && t <= hi)); };
-  const float external = this->ext_temp_sensor_ != nullptr && this->ext_temp_sensor_->has_state()
-                             ? this->ext_temp_sensor_->state
-                             : NAN;
+  const float external = this->ext_temp_value_();
   const float ta = this->intake_air_temperature_ - 0.5f;
   ReportSource source = ReportSource::NOTHING;
   if (valid(external)) {
@@ -2593,6 +2651,9 @@ void ToshibaAbClimate::dump_config() {
   if (has_ext_temp) {
     ESP_LOGCONFIG(TAG, "    Sensor: %s", this->ext_temp_sensor_name_.c_str());
     ESP_LOGCONFIG(TAG, "    Interval: %" PRIu32 "ms", this->ext_temp_interval_ms_);
+    if (this->ext_temp_max_age_ms_ != 0)
+      ESP_LOGCONFIG(TAG, "    Max age: %" PRIu32 "s%s", this->ext_temp_max_age_ms_ / 1000,
+                    this->ext_temp_heartbeat_ != nullptr ? " (from max_age_from)" : "");
   }
   size_t sources[3] = {};
   for (const auto &ps : this->polled_sensors_) sources[static_cast<uint8_t>(ps.source)]++;
@@ -2809,9 +2870,7 @@ void ToshibaAbClimate::setup() {
 
   if (this->ext_temp_enabled_ && this->ext_temp_sensor_ && this->ext_temp_interval_ms_ > 0) {
     this->set_interval(this->ext_temp_interval_ms_, [this]() {
-      float t = NAN;
-      if (this->ext_temp_sensor_->has_state())
-        t = this->ext_temp_sensor_->state;
+      const float t = this->ext_temp_value_();
 
       if (std::isfinite(t) && t > -40.0f && t < 80.0f) {
         ESP_LOGV(TAG, "Using external temp: enqueuing temp %.1f°C", t);
@@ -2821,8 +2880,10 @@ void ToshibaAbClimate::setup() {
       }
     });
   }
+  this->watch_ext_temp_age_();
   this->set_interval(1000, [this]() {
     this->sensor_query_timeout_tick_();
+    this->ext_temp_age_tick_();
   if (this->setting_guard_applies_())
     this->setting_mode_tick_(millis());
 #ifdef USE_TOSHIBA_AB_FUNCTIONS

@@ -273,6 +273,68 @@ If these reports stop, a u-series wall head holds the last value and then goes b
 between 153 and 183 s after the last one, with no check code (tested in heat, classic framing; see
 [the test](docs/frame_formats.md#external-sensor-report-from-0x42-tested-2026-12-29)). Set
 `report_sensor_temp`'s `interval` to 60 s or less on these heads: the default of 5 min is too long.
+With `frame_format: hm`, `enforce_use: true` and an interval over 120 s, the config check warns.
+
+#### Stop using a dead sensor (`max_age`)
+
+A sensor from Home Assistant keeps its last value when the source freezes or the connection drops, and the
+board goes on reporting it. `max_age` limits that. It is off by default.
+
+```yaml
+    report_sensor_temp:
+      enforce_use: true
+      sensor: room_temp
+      interval: 60s
+      max_age: 15min
+      max_age_from: room_alive   # for a Home Assistant source; leave out for a sensor on the board
+```
+
+After `max_age` with no sign of life, the `0x42` reports stop, the regular temperature report treats the sensor as
+unavailable (see below), and the board logs one warning. A wall head then goes back to its own sensor 153 to
+183 s later (tested in heat only, not on a ducted unit). The next sign of life brings the sensor back.
+
+- **Without `max_age_from`**, every value the sensor publishes is a sign of life, unchanged ones included. That
+  suits a sensor wired to the board. Don't add a `delta` filter, which hides unchanged values.
+- **With `max_age_from`**, only a *change* of that sensor's value is one. Home Assistant sends nothing while a
+  value stays the same, so a steady room and a dead source look alike without a heartbeat.
+- **After a boot** the first value starts the clock. It doesn't prove anything: Home Assistant sends its last
+  state on every connection, from a dead source too.
+- **Not detected:** a stuck sensor that goes on reporting the same number.
+
+A heartbeat from the source's `last_reported`, in Home Assistant:
+
+```yaml
+template:
+  - triggers:
+      - trigger: time_pattern
+        minutes: "/1"
+    sensor:
+      - name: Room heartbeat
+        state: "{{ (as_timestamp(states.sensor.room_temperature.last_reported) // 60) % 100000 }}"
+```
+
+```yaml
+# ESPHome
+sensor:
+  - platform: homeassistant
+    id: room_alive
+    entity_id: sensor.room_heartbeat
+```
+
+The number is the minute of the last report, small enough to reach the board exactly.
+
+**Check this in a steady room first:** watch the heartbeat while the temperature holds still. Some integrations
+don't advance `last_reported` when a value repeats. **MQTT, including Zigbee2MQTT, is one:** Home Assistant's
+MQTT sensor writes its state only when the value changes, unless the entity has `force_update: true`
+(read from the Home Assistant source, not tried). There, use a `last_seen` sensor instead. In Zigbee2MQTT, turn
+on `advanced: last_seen` (`ISO_8601`), enable the device's "Last seen" entity, and use it in the template:
+
+```yaml
+        state: "{{ (as_timestamp(states('sensor.room_last_seen')) // 60) % 100000 }}"
+```
+
+Set `max_age` well above the longest time the source goes without reporting. Restarting Home Assistant may
+change the heartbeat once, which gives a dead source one more `max_age`. The templates have not been run.
 
 </details>
 
@@ -409,7 +471,7 @@ The first rejection in a row is logged at INFO with the code and raw value, and 
 The regular temperature report (`0x55`, sent by the header remote or with
 `always_report_temperature`) carries the first of these:
 
-1. The external sensor, if its value is in that range.
+1. The external sensor, if its value is in that range and not older than `max_age`.
 2. TA − 0.5 °C, if the last plausible TA is under 10 minutes old.
 3. The last of those two, resent unchanged until a new one arrives.
 4. With no such reading since boot: the room temperature in the unit's status, taken once from a status that

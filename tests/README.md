@@ -192,6 +192,10 @@ refusals (HM bus, no status yet, position out of range).
 mode change, defrost, and one question shared with `sensors:` and `watch:` entries. It also checks the
 `filter_reset:` frame's bytes, that a press sends it exactly three times, and each refusal.
 
+`max_age` checks (`tests/test_max_age.h`) cover expiry and recovery, a steady live source, a dead source after a
+reboot, `millis()` wrapping and the `0x42` reports through the real timers. `tests/test_report_sensor_config.py`
+checks its options and the interval warning.
+
 **Known failure `louvre-auto-6`.** A unit can report Auto as mode 6. `decode_status_mode()` reads that as Auto,
 but `decode_wall_mounted_louvre_()` keeps the 6, so `control_wall_mounted_louvre()` refuses every position while
 the unit is in Auto. Upstream main has the same bug (checked at `2dd5abe`). Boards on an HM bus can't hit it:
