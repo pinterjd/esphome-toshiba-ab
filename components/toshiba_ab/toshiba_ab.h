@@ -151,8 +151,8 @@ const uint8_t STATUS_DEFROST_MASK = 0x10;
 // flag on, the one that ended it was lost.
 static constexpr uint32_t DEFROST_TIMEOUT_MS = 10UL * 60UL * 1000UL;
 // 0x04: mode conflict: the requested mode differs from the outdoor unit's
-// current operating mode. Cool and dry wait in standby; fan-only keeps running.
-// Observed on a u-series VRF with heating priority: set about 20 s after
+// current operating mode. Cool and dry wait in standby; in fan-only the fan stops
+// while the system heats. Observed on a u-series VRF with heating priority: set about 20 s after
 // selecting cool or dry and about 30 s after selecting fan-only.
 const uint8_t STATUS_FLAG_MODE_CONFLICT = 0x04;
 // The half step in a TCC-Link/HM 11/4C command, beside the fan code. The status
@@ -331,7 +331,7 @@ void log_read_line(const char *tag, ReadSource source, uint16_t number, ReadStat
 // `scale: temperature` of an E8 entry: one byte, in °C.
 inline float e8_temperature(uint8_t raw) { return raw <= 160 ? raw / 2.0f - 24.0f : raw - 104.0f; }
 
-// action_from_unit: indoor E8 0x95, 1 running and 0 not (inferred).
+// action_from_unit: indoor E8 0x95, 1 running and 0 not (checked in heat).
 static constexpr uint8_t E8_RUNNING = 0x95;
 static constexpr uint32_t ACTION_ASK_INTERVAL_MS = 60000;
 static constexpr uint32_t ACTION_STALE_MS = 180000;
@@ -616,7 +616,7 @@ inline MonitorScale hm_monitor_default_scale(uint8_t id) {
     case 0x08:  // indoor PMV opening, pulses x1/10
     case 0xB5:  // instantaneous power, W x1/10
       return MonitorScale::MUL10;
-    case 0xB6:  // integrated energy, Wh x1/100
+    case 0xB6:  // energy used in the last full hour, Wh x1/100
       return MonitorScale::MUL100;
     // Read on a u-series VRF, no scaling defined (use `scale:` to change):
     case 0x6F:  // outdoor unit capacity, tons x10 (`scale: div10` gives tons)

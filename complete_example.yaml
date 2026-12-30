@@ -92,7 +92,7 @@ climate:
 
     # --- Optional read-only status entities (decoded from 0x1C/0x58 status) ---
     mode_conflict:              # On when the requested mode differs from the outdoor unit's current operating
-      name: "AC Mode Conflict"  # mode: cool and dry wait in standby, fan-only keeps running (observed on u-series VRF)
+      name: "AC Mode Conflict"  # mode: cool and dry wait in standby, the fan stops in fan-only (observed on u-series VRF)
     preheating:                 # On during pre-heat / defrost (hot start); the fan stops meanwhile
       name: "AC Pre-heating"
     louver_swing:               # Read-only: on while the louvre swings (position code 1)

@@ -2,7 +2,8 @@
 // the filter sign reset.
 //
 // Indoor E8 0x95 is asked every 60 s through the read queue: 1 running, 0 not.
-// That meaning is inferred from a few snapshots in heat and cool.
+// Checked in heat against call level and compressor speed; cooling is only a few
+// snapshots, dry and auto are unchecked (docs/frame_formats.md).
 #include "toshiba_ab.h"
 #include "esphome/core/log.h"
 
