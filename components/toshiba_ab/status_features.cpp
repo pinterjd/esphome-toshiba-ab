@@ -1,4 +1,5 @@
-// action_from_unit: the climate action from what the unit says it is doing.
+// action_from_unit: the climate action from what the unit says it is doing, and
+// the filter sign reset.
 //
 // Indoor E8 0x95 is asked every 60 s through the read queue: 1 running, 0 not.
 // That meaning is inferred from a few snapshots in heat and cool.
@@ -88,6 +89,50 @@ void __attribute__((noinline)) ToshibaAbClimate::action_tick_(uint32_t now) {
     this->running_next_ms_ = now + ACTION_ASK_INTERVAL_MS;
     this->enqueue_sensor_query_(E8_RUNNING, ReadSource::E8);
   }
+}
+
+// Captured from a wired remote at 0x40, which sends it three times:
+//   A0 00 10 07 00 00 40 00 FE 00 4B 42 FA
+std::vector<uint8_t> ToshibaAbClimate::hm_filter_reset_frame_() const {
+  std::vector<uint8_t> raw{0xA0, 0x00, OPCODE_PING, 0x07, 0x00, 0x00, this->remote_address_,
+                           0x00, 0xFE, 0x00, 0x4B};
+  const uint16_t crc = crc16_mcrf4xx(raw.data(), raw.size());
+  raw.push_back(crc >> 8);
+  raw.push_back(crc & 0xFF);
+  return raw;
+}
+
+// Only from the button: nothing calls this by itself, and nothing retries it.
+bool __attribute__((noinline)) ToshibaAbClimate::send_filter_reset() {
+  const std::vector<uint8_t> frame = this->hm_filter_reset_frame_();
+  const char *why = nullptr;
+  if (this->data_reader.frame_format() != FrameFormat::HM) {
+    why = "needs an HM bus";
+  } else if (this->read_only_) {
+    why = "read-only mode is on";
+  } else if (this->setting_guard_active_()) {
+    why = "setting mode is active";
+#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
+  } else if (this->scan_.active) {
+    why = "a scan or snapshot is running";
+#endif
+  } else if (this->is_initial_frame_send_block_active_(millis()) || !this->remote_address_available_ ||
+             this->awaiting_registration_()) {
+    why = "the board may not send yet";
+  } else {
+    for (auto queued = this->raw_write_queue_; !queued.empty(); queued.pop()) {
+      if (queued.front() == frame)
+        why = "the last press is still being sent";
+    }
+  }
+  if (why != nullptr) {
+    ESP_LOGW(TAG, "Filter reset not sent: %s", why);
+    return false;
+  }
+  // Not through enqueue_raw_frame_(), which drops a frame that is already queued.
+  for (int i = 0; i < 3; i++) this->raw_write_queue_.push(frame);
+  ESP_LOGI(TAG, "Filter reset queued, three times");
+  return true;
 }
 
 }  // namespace toshiba_ab

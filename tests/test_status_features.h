@@ -289,4 +289,61 @@ static void action_checks() {
   std::cout << "Climate action checks passed\n";
 }
 
+static std::vector<uint8_t> wire(const char *hex) { return hex_bytes(hex); }
+
+static size_t times_sent(const Board &board, const std::vector<uint8_t> &frame) {
+  size_t n = 0;
+  for (const auto &s : board.sent) n += s.wire == frame;
+  return n;
+}
+
+static void filter_reset_checks() {
+  const auto at_40 = wire("A0 00 10 07 00 00 40 00 FE 00 4B 42 FA");  // captured
+  const auto at_41 = wire("A0 00 10 07 00 00 41 00 FE 00 4B 49 BE");  // calculated
+  for (const uint8_t address : {0x40, 0x41}) {
+    const auto &frame = address == 0x40 ? at_40 : at_41;
+    Board board(0x00, address);
+    board.run(10000);
+    assert(times_sent(board, frame) == 0);  // never by itself
+    assert(board.send_filter_reset());
+    assert(!board.send_filter_reset());  // still being sent
+    board.run(60000);
+    assert(times_sent(board, frame) == 3);
+    assert(board.send_filter_reset());
+    board.run(60000);
+    assert(times_sent(board, frame) == 6);
+    assert(crc16_mcrf4xx(frame.data(), frame.size() - 2) == (frame[11] << 8 | frame[12]));
+  }
+  const std::function<void(Board &)> refusals[] = {
+      [](Board &b) { b.set_read_only(true); },
+      [](Board &b) { b.setting_guard_ = ToshibaAbClimate::SettingGuard::IN_SESSION; },
+      [](Board &b) { b.scan_.active = true; },
+      [](Board &b) { b.boot_millis_ = g_sim_ms; },  // listening after boot
+      [](Board &b) { b.remote_address_available_ = false; },
+      [](Board &b) {  // not registered yet
+        b.boot_millis_ = g_sim_ms - 50000;
+        b.announce_ack_received_ = false;
+      },
+  };
+  for (const auto &refuse : refusals) {
+    Board board;
+    refuse(board);
+    assert(!board.send_filter_reset() && board.raw_write_queue_.empty());
+  }
+  {
+    Board board(0x00, 0x41, FrameFormat::NORMAL);
+    assert(!board.send_filter_reset() && board.raw_write_queue_.empty());
+  }
+  // A frame queued under an address that turns out to be taken is not sent.
+  {
+    Board board(0x00, 0x40);
+    board.remote_address_auto_ = true;
+    assert(board.send_filter_reset());
+    board.handle_remote_address_collision_(0x40, "test");
+    board.run(100000);
+    assert(times_sent(board, at_40) == 0 && times_sent(board, at_41) == 0);
+  }
+  std::cout << "Filter reset checks passed\n";
+}
+
 }  // namespace status_test

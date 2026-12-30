@@ -1135,11 +1135,13 @@ void ToshibaAbClimate::handle_remote_address_collision_(uint8_t address, const c
   this->write_queue_ = {};
   this->last_unconfirmed_command_.reset();
   if (this->data_reader.frame_format() == FrameFormat::HM) {
-    // Our HM announce waits in the raw queue; other raw frames stay.
+    // Our HM announce and filter reset wait in the raw queue; other raw frames stay.
     const std::vector<uint8_t> announce = this->hm_announce_frame_();
+    const std::vector<uint8_t> filter_reset = this->hm_filter_reset_frame_();
     std::queue<std::vector<uint8_t>> retained;
     for (; !this->raw_write_queue_.empty(); this->raw_write_queue_.pop()) {
-      if (this->raw_write_queue_.front() != announce) retained.push(std::move(this->raw_write_queue_.front()));
+      const auto &front = this->raw_write_queue_.front();
+      if (front != announce && front != filter_reset) retained.push(std::move(this->raw_write_queue_.front()));
     }
     this->raw_write_queue_ = std::move(retained);
   }

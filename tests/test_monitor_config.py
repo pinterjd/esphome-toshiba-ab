@@ -201,6 +201,15 @@ with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
         except subprocess.CalledProcessError:
             continue
         raise AssertionError(f"action_from_unit accepted on {fmt}")
+    assert "ToshibaAbFilterResetButton" not in generate(temp, 70, {"frame_format": "hm"})
+    source = generate(temp, 71, {"frame_format": "hm", "filter_reset": {"name": "R"}})
+    assert "ToshibaAbFilterResetButton" in source and "send_filter_reset" not in source
+    for index, fmt in enumerate(("auto", "normal", "a0"), 72):
+        try:
+            generate(temp, index, {"frame_format": fmt, "filter_reset": {"name": "R"}})
+        except subprocess.CalledProcessError:
+            continue
+        raise AssertionError(f"filter_reset accepted on {fmt}")
     # Setpoint limits: absent emits nothing; °F values are converted; a range
     # that is backwards is an error; limits outside visual only warn.
     source = generate(temp, 30, {"frame_format": "hm"})

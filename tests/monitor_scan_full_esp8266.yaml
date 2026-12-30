@@ -38,6 +38,8 @@ climate:
     defrosting:
       name: Defrosting
     action_from_unit: true
+    filter_reset:
+      name: Reset Filter Sign
     monitor_scan:
       button: Scan Monitor Codes
       stop_button: Stop Monitor Scan

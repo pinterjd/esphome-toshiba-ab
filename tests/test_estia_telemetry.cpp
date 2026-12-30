@@ -6936,6 +6936,7 @@ int main() {
   ta_unit_checks();
   status_test::defrost_checks();
   status_test::action_checks();
+  status_test::filter_reset_checks();
   // What the board does is the same whichever framing it transmits in.
   test_hm_transmit_framing = true;
   hm_registration_checks();

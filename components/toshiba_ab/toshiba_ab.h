@@ -7,7 +7,7 @@
 #include "esphome/components/switch/switch.h"
 #include "esphome/components/text_sensor/text_sensor.h"
 #include "esphome/components/uart/uart.h"
-#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
+#if defined(USE_TOSHIBA_AB_MONITOR_SCAN) || defined(USE_TOSHIBA_AB_FILTER_RESET)
 #include "esphome/components/button/button.h"
 #endif
 #ifdef USE_TOSHIBA_AB_FUNCTIONS
@@ -1572,6 +1572,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void set_preheating_binary_sensor(binary_sensor::BinarySensor *sensor) { preheating_binary_sensor_ = sensor; }
   void set_defrosting_binary_sensor(binary_sensor::BinarySensor *sensor) { defrosting_binary_sensor_ = sensor; }
   void set_action_from_unit(bool on) { action_from_unit_ = on; }
+  // The filter_reset: button: the wired remote's filter sign reset (HM only).
+  bool send_filter_reset();
   void set_louver_swing_binary_sensor(binary_sensor::BinarySensor *sensor) { louver_swing_binary_sensor_ = sensor; }
   void set_louver_position_sensor(sensor::Sensor *sensor) { louver_position_sensor_ = sensor; }
   void set_fan_step_sensor(sensor::Sensor *sensor) { fan_step_sensor_ = sensor; }
@@ -1870,6 +1872,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
     return !announce_ack_received_ && millis() - boot_millis_ < INITIAL_FRAME_SEND_BLOCK_MILLIS * 2;
   }
   std::vector<uint8_t> hm_announce_frame_() const;
+  std::vector<uint8_t> hm_filter_reset_frame_() const;
   DataFrame classic_announce_frame_() const;
   void hm_announce_step_(uint32_t now);
   bool announce_waiting_(bool drop);
@@ -2843,6 +2846,17 @@ class ToshibaAbE8ScanButton : public button::Button {
   void press_action() override { climate_->start_e8_scan(source_); }
   ToshibaAbClimate *climate_;
   ReadSource source_;
+};
+#endif
+
+#ifdef USE_TOSHIBA_AB_FILTER_RESET
+class ToshibaAbFilterResetButton : public button::Button {
+ public:
+  explicit ToshibaAbFilterResetButton(ToshibaAbClimate *climate) : climate_(climate) {}
+
+ protected:
+  void press_action() override { climate_->send_filter_reset(); }
+  ToshibaAbClimate *climate_;
 };
 #endif
 

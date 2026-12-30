@@ -189,7 +189,8 @@ refusals (HM bus, no status yet, position out of range).
 
 `tests/test_status_features.h` checks `defrosting:` (0x1C only, unknown at boot, HM only) and
 `action_from_unit:` on the simulated bus: each E8 `95` answer, no answer, answers stopping and returning, a
-mode change, defrost, and one question shared with `sensors:` and `watch:` entries.
+mode change, defrost, and one question shared with `sensors:` and `watch:` entries. It also checks the
+`filter_reset:` frame's bytes, that a press sends it exactly three times, and each refusal.
 
 **Known failure `louvre-auto-6`.** A unit can report Auto as mode 6. `decode_status_mode()` reads that as Auto,
 but `decode_wall_mounted_louvre_()` keeps the 6, so `control_wall_mounted_louvre()` refuses every position while
