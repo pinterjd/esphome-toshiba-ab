@@ -501,7 +501,7 @@ nothing depends on the names. **Observed** is a capture, **inferred** is our rea
 | `17 … 80 00 EF 00 E8 00 00 00 47` | — | Observed 2026-12-22, sent once on opening the Monitor screen. The reply was `… E8 00 00 00 43` while the screen showed 49 °F outdoors. It is the outdoor temperature, one byte, raw / 2 − 24 °C: `43` is 9.5 °C (49.1 °F). Captured again 2026-12-28 on the wall-head bus: `38` is 4 °C (39.2 °F) while the screen showed 39 °F. See [E8 temperatures](#e8-temperatures). |
 | `15/08`, `15/0B` | — | Observed 2026-12-22, Model information screen: indoor model name and serial. Both were blank on this air handler: 16 × `20` and 16 × `FF`, each followed by `07 D0`. A wall head's `15/0B` returned an ASCII serial followed by `05 78`. These two bytes equal monitor code `FB` on the same unit (2000 and 1400); what they mean is unknown. The outdoor versions use `17 … 80 00 EF 00 08` and `… 0B` and return ASCII. |
 | `10/62` to `0xF2` ×3 | — | Observed 2026-12-22, on changing the AWSU52's header/follower setting. The master then sent the `15/08` probe (see [Remote address selection](#remote-address-selection)). |
-| `00 FE 10 02 80 8A E6` (classic, master) | VERBOSE `PING/ALIVE (classic frame on an HM bus)` | Observed after a re-init. Was a DEBUG line. |
+| `00 FE 10 02 80 8A E6` (classic, master) | VERBOSE `PING/ALIVE (classic frame on an HM bus)` | Observed after a re-init, and in answer to a classic announce (`xx F0 15 02`). Was a DEBUG line. |
 
 Which actions start a session (the stopped units re-initialise and come back off) and which don't:
 

@@ -484,6 +484,43 @@ static void boot_check_code_checks() {
   }
 }
 
+// ---- real traffic with classic pings on an HM bus ----
+
+struct Logged {
+  uint32_t ms;
+  const char *wire;
+};
+static const Logged REPLAY[] = {
+#include "detect_replay.inc"
+};
+
+// HM units send these pings on the wire.
+// The board starts `from` ms into the log. The head answers classic announces
+// with classic pings (20:53:46 and 20:53:51), A0 00 frames between them.
+static void replay_checks() {
+  // The whole window; just before the first classic ping; just before the second.
+  for (const uint32_t from : {0u, 6520u, 11580u}) {
+    bus_sim::SchedulerScope scope;
+    DetectBoard board;
+    size_t classic_pings = 0;
+    for (const auto &frame : REPLAY) {
+      if (frame.ms < from) continue;
+      const auto wire = bytes_of(frame.wire);
+      classic_pings += wire == bytes_of("03 FE 10 02 80 8A E5");
+      board.at(frame.ms - from, [&board, wire]() { board.transmit(wire); });
+    }
+    assert(classic_pings == (from == 11580u ? 1 : 2));
+    board.start();
+    bool classic = false;
+    while (board.elapsed() < 17000 - from) {
+      board.step();
+      classic |= board.frame_format_confirmed_ && board.format() == FrameFormat::NORMAL;
+    }
+    assert(!classic && board.bus_is_hm_8e1() && board.master_address_ == 0x03 && board.master_address_confirmed_);
+    assert(board.writes.empty());
+  }
+}
+
 // For a YAML lambda that sets the bus when detection has not.
 static void force_checks() {
   bus_sim::SchedulerScope scope;
@@ -521,6 +558,7 @@ static void checks() {
   trial_checks();
   force_checks();
   boot_check_code_checks();
+  replay_checks();
 }
 
 }  // namespace detect_test

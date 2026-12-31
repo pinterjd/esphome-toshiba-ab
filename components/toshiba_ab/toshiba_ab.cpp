@@ -3482,7 +3482,8 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
       switch (frame->opcode1) {
         case OPCODE_PING: {
         if (this->is_hm_variant() && !frame->is_hm_wrapped()) {
-          // Short classic keepalives (00 FE 10 02 80 8A) after a re-init.
+          // Short classic keepalives (00 FE 10 02 80 8A), sent in answer to a
+          // classic announce.
           ESP_LOGV(TAG, "PING/ALIVE (classic frame on an HM bus): %s", frame_to_hex_string(frame).c_str());
         } else {
           log_data_frame("PING/ALIVE", frame);
