@@ -79,16 +79,23 @@ struct Board : SendUnit {
     return uart.writes.back();
   }
   // Through this unit's own reader, as loop() does.
+  // Byte by byte as loop(): the detection may take a whole frame, and until the
+  // format is known the reader sees an HM frame one byte short.
   void hear(const char *wire) {
-    const auto bytes = hex_bytes(wire);
-    size_t used = 0;
-    while (used < bytes.size()) {
-      watch_auto_frame_format_byte_(bytes[used]);
-      if (data_reader.put(bytes[used++])) break;
+    bool complete = false;
+    for (const uint8_t byte : hex_bytes(wire)) {
+      if (watch_auto_frame_format_byte_(byte)) {
+        complete = true;
+      } else if (data_reader.put(byte)) {
+        complete = true;
+        const DataFrame f = data_reader.frame;
+        assert(receive_data_frame(&f));
+      } else {
+        continue;
+      }
+      data_reader.reset(false);
     }
-    assert(used == bytes.size() || frame_format_auto_);
-    const DataFrame f = data_reader.frame;
-    assert(receive_data_frame(&f));
+    assert(complete);
     data_reader.reset(false);
   }
   void hear(const DataFrame &f) { assert(receive_data_frame(&f)); }

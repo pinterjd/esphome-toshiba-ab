@@ -277,9 +277,10 @@ void ToshibaAbClimate::confirm_frame_format_(FrameFormat format, const char *rea
   ESP_LOGI(TAG, "Auto-detected frame_format=%s (%s)", fmt, reason != nullptr ? reason : "confirmed frame");
 }
 
-void ToshibaAbClimate::watch_auto_frame_format_byte_(uint8_t byte) {
-  if (!this->should_auto_detect_frame_format_()) {
-    return;
+// Returns true when the byte completed a frame that has been handled here.
+bool ToshibaAbClimate::watch_auto_frame_format_byte_(uint8_t byte) {
+  if (!this->should_auto_detect_frame_format_() && !this->hm_auto_detected_) {
+    return false;
   }
 
   constexpr uint32_t AUTO_A0_BYTE_TIMEOUT_MS = 50;
@@ -301,12 +302,12 @@ void ToshibaAbClimate::watch_auto_frame_format_byte_(uint8_t byte) {
         this->auto_a0_last_byte_ms_ = millis();
       }
       this->auto_a0_prefix_match_ = 0;
-      return;
+      return false;
     }
     if (byte == 0xA0) {
       this->auto_a0_prefix_match_ = 1;
     }
-    return;
+    return false;
   }
 
   this->auto_a0_last_byte_ms_ = millis();
@@ -314,7 +315,7 @@ void ToshibaAbClimate::watch_auto_frame_format_byte_(uint8_t byte) {
     this->auto_a0_collecting_ = false;
     this->auto_a0_index_ = 0;
     this->auto_a0_expected_total_ = 0;
-    return;
+    return false;
   }
 
   this->auto_a0_buffer_[this->auto_a0_index_++] = byte;
@@ -325,9 +326,11 @@ void ToshibaAbClimate::watch_auto_frame_format_byte_(uint8_t byte) {
       this->auto_a0_collecting_ = false;
       this->auto_a0_index_ = 0;
       this->auto_a0_expected_total_ = 0;
-      return;
+      return false;
     }
   }
+
+  bool handled = false;
 
   if (this->auto_a0_expected_total_ > 0 && this->auto_a0_index_ >= this->auto_a0_expected_total_) {
     DataFrame candidate{};
@@ -337,18 +340,29 @@ void ToshibaAbClimate::watch_auto_frame_format_byte_(uint8_t byte) {
     }
     candidate.set_estia(true);
     candidate.set_estia_len(this->auto_a0_buffer_[3]);
-    const uint16_t src = (stored > 4) ? ((candidate.raw[3] << 8) | candidate.raw[4]) : 0;
-    // An A0:00 frame with a good CRC-16, from anyone: this may be an HM bus, so
-    // no classic announce until it is known (see registration_tick_()). Checked
-    // here because the reader, still reading classic, stops a byte short.
-    if (stored >= 10 && candidate.validate_estia_crc()) this->hm_frame_seen_ = true;
-    if (candidate.validate_estia_crc() && src == 0x0800) {
-      this->confirm_frame_format_(FrameFormat::A0, "valid A0 frame from master");
-    }
+    const uint16_t total = this->auto_a0_expected_total_;
     this->auto_a0_collecting_ = false;
     this->auto_a0_index_ = 0;
     this->auto_a0_expected_total_ = 0;
+    if (!candidate.validate_estia_crc()) return false;
+    // An A0:00 frame with a good CRC-16, from anyone: this may be an HM bus, so
+    // no classic announce until it is known (see registration_tick_()).
+    if (total >= 12) this->hm_frame_seen_ = true;
+
+    if (this->hm_auto_detected_) {
+      if (is_a0_status_(this->auto_a0_buffer_, total, this->master_address_)) this->switch_hm_to_a0_();
+      return false;
+    }
+    if (total <= DATA_FRAME_MAX_SIZE) {
+      DataFrame wire{};
+      std::copy(this->auto_a0_buffer_, this->auto_a0_buffer_ + total, wire.raw);
+      handled = this->auto_detect_hm_frame_(wire, total);
+    }
+    if (!handled && is_a0_status_(this->auto_a0_buffer_, total, 0x00)) {
+      this->confirm_frame_format_(FrameFormat::A0, "A0 status from master");
+    }
   }
+  return handled;
 }
 
 bool ToshibaAbClimate::is_hm_wire_frame_from_master_(const DataFrame *frame) const {
@@ -366,16 +380,60 @@ bool ToshibaAbClimate::is_hm_wire_frame_from_master_(const DataFrame *frame) con
   return this->master_address_auto_ && this->master_address_ == 0x00 && src == 0x00;
 }
 
-bool ToshibaAbClimate::maybe_auto_detect_hm_frame_(DataFrame *frame) {
-  if (!this->should_auto_detect_frame_format_() || !this->is_hm_wire_frame_from_master_(frame)) {
-    return false;
-  }
-  const uint8_t detected_master = frame->raw[6];
-  this->confirm_frame_format_(FrameFormat::HM, "valid HM frame from master");
-  if (this->master_address_auto_ && detected_master != this->master_address_) {
-    this->master_address_ = detected_master;
-  }
-  return DataFrameReader::canonicalize_hm_frame(frame, frame->size());
+// The master's own HM keep-alive, as converted: broadcast, mode 0x80, opcode 0x8A.
+bool ToshibaAbClimate::is_hm_master_ping_(const DataFrame *frame) const {
+  return frame->hm_crc16_checked() && frame->opcode1 == OPCODE_PING && frame->dest == 0xFE &&
+         frame->data_length == 2 && frame->data[0] == 0x80 && frame->data[1] == OPCODE2_READ_ALIVE;
+}
+
+// wire holds a whole A0:00 frame whose CRC-16 matched. Confirms HM, and takes the
+// frame as received, if it is from the master. A ping may name a master that is
+// not at 0x00 while the address is still automatic and unconfirmed.
+bool ToshibaAbClimate::auto_detect_hm_frame_(const DataFrame &wire, uint16_t total) {
+  DataFrame frame = wire;
+  const uint16_t crc = (wire.raw[total - 2] << 8) | wire.raw[total - 1];
+  frame.set_hm_crc16(crc, crc);
+  if (!DataFrameReader::canonicalize_hm_frame(&frame, total)) return false;
+
+  const bool from_ping = this->master_address_auto_ && !this->master_address_confirmed_ && frame.source != 0x00 &&
+                         this->is_hm_master_ping_(&frame);
+  if (!from_ping && !this->is_hm_wire_frame_from_master_(&wire)) return false;
+
+  this->confirm_frame_format_(FrameFormat::HM, from_ping ? "HM ping" : "valid HM frame from master");
+  if (this->master_address_auto_ && !this->master_address_confirmed_) this->master_address_ = frame.source;
+  this->hm_auto_detected_ = true;
+  this->last_received_frame_millis_ = millis();
+  this->receive_data_frame(&frame);
+  return true;
+}
+
+// An Estia R32 heat pump's status: 58 or 1C from the master, data type 03 C6. No
+// other type counts: HM units send 95 and 98 with arbitrary bytes there. Byte
+// offsets on the wire: 2 type, 5-6 source (mode 08, address), 9-10 data type.
+bool ToshibaAbClimate::is_a0_status_(const uint8_t *wire, uint16_t total, uint8_t master) {
+  return total >= 13 && (wire[2] == 0x58 || wire[2] == 0x1C) && wire[5] == 0x08 && wire[6] == master &&
+         wire[9] == 0x03 && wire[10] == 0xC6;
+}
+
+// An R32 ping is the same bytes as an HM one, so HM was detected by mistake.
+void ToshibaAbClimate::switch_hm_to_a0_() {
+  ESP_LOGW(TAG, "Master 0x%02X sent an A0 status (03 C6): this bus is not HM. Switching to frame_format=a0",
+           this->master_address_);
+  this->hm_auto_detected_ = false;
+  this->last_master_keepalive_ms_.reset();
+  this->data_reader.set_frame_format(FrameFormat::A0);
+  this->estia_master_address_ = 0x0800 | this->master_address_;
+  this->estia_source_address_ = this->remote_address_;
+  // Nothing queued for the HM bus may go out on this one.
+  this->write_queue_ = {};
+  this->raw_write_queue_ = {};
+  this->last_unconfirmed_command_.reset();
+  this->last_unconfirmed_command_attempts_ = 0;
+  this->pending_head_ = 0;
+  this->pending_count_ = 0;
+  this->sensor_query_outstanding_ = false;
+  this->remote_reannounce_pending_ = false;
+  this->restart_announce_rounds_();
 }
 
 bool ToshibaAbClimate::has_bus_quiet_time_elapsed_(uint32_t now) const {
@@ -3360,6 +3418,12 @@ void ToshibaAbClimate::invalidate_estia_first_gen_fault_() {
 }
 
 void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
+  // The unit's own HM ping names it: an HM indoor unit need not be at 0x00.
+  if (this->master_address_auto_ && !this->master_address_confirmed_ && frame->source != this->master_address_ &&
+      this->is_hm_master_ping_(frame)) {
+    ESP_LOGI(TAG, "HM ping from 0x%02X: using it as the master address", frame->source);
+    this->master_address_ = frame->source;
+  }
   this->observe_setting_session_(frame);
   // "Busy" answer to our announce (80 A3 00 0D), seen shortly after the unit
   // powers up. It does not register; the next tick announces again.
@@ -4403,12 +4467,10 @@ bool ToshibaAbClimate::receive_data_frame(const struct DataFrame *frame) {
       return false;
     }
   }
-  DataFrame auto_detected_frame{};
-  if (this->should_auto_detect_frame_format_() && this->is_hm_wire_frame_from_master_(frame)) {
-    auto_detected_frame = *frame;
-    if (this->maybe_auto_detect_hm_frame_(&auto_detected_frame)) {
-      frame = &auto_detected_frame;
-    }
+  // Until the format is known, an A0:00 frame is read as classic, one byte short
+  // of its CRC-16. watch_auto_frame_format_byte_() checks it whole.
+  if (this->should_auto_detect_frame_format_() && !frame->is_tu2c() && frame->raw[0] == 0xA0 && frame->raw[1] == 0x00) {
+    return true;
   }
 
   // HM A0:00-wrapped frames: the reader checked the wire CRC-16 trailer
@@ -4949,7 +5011,7 @@ void ToshibaAbClimate::loop() {
         continue;  // wait until can read packet
       }
 
-      this->watch_auto_frame_format_byte_(static_cast<uint8_t>(byte));
+      if (this->watch_auto_frame_format_byte_(static_cast<uint8_t>(byte))) break;
 
       if (data_reader.put(byte)) {
         // packet complete
