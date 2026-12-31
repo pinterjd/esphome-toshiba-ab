@@ -220,7 +220,8 @@ Leave it at the default, which works on every system we've tested; HM units acce
 the stronger CRC-16 check. It needs `frame_format: hm` (not `auto`). `hm` is confirmed on a wall head
 (MMK-UB0071HP-UL, [test details](docs/frame_formats.md#hm-framing-on-a-wall-head)), not yet on a ducted
 air handler. The external sensor's report (`report_sensor_temp`, from address `0x42`) follows this
-setting too, but its HM form is calculated, not captured, and is untested on a unit. Raw frames go out
+setting too. A wall head acknowledged its HM form, but the test didn't show that the head used the value
+([details](docs/frame_formats.md#external-sensor-report-from-0x42-tested-2026-12-29)). Raw frames go out
 exactly as you write them.
 
 ### Minimal ESPHome configuration
@@ -276,6 +277,9 @@ report, which fits one timer of about 180 s (inferred; tested in heat, classic f
 `report_sensor_temp`'s `interval` to 60 s or less on these heads: the default of 5 min is too long.
 With `frame_format: hm`, `enforce_use: true` and an interval over 120 s, the config check warns.
 
+A ducted unit with DN `32` = 1 also uses the value in heat, and went back to the wired remote's reading within 53 s
+of the last report (one test). Starting and stopping its heat from this value wasn't tested.
+
 #### The sensor must be in °C
 
 The board takes the sensor's number as °C. Home Assistant sends the number in whatever unit the entity shows,
@@ -311,8 +315,9 @@ board goes on reporting it. `max_age` limits that. It is off by default.
 
 After `max_age` with no sign of life, the `0x42` reports stop, the regular temperature report treats the sensor as
 unavailable (see below), and the board logs one warning. A wall head then goes back to its own sensor about
-180 s after the last report (inferred from 153-183 s and 177-207 s in two tests; heat only, not on a ducted
-unit). The next sign of life brings the sensor back.
+180 s after the last report (inferred from 153-183 s and 177-207 s in two tests; heat only). A ducted unit with
+DN `32` = 1 goes back to the wired remote's reading, within 53 s in one test. The next sign of life brings the
+sensor back.
 
 - **Without `max_age_from`**, every value the sensor publishes is a sign of life, unchanged ones included. That
   suits a sensor wired to the board. Don't add a `delta` filter, which hides unchanged values.

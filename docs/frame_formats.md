@@ -587,8 +587,8 @@ in [HM framing](#hm-framing-on-a-wall-head).
 - **Same bytes as the wired remote:** power off and on, and energy saving on and off, were
   byte-identical to the AWSU52's frames.
 
-**Not yet tested on hardware:** HM framing on the ducted air handler or for the external sensor report
-(`0x42`), the refused choices, the louver select following an IR remote, and cool, dry and fan-only
+**Not yet tested on hardware:** HM framing on the ducted air handler, whether a unit uses the value of an HM
+external sensor report (`0x42`; a wall head [acknowledges it](#external-sensor-report-from-0x42-tested-2026-12-29)), the refused choices, the louver select following an IR remote, and cool, dry and fan-only
 modes.
 
 #### Easy DN menu
@@ -1123,7 +1123,39 @@ check code, defrost or mode conflict.
   `E8 95` stayed 0, yet TC1 rose from 22 to 48 °C, the intake (monitor `02`) from 22.2 to 24.4 °C and the `0x58`
   room temperature from 21.0 to 23.0 °C. The indoor fan read 0 rpm from 21:38:22 until 21:41:53, then about
   500 rpm.
-- **Not tested:** cooling, HM framing of this report, or a ducted unit.
+- **Not tested:** cooling.
+
+**In HM framing on the wall head** (2026-12-30, `hm_transmit_framing: hm`, setpoint 15.5 °C, DN `32` = 0), 20 °C
+every 30 s:
+
+```text
+A0 00 11 09 00 00 42 08 03 00 89 6E 46 A6 60  ->  A0 00 18 09 00 08 03 00 42 00 A1 00 89 D5 4D
+```
+
+- **Captured:** all 8 reports of the judged run were acknowledged.
+- **Not shown that the head used the value.** The `0x58` room temperature read 20.5 °C (20 + 0.5), but the head's
+  own reading was about the same: at the same intake, 22.2 °C, it was 21.0 °C just before the first report and
+  20.5 °C later that morning with no `0x42` report.
+- **So this run doesn't time the fallback either.** The head's own sensor was already near 20.5 °C when the
+  reports stopped. The room temperature stayed there until the first status after the intake rose, 222 s after
+  the last report.
+- A test of HM framing needs a value well away from the head's own reading.
+
+**On the ducted air handler** (master `0x00`, DN `32` = 1, classic framing, heat, setpoint 18 °C, 2026-12-30),
+with the wired remote still reporting 22.0 °C, sent every 30 s:
+
+```text
+42 00 11 04 08 89 76 46 E6  (24.0 °C)  9 reports  ->  00 42 18 04 80 A1 00 89 F6
+42 00 11 04 08 89 7C 46 EC  (27.0 °C)  10 reports  ->  acknowledged
+```
+
+- The `0x58` room temperature went from 22.5 to 24.5 °C 49 s after the first report of 24 °C, and to 27.5 °C
+  31 s after the first of 27 °C: the value plus 0.5 °C. It stayed there while the wired remote's reports went
+  on.
+- **It went back to the wired remote's reading** (22.5 °C) within 53 s of the last `0x42` report, much sooner
+  than a wall head. **Inferred:** it takes the remote's next report. One test.
+- **Not tested:** whether the ducted unit starts and stops heating on this value (both values were above the
+  setpoint, and call level stayed 0), cooling, or HM framing.
 
 ### Behaviour observed on a running system (2026-12-20)
 
