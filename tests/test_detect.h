@@ -490,34 +490,98 @@ struct Logged {
   uint32_t ms;
   const char *wire;
 };
-static const Logged REPLAY[] = {
 #include "detect_replay.inc"
-};
 
-// HM units send these pings on the wire.
-// The board starts `from` ms into the log. The head answers classic announces
-// with classic pings (20:53:46 and 20:53:51), A0 00 frames between them.
+// A board that starts `from` ms into a window of the log, run to `until`. It
+// must never take the bus for classic.
+template<size_t N>
+static void replay(DetectBoard &board, const Logged (&log)[N], uint32_t from, uint32_t until) {
+  for (const auto &frame : log) {
+    if (frame.ms < from) continue;
+    const auto wire = bytes_of(frame.wire);
+    board.at(frame.ms - from, [&board, wire]() { board.transmit(wire); });
+  }
+  board.start();
+  while (board.elapsed() < until - from) {
+    board.step();
+    assert(!(board.frame_format_confirmed_ && board.format() == FrameFormat::NORMAL));
+  }
+}
+
+// HM units answer classic announces (xx F0 15 02) with classic pings, on the
+// wire.
 static void replay_checks() {
-  // The whole window; just before the first classic ping; just before the second.
+  // The wall head on 2026-12-28, A0 00 frames between its classic pings: the
+  // whole window; just before the first classic ping; just before the second.
   for (const uint32_t from : {0u, 6520u, 11580u}) {
     bus_sim::SchedulerScope scope;
     DetectBoard board;
-    size_t classic_pings = 0;
-    for (const auto &frame : REPLAY) {
-      if (frame.ms < from) continue;
-      const auto wire = bytes_of(frame.wire);
-      classic_pings += wire == bytes_of("03 FE 10 02 80 8A E5");
-      board.at(frame.ms - from, [&board, wire]() { board.transmit(wire); });
-    }
-    assert(classic_pings == (from == 11580u ? 1 : 2));
-    board.start();
-    bool classic = false;
-    while (board.elapsed() < 17000 - from) {
-      board.step();
-      classic |= board.frame_format_confirmed_ && board.format() == FrameFormat::NORMAL;
-    }
-    assert(!classic && board.bus_is_hm_8e1() && board.master_address_ == 0x03 && board.master_address_confirmed_);
+    replay(board, BED_1228, from, 17000);
+    assert(board.bus_is_hm_8e1() && board.master_address_ == 0x03 && board.master_address_confirmed_);
     assert(board.writes.empty());
+  }
+  // The power cut of 2026-12-22 on the air handler's bus: the AWSU52 boots and
+  // announces classic (7.3-8.8 s), the unit answers with a classic ping
+  // (10.7 s). From the start, before and between the announces, around the ping.
+  for (const uint32_t from : {0u, 7200u, 8500u, 10700u, 10800u}) {
+    bus_sim::SchedulerScope scope;
+    DetectBoard board;
+    replay(board, CUT_1222, from, 30000);
+    assert(board.bus_is_hm_8e1() && board.master_address_ == 0x00);
+    assert(board.writes.empty());
+  }
+  // Pairs with no A0 00 frame between them, an announce before the second: from
+  // the start of the window, and from just before the first ping.
+  const auto pairs = [](const auto &log, uint32_t first_ping, uint32_t until) {
+    for (const uint32_t from : {0u, first_ping - 50}) {
+      bus_sim::SchedulerScope scope;
+      DetectBoard board;
+      replay(board, log, from, until);
+    }
+  };
+  pairs(AH_1220A, 5904, 25000);
+  pairs(AH_1220B, 1112, 21000);
+  pairs(BED_1222, 1427, 7000);
+  pairs(BED_1223, 1807, 7000);
+}
+
+// A real classic unit: its own pings have no announce before them. One remote
+// announcing at boot costs only the pings in the next 8 s.
+static void classic_announce_checks() {
+  const auto ping = bytes_of("00 FE 10 02 80 8A E6");
+  const auto announce = bytes_of("40 F0 15 02 00 0D AA");
+  {
+    bus_sim::SchedulerScope scope;
+    DetectBoard board;
+    board.at(500, [&board, announce]() { board.transmit(announce); });
+    board.every(ping, 1000, 5000, 60000);
+    board.start();
+    board.run(10500);  // the pings at 1 s and 6 s are not counted
+    assert(!board.frame_format_confirmed_ && board.detect_.classic_pings == 0);
+    board.run(6000);  // those at 11 s and 16 s are
+    assert(board.format() == FrameFormat::NORMAL && board.frame_format_confirmed_ && board.master_address_ == 0x00);
+  }
+  {
+    // An ignored ping neither counts nor clears the one before it.
+    bus_sim::SchedulerScope scope;
+    DetectBoard board;
+    for (const uint32_t t : {1000u, 6000u, 12000u}) board.at(t, [&board, ping]() { board.transmit(ping); });
+    board.at(3000, [&board, announce]() { board.transmit(announce); });
+    board.start();
+    board.run(8000);
+    assert(!board.frame_format_confirmed_ && board.detect_.classic_pings == 1);
+    board.run(5000);
+    assert(board.format() == FrameFormat::NORMAL && board.frame_format_confirmed_);
+  }
+  {
+    // A unit that powers up late, while the board announces classic itself:
+    // its echoes hold the pings off until the announces stop.
+    bus_sim::SchedulerScope scope;
+    DetectBoard board;
+    board.every(ping, 50000, 5000, 150000);
+    board.start();
+    board.run(120000);
+    assert(board.format() == FrameFormat::NORMAL && board.frame_format_confirmed_ && board.master_address_ == 0x00);
   }
 }
 
@@ -559,6 +623,7 @@ static void checks() {
   force_checks();
   boot_check_code_checks();
   replay_checks();
+  classic_announce_checks();
 }
 
 }  // namespace detect_test

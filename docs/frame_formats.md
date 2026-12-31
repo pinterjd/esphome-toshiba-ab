@@ -26,7 +26,8 @@ the hardware UART (RX on GPIO13 or GPIO3), the board works out parity, format an
   for `A0 00` and classic frames (8E1 heard as 8N1).
 - The indoor unit's ping then names the format and its address: TU2C `90 FF FF 00 3A`, first-generation Estia
   `70 60 00 00 3A`, HM and A0 their `A0 00` ping (an R32 status then switches to A0), classic `xx FE 10 02 80 8A`
-  twice with no `A0 00` frame between.
+  twice with no `A0 00` frame between (a ping within 8 s of a classic announce, `xx F0 15 02`, isn't counted: HM
+  units answer one with a classic ping).
 - Errors with no good frame for 15 s: it tries 8E1. Nothing settled after 40 s: it sends as without detection
   (8N1, classic) and goes on listening. Once settled, only HM to A0 changes, until the next restart.
 

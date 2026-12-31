@@ -2022,6 +2022,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
     uint8_t classic_source{0};
     DetectFamily family{DetectFamily::NONE};
     uint32_t last_byte_ms{0};
+    bool announced{false};  // a classic announce was heard, at announce_ms
+    uint32_t announce_ms{0};
   } detect_;
   bool full_detect_{false};
   bool detect_confirming_{false};

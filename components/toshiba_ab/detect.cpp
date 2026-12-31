@@ -24,6 +24,8 @@ static constexpr uint32_t DETECT_GAP_MS = 30;
 // Errors but no good frame for this long: try 8E1.
 static constexpr uint32_t DETECT_TRY_EVEN_AFTER_MS = 15000;
 static constexpr uint8_t DETECT_TRY_EVEN_ERRORS = 5;
+// The logged answers came within 5.7 s of the announce.
+static constexpr uint32_t DETECT_ANNOUNCE_ANSWER_MS = 8000;
 
 static const char *format_name(FrameFormat format) {
   switch (format) {
@@ -176,6 +178,12 @@ bool __attribute__((noinline)) ToshibaAbClimate::detect_frame_(DetectFamily kind
   DetectState &d = this->detect_;
   const uint8_t *wire = d.buf;
   const uint8_t source = kind == DetectFamily::HM ? wire[6] : kind == DetectFamily::WRAPPED ? wire[3] : wire[0];
+  // An HM unit answers a classic announce (xx F0 15 02) with a classic ping.
+  // Noted for any sender, our own echo too, and whatever the error flag says.
+  if (kind == DetectFamily::CLASSIC && wire[1] == 0xF0 && wire[2] == 0x15 && wire[3] == 0x02) {
+    d.announced = true;
+    d.announce_ms = millis();
+  }
   // Our own frames, echoed back, say nothing about the bus.
   if (this->detect_sent_ && source == this->remote_address_) return false;
 
@@ -235,6 +243,11 @@ bool __attribute__((noinline)) ToshibaAbClimate::detect_frame_(DetectFamily kind
                          (this->master_address_auto_ ? source < TOSHIBA_REMOTE_DEFAULT
                                                      : source == this->master_address_);
   if (!unit_ping) return false;
+  // Such an answer neither counts nor clears the count.
+  if (d.announced && millis() - d.announce_ms < DETECT_ANNOUNCE_ANSWER_MS) {
+    ESP_LOGD(TAG, "Classic ping from 0x%02X not counted: it follows a classic announce", source);
+    return false;
+  }
   if (d.classic_pings == 0 || d.classic_source != source) {
     d.classic_source = source;
     d.classic_pings = 1;
