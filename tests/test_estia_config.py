@@ -118,7 +118,7 @@ with tempfile.TemporaryDirectory(prefix="estia-config-", dir=work) as temp:
             assert source.count(f"set_{option}(") == (1 if framing == "estia" else 0)
         if framing == "estia":
             assert '"Toshiba Fault Code"' in source and '"Toshiba Fault Active"' in source
-        elif framing == "hm":
+        elif framing in ("hm", "auto"):
             # Allowed, never created by default.
             config["climate"][0]["fault_code"] = {"name": "Head Check Code", "id": "hm_check_code"}
             config["climate"][0]["fault_active"] = {"name": "Head Fault", "id": "hm_fault"}
@@ -162,8 +162,8 @@ with tempfile.TemporaryDirectory(prefix="estia-config-", dir=work) as temp:
     for framing, explicit, expected in [
         ("tu2c", None, 5), ("u", None, 5), ("wrapped", None, 5),
         ("tu2c", 3, 3), ("tu2c", 5, 5), ("normal", None, 3),
-        ("auto", None, 3), ("hm", None, 3), ("a0", None, 3), ("estia", None, 3),
-        ("normal", 3, 3), ("normal", 5, None), ("auto", 5, None),
+        ("auto", None, 0), ("hm", None, 3), ("a0", None, 3), ("estia", None, 3),
+        ("normal", 3, 3), ("normal", 5, None), ("auto", 5, 5),
         ("hm", 5, 5), ("a0", 5, None), ("estia", 5, None), ("tu2c", 4, None),
     ]:
         entity = {"platform": "toshiba_ab", "name": "Fan test", "frame_format": framing}
@@ -181,5 +181,8 @@ with tempfile.TemporaryDirectory(prefix="estia-config-", dir=work) as temp:
         else:
             assert result.returncode == 0, result.stderr
             source = (build / "src/main.cpp").read_text()
-            assert f"set_fan_levels({expected})" in source, (framing, explicit)
+            if expected:
+                assert f"set_fan_levels({expected})" in source, (framing, explicit)
+            else:  # auto: the format found at run time decides
+                assert "set_fan_levels(" not in source, (framing, explicit)
 print("Estia configuration checks passed")

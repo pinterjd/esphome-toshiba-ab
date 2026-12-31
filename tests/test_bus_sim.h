@@ -153,6 +153,7 @@ struct Board : Clock, TestEstia {
   std::function<Answer(const Question &, unsigned attempt)> behaviour;
   std::map<std::pair<int, int>, unsigned> attempts;
   std::function<void(const std::vector<uint8_t> &)> on_other;  // any other frame the board sent
+  std::function<void(uint8_t)> on_byte;                        // each byte as it arrives
   bool pings{true};
   bool echo{true};
   bool scheduled{false};  // setup()'s timers, run by ESPHome's scheduler, not by step()
@@ -288,6 +289,7 @@ struct Board : Clock, TestEstia {
     }
     while (!wire.empty() && wire.begin()->first <= uint64_t(g_sim_ms) * 1000) {
       uart.rx.push_back(wire.begin()->second);
+      if (on_byte) on_byte(wire.begin()->second);
       last_byte_ms = uint32_t(wire.begin()->first / 1000);
       wire.erase(wire.begin());
     }

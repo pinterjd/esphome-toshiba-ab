@@ -17,7 +17,7 @@ climate::ClimateAction to_climate_action(const TccState *s);
 // An entry at least as slow as this question takes its answers instead of
 // asking too; a faster one serves this as well, since every answer counts.
 bool ToshibaAbClimate::action_asks_(ReadSource source, uint8_t number, uint32_t interval_ms) const {
-  return this->action_from_unit_ && source == ReadSource::E8 && number == E8_RUNNING &&
+  return this->action_from_unit_ && this->data_reader.frame_format() == FrameFormat::HM && source == ReadSource::E8 && number == E8_RUNNING &&
          interval_ms >= ACTION_ASK_INTERVAL_MS;
 }
 

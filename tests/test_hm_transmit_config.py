@@ -1,4 +1,4 @@
-"""hm_transmit_framing is only accepted with frame_format: hm."""
+"""hm_transmit_framing: hm is accepted with frame_format: hm, or auto (where it waits for HM)."""
 from pathlib import Path
 import subprocess
 import sys
@@ -11,7 +11,7 @@ work = root / "work"
 work.mkdir(exist_ok=True)
 MESSAGE = "hm_transmit_framing: hm requires frame_format: hm"
 # (frame_format, hm_transmit_framing, accepted); None leaves the option out.
-cases = [(fmt, "hm", fmt == "hm") for fmt in (None, "auto", "normal", "n", "tcc-link", "tu2c", "a0", "estia", "hm")]
+cases = [(fmt, "hm", fmt in (None, "auto", "hm")) for fmt in (None, "auto", "normal", "n", "tcc-link", "tu2c", "a0", "estia", "hm")]
 cases += [(fmt, "classic", True) for fmt in ("auto", "normal", "hm")]
 with tempfile.TemporaryDirectory(prefix="hm-config-", dir=work) as temp:
     for index, (fmt, framing, accepted) in enumerate(cases):

@@ -31,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        fixture: [estia_esp8266, estia_curve_esp8266, tu2c_esp8266, monitor_scan_esp8266, monitor_scan_full_esp8266]
+        fixture: [estia_esp8266, estia_curve_esp8266, tu2c_esp8266, monitor_scan_esp8266, monitor_scan_full_esp8266, detect_esp8266]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

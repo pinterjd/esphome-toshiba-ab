@@ -1656,6 +1656,15 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
     }
     this->apply_default_master_address_for_frame_format_();
   }
+  // frame_format: auto with no parity, on ESP8266 hardware UART0 RX: listen in
+  // 8N1 and work out parity, format and addresses (detect.cpp).
+  void set_full_detect(bool enabled) { full_detect_ = enabled; }
+  // For YAML lambdas: has detection finished on HM in 8E1, and set it by hand.
+  bool frame_format_settled() const { return frame_format_confirmed_; }
+  bool bus_is_hm_8e1() const {
+    return frame_format_confirmed_ && data_reader.frame_format() == FrameFormat::HM && bus_parity_even_;
+  }
+  void force_bus(FrameFormat format, bool even_parity);
   void set_frame_format_auto() {
     this->last_master_keepalive_ms_.reset();
     data_reader.set_frame_format(FrameFormat::NORMAL);
@@ -1997,6 +2006,50 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   EspSoftwareSerial::UART *interruptible_tx_{nullptr};
 #endif
   void write_bus_frame_(const uint8_t *bytes, size_t size);
+
+  // Full auto-detection (detect.cpp).
+  enum class DetectFamily : uint8_t { NONE, CLASSIC, HM, WRAPPED };
+  struct DetectState {
+    uint8_t buf[DATA_FRAME_MAX_SIZE + 8];
+    uint16_t len{0};
+    bool skip{false};   // nothing until silence or a wrapper prefix
+    bool error{false};  // the UART flagged an error since the last boundary
+    bool tried_even{false};
+    uint8_t previous{0};
+    uint8_t errors{0};  // candidates with an error, while there is no good frame
+    uint8_t good{0};    // frames that counted
+    uint8_t classic_pings{0};
+    uint8_t classic_source{0};
+    DetectFamily family{DetectFamily::NONE};
+    uint32_t last_byte_ms{0};
+  } detect_;
+  bool full_detect_{false};
+  bool detect_confirming_{false};
+  bool detect_block_over_{false};
+  bool detect_sent_{false};
+  bool bus_parity_even_{false};
+  bool configured_parity_even_{false};
+  bool hm_only_warned_{false};
+  uint32_t detect_parity_ms_{0};
+  uint32_t detect_format_ms_{0};
+  bool detecting_() const { return full_detect_ && !frame_format_confirmed_; }
+  virtual void apply_bus_parity_(bool even);
+  void detect_set_parity_(bool even, const char *why);
+  void detect_boundary_();
+  void detect_idle_(uint32_t now);
+  void detect_block_end_();
+  bool detect_byte_(uint8_t byte, bool more_waiting);
+  bool detect_frame_(DetectFamily kind, uint16_t total, bool flagged, bool more_waiting);
+  bool detect_settle_(FrameFormat format, uint8_t unit, const char *reason);
+  void detect_settled_();
+  void set_louvre_options_(bool hm);
+  void check_hm_only_options_();
+  void publish_check_code_unknown_();
+  void drop_queued_frames_();
+  void apply_format_setup_();
+  void start_tu2c_registration_();
+  bool tu2c_registration_started_{false};
+
   // Parity or framing error flagged by hardware UART0 since the last call.
   // Errors between two calls count as one event. Virtual for the host tests.
   virtual bool take_rx_error_();

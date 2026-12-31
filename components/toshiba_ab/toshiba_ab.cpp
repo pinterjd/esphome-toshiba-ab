@@ -260,7 +260,8 @@ void ToshibaAbClimate::update_frame_validation_() {
 }
 
 void ToshibaAbClimate::confirm_frame_format_(FrameFormat format, const char *reason) {
-  if (!this->should_auto_detect_frame_format_()) {
+  // With full detection only the detector confirms: it has set the parity.
+  if (!this->should_auto_detect_frame_format_() || (this->full_detect_ && !this->detect_confirming_)) {
     return;
   }
   this->data_reader.set_frame_format(format);
@@ -275,11 +276,13 @@ void ToshibaAbClimate::confirm_frame_format_(FrameFormat format, const char *rea
     default: fmt = "n"; break;
   }
   ESP_LOGI(TAG, "Auto-detected frame_format=%s (%s)", fmt, reason != nullptr ? reason : "confirmed frame");
+  this->check_hm_only_options_();
 }
 
 // Returns true when the byte completed a frame that has been handled here.
 bool ToshibaAbClimate::watch_auto_frame_format_byte_(uint8_t byte) {
-  if (!this->should_auto_detect_frame_format_() && !this->hm_auto_detected_) {
+  // With full detection, only the watch for an A0 status after HM.
+  if (!this->hm_auto_detected_ && (!this->should_auto_detect_frame_format_() || this->full_detect_)) {
     return false;
   }
 
@@ -424,7 +427,16 @@ void ToshibaAbClimate::switch_hm_to_a0_() {
   this->data_reader.set_frame_format(FrameFormat::A0);
   this->estia_master_address_ = 0x0800 | this->master_address_;
   this->estia_source_address_ = this->remote_address_;
+  this->publish_check_code_unknown_();
+  this->check_hm_only_options_();
+  if (this->full_detect_) this->apply_format_setup_();
   // Nothing queued for the HM bus may go out on this one.
+  this->drop_queued_frames_();
+  this->remote_reannounce_pending_ = false;
+  this->restart_announce_rounds_();
+}
+
+void ToshibaAbClimate::drop_queued_frames_() {
   this->write_queue_ = {};
   this->raw_write_queue_ = {};
   this->last_unconfirmed_command_.reset();
@@ -432,8 +444,6 @@ void ToshibaAbClimate::switch_hm_to_a0_() {
   this->pending_head_ = 0;
   this->pending_count_ = 0;
   this->sensor_query_outstanding_ = false;
-  this->remote_reannounce_pending_ = false;
-  this->restart_announce_rounds_();
 }
 
 bool ToshibaAbClimate::has_bus_quiet_time_elapsed_(uint32_t now) const {
@@ -2704,6 +2714,68 @@ void ToshibaAbEstiaZoneClimate::control(const climate::ClimateCall &call) {
   }
 }
 
+// The entity traits of the format: from setup(), and again if detection
+// changes it later. Home Assistant sees them on its next connection.
+void ToshibaAbClimate::apply_format_setup_() {
+  const FrameFormat format = this->data_reader.frame_format();
+  if (format == FrameFormat::A0 || format == FrameFormat::ESTIA) {
+    if (format == FrameFormat::ESTIA) {
+      this->traits_.set_supported_modes({climate::CLIMATE_MODE_OFF, climate::CLIMATE_MODE_HEAT});
+    } else {
+      // The R32/A0 climate entity represents domestic hot water, not the
+      // heat pump's space-heating/cooling operating mode.
+      this->traits_.set_supported_modes({climate::CLIMATE_MODE_OFF, climate::CLIMATE_MODE_HEAT});
+      this->traits_.set_supported_presets({climate::CLIMATE_PRESET_NONE, climate::CLIMATE_PRESET_BOOST});
+    }
+    this->traits_.set_supported_fan_modes({});
+    this->traits_.set_supported_swing_modes({});
+    if (format == FrameFormat::ESTIA) {
+      this->traits_.set_visual_min_temperature(45);
+      this->traits_.set_visual_max_temperature(60);
+    } else {
+      this->traits_.set_visual_min_temperature(40);
+      this->traits_.set_visual_max_temperature(65);
+    }
+    this->traits_.set_visual_temperature_step(0.5);
+  } else if (format == FrameFormat::TU2C) {
+    this->traits_.set_supported_presets({
+        climate::CLIMATE_PRESET_NONE,
+        climate::CLIMATE_PRESET_BOOST,
+        climate::CLIMATE_PRESET_ECO,
+        climate::CLIMATE_PRESET_SLEEP,
+    });
+  }
+  // Only for a format found after setup(); setup() does these itself.
+  if (!this->full_detect_) return;
+  if (format == FrameFormat::TU2C && this->frame_format_confirmed_) this->start_tu2c_registration_();
+  if (format == FrameFormat::ESTIA && this->frame_format_confirmed_) {
+    this->estia_first_gen_fault_code_ = 0;
+    if (this->fault_code_text_sensor_) this->fault_code_text_sensor_->publish_state("None");
+    if (this->fault_active_binary_sensor_) this->fault_active_binary_sensor_->publish_state(false);
+  }
+}
+
+void ToshibaAbClimate::start_tu2c_registration_() {
+  if (!this->autonomous_ || this->tu2c_registration_started_) return;
+  this->tu2c_registration_started_ = true;
+  this->announce_ack_received_ = false;
+  this->set_interval(2000, [this]() {
+    if (!this->announce_ack_received_) {
+      ESP_LOGV(TAG, "Autonomous TU2C: sending registration query");
+      this->tu2c_remote_announce();
+    }
+  });
+  this->set_interval(this->ping_interval_ms_, [this]() {
+    if (!this->ping_enabled_) {
+      return;
+    }
+    if (this->announce_ack_received_) {
+      ESP_LOGV(TAG, "Autonomous TU2C: sending keepalive");
+      this->tu2c_send_ping();
+    }
+  });
+}
+
 void ToshibaAbClimate::dump_config() {
   ESP_LOGCONFIG(TAG, "Toshiba AB:");
 #ifdef LOG_UART_DEVICE
@@ -2728,6 +2800,13 @@ void ToshibaAbClimate::dump_config() {
   }
   ESP_LOGCONFIG(TAG, "  Frame format: %s%s%s", fmt_label, this->frame_format_auto_ ? " (auto" : "",
                 this->frame_format_auto_ ? (this->frame_format_confirmed_ ? ", confirmed)" : ", pending)") : "");
+  if (this->full_detect_) {
+    // Times from boot, 0 where nothing was detected: a log that connects late
+    // still shows them.
+    ESP_LOGCONFIG(TAG, "  Parity detection: %s, set at %.1f s, format settled at %.1f s",
+                  this->bus_parity_even_ ? "8E1" : "8N1", this->detect_parity_ms_ / 1000.0f,
+                  this->detect_format_ms_ / 1000.0f);
+  }
 #ifdef USE_ESP8266
   if (this->hw_uart_rx_enabled_) {
     ESP_LOGCONFIG(TAG, "  Hardware UART0 RX: enabled");
@@ -2819,34 +2898,7 @@ void ToshibaAbClimate::setup() {
     this->mode = climate::CLIMATE_MODE_OFF;
   }
 
-  // Override traits for Estia heat pump
-  if (this->data_reader.frame_format() == FrameFormat::A0 || this->data_reader.frame_format() == FrameFormat::ESTIA) {
-    if (this->data_reader.frame_format() == FrameFormat::ESTIA) {
-      this->traits_.set_supported_modes({climate::CLIMATE_MODE_OFF, climate::CLIMATE_MODE_HEAT});
-    } else {
-      // The R32/A0 climate entity represents domestic hot water, not the
-      // heat pump's space-heating/cooling operating mode.
-      this->traits_.set_supported_modes({climate::CLIMATE_MODE_OFF, climate::CLIMATE_MODE_HEAT});
-      this->traits_.set_supported_presets({climate::CLIMATE_PRESET_NONE, climate::CLIMATE_PRESET_BOOST});
-    }
-    this->traits_.set_supported_fan_modes({});
-    this->traits_.set_supported_swing_modes({});
-    if (this->data_reader.frame_format() == FrameFormat::ESTIA) {
-      this->traits_.set_visual_min_temperature(45);
-      this->traits_.set_visual_max_temperature(60);
-    } else {
-      this->traits_.set_visual_min_temperature(40);
-      this->traits_.set_visual_max_temperature(65);
-    }
-    this->traits_.set_visual_temperature_step(0.5);
-  } else if (this->data_reader.frame_format() == FrameFormat::TU2C) {
-    this->traits_.set_supported_presets({
-        climate::CLIMATE_PRESET_NONE,
-        climate::CLIMATE_PRESET_BOOST,
-        climate::CLIMATE_PRESET_ECO,
-        climate::CLIMATE_PRESET_SLEEP,
-    });
-  }
+  this->apply_format_setup_();
 
   pinMode(16, OUTPUT); // Set GPIO16 low, only needed for my old board, to be removed soon
   digitalWrite(16, LOW);
@@ -2888,29 +2940,8 @@ void ToshibaAbClimate::setup() {
   // (0x40 for Normal/HM, 0x50 for TU2C), not by the autonomous option. Keep-alive and E8 polling are
   // configured separately below because a wall remote also sends them when the
   // component is not autonomous.
-  if (this->autonomous_) {
-    if (this->data_reader.frame_format() == FrameFormat::A0) {
-      // Estia polling is handled in loop() so it respects runtime autonomous_ toggle
-    } else if (this->data_reader.frame_format() == FrameFormat::TU2C) {
-      this->announce_ack_received_ = false;
-      this->set_interval(2000, [this]() {
-        if (!this->announce_ack_received_) {
-          ESP_LOGV(TAG, "Autonomous TU2C: sending registration query");
-          this->tu2c_remote_announce();
-        }
-      });
-
-      this->set_interval(this->ping_interval_ms_, [this]() {
-        if (!this->ping_enabled_) {
-          return;
-        }
-        if (this->announce_ack_received_) {
-          ESP_LOGV(TAG, "Autonomous TU2C: sending keepalive");
-          this->tu2c_send_ping();
-        }
-      });
-    }
-  }
+  // Estia polling is handled in loop() so it respects runtime autonomous_ toggle.
+  if (this->data_reader.frame_format() == FrameFormat::TU2C) this->start_tu2c_registration_();
 
   this->set_interval(this->ping_interval_ms_, [this]() {
     this->send_regular_remote_temperature_();
@@ -2924,6 +2955,10 @@ void ToshibaAbClimate::setup() {
   });
 
   this->announce_ack_received_ = false;
+  this->configured_parity_even_ = this->hw_uart_parity_ == 1;
+  this->bus_parity_even_ = this->configured_parity_even_;
+  // HM check codes read Unknown, not None, until the bus is known.
+  if (this->frame_format_auto_) this->publish_check_code_unknown_();
   this->set_interval(2000, [this]() { this->registration_tick_(); });
   // Register as soon as the listen window ends rather than on the next tick.
   this->set_timeout(INITIAL_FRAME_SEND_BLOCK_MILLIS, [this]() { this->registration_tick_(); });
@@ -4671,8 +4706,10 @@ bool ToshibaAbClimate::take_rx_error_() {
 }
 
 void ToshibaAbClimate::check_rx_error_(bool during_tx) {
-  if (this->take_rx_error_())
+  if (this->take_rx_error_()) {
+    this->detect_.error = true;
     (during_tx ? this->rx_error_events_tx_ : this->rx_error_events_)++;
+  }
 }
 
 void ToshibaAbClimate::publish_rx_error_events_() {
@@ -4695,6 +4732,7 @@ void ToshibaAbClimate::write_bus_frame_(const uint8_t *bytes, size_t size) {
     this->write_array(bytes, size);
   }
   this->check_rx_error_(true);
+  this->detect_sent_ = true;
   // Software TX is synchronous and may service SDK work between stop bits.
   // Measure the next bus quiet interval from the end of the actual frame.
   this->last_sent_frame_millis_ = millis();
@@ -4729,6 +4767,7 @@ void ToshibaAbClimate::loop() {
 #endif
   this->defrost_tick_(now);
   this->action_tick_(now);
+  if (this->full_detect_ && !this->detect_block_over_ && !initial_send_block_active) this->detect_block_end_();
   // Before the send block, so a due announce can go in this pass.
   this->hm_announce_step_(now);
   const bool bus_can_send = !this->read_only_ && !initial_send_block_active && !rx_pending &&
@@ -4860,7 +4899,7 @@ void ToshibaAbClimate::loop() {
       // With hm_transmit_framing: hm the queue and ACK tracking keep the classic
       // frame; only what goes on the wire, and its remembered echo, is HM.
       std::vector<uint8_t> hm_wire;
-      if (this->hm_transmit_framing_)
+      if (this->hm_transmit_framing_ && this->data_reader.frame_format() == FrameFormat::HM)
         hm_wire = hm_wire_from_classic_(frame);
       const uint8_t *wire = hm_wire.empty() ? frame.raw : hm_wire.data();
       const size_t wire_size = hm_wire.empty() ? frame.size() : hm_wire.size();
@@ -5004,6 +5043,17 @@ void ToshibaAbClimate::loop() {
       this->last_rx_byte_ms_ = millis();
 #endif
 
+      if (this->detecting_()) {
+#ifdef USE_ESP8266
+        const bool more = this->hw_uart_rx_enabled_ ? s_bus_serial.available() > 0 : this->available() > 0;
+#else
+        const bool more = this->available() > 0;
+#endif
+        if (this->detect_byte_(static_cast<uint8_t>(byte), more)) break;
+        // Until the block ends only the detector reads: the format isn't known.
+        if (!this->detect_block_over_) continue;
+      }
+
       if (!can_read_packet) {
 #if TOSHIBA_AB_RAW_LOG
         this->raw_log_wait_byte_(static_cast<uint8_t>(byte));
@@ -5046,6 +5096,15 @@ void ToshibaAbClimate::loop() {
   }
 
   App.feed_wdt();
+
+  if (this->detecting_()) {
+#ifdef USE_ESP8266
+    const bool waiting = this->hw_uart_rx_enabled_ ? s_bus_serial.available() > 0 : this->available() > 0;
+#else
+    const bool waiting = this->available() > 0;
+#endif
+    if (!waiting) this->detect_idle_(millis());
+  }
 
   // Expire only after reading, and only once nothing is left to read, so a late
   // loop() does not count an echo that is already waiting in the buffer.

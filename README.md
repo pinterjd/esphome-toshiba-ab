@@ -224,7 +224,7 @@ Air-to-air units use one of three supported AB protocol variations:
 | --- | --- | --- | --- |
 | **TCC-Link** | Most established central/commercial systems. Tested examples include indoor `RAV-SM1103DT-A` and `MMD-AP0366BHP1-E` with `RBC-AMT32E`/`RBC-AMT54E` controllers; repository reports also include `RAV-SM802BT-E`. | 2400 baud, **8E1** (`EVEN`) | `auto` (recommended) or `normal` |
 | **HM (TCC-Link variation)** | Newer RAV-HM/RAV-RM systems. Examples reported in this repository include `RAV-RM801BTP-E` + `RAV-GM801ATP-E`, `RAV-RM801KRTP-E`, and `RAV-HM561KRTP-E`. HM retains TCC-Link semantics but uses a different envelope. | 2400 baud, **8E1** (`EVEN`) | `auto` or `hm` |
-| **TU2C** | Common in newer **U-series** systems; examples include `RAS-M16U2MUVG`, `RAS-M24U2DVG-E` and `M07U2DVG-E`. TU2C support is fully functional, but it is not auto-detected. | 2400 baud, **8N1** (`NONE`) | `tu2c` |
+| **TU2C** | Common in newer **U-series** systems; examples include `RAS-M16U2MUVG`, `RAS-M24U2DVG-E` and `M07U2DVG-E`. TU2C support is fully functional; it is auto-detected only by [full auto-detection](docs/frame_formats.md#full-auto-detection-esp8266) (untested on hardware). | 2400 baud, **8N1** (`NONE`) | `tu2c` |
 
 For byte-level differences, aliases and detection behavior, read
 [Toshiba AB protocol frame formats](docs/frame_formats.md).
@@ -237,7 +237,7 @@ With `frame_format: hm` you can also choose how the board transmits:
 ```
 
 Leave it at the default, which works on every system we've tested; HM units accept both, and `hm` gives
-the stronger CRC-16 check. It needs `frame_format: hm` (not `auto`). `hm` is confirmed on a wall head
+the stronger CRC-16 check. It needs `frame_format: hm` or `auto` (where it waits until the bus is known to be HM). `hm` is confirmed on a wall head
 (MMK-UB0071HP-UL, [test details](docs/frame_formats.md#hm-framing-on-a-wall-head)), not yet on a ducted
 air handler. The external sensor's report (`report_sensor_temp`, from address `0x42`) follows this
 setting too, and a wall head uses its HM form
@@ -1044,7 +1044,7 @@ climate:
 
 ### Five fan levels (`hm`)
 
-`fan_levels: 5` is available with `frame_format: hm` (and is the default on `tu2c`). On `hm` the
+`fan_levels: 5` is available with `frame_format: hm` or `auto` (and is the default on `tu2c`). On `hm` the
 default stays `3`. It adds the half steps of a wall head, in the order Low, Low-Medium, Medium,
 Medium-High, High, plus Auto. A level set on any remote is shown, and every fan or setpoint command
 keeps the half step. Auto in fan-only mode is refused with a warning, as the AWSU52 doesn't offer it.
@@ -1126,7 +1126,7 @@ Two more that are useful on a u-series VRF, filter hours and the running fan spe
 
 ### Defrost, climate action and filter reset (`hm`)
 
-Three options, each off unless set, and each needing `frame_format: hm`:
+Three options, each off unless set, and each needing `frame_format: hm` (or `auto`, inactive until HM):
 
 ```yaml
 climate:
@@ -1169,7 +1169,7 @@ not yet allowed to send, or the last press still being sent).
 
 ### Check codes (HM)
 
-With `frame_format: hm`, two optional entities show the indoor unit's check code. Neither is created by
+With `frame_format: hm` (or `auto`, `Unknown` until the bus is known), two optional entities show the indoor unit's check code. Neither is created by
 default, and both only listen: the board never asks for the code or clears a fault.
 
 ```yaml

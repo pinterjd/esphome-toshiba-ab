@@ -16,6 +16,27 @@ traffic. Not all protocols are automatically identified.
 | `u`, `tu2c`, `wrapped` | TU2C protocol | Newer U-series HVAC systems | `NONE` | No, set explicitly | Fully supported. Frames are prefixed with `F0:F0` and have a trailing `A0`. |
 | `estia` | Estia R410A (first gen) TU2C variant | R410A Estia heat pumps | `NONE` | No, set explicitly | Uses the TU2C reader path and Estia-specific control/decoding logic. |
 
+### Full auto-detection (ESP8266)
+
+With `frame_format: auto` (the default), **no `parity:` on the `uart:` hub** (or `parity: NONE`) and receive on
+the hardware UART (RX on GPIO13 or GPIO3), the board works out parity, format and both addresses itself:
+
+- It listens in 8N1 for the first 40 s and sends nothing.
+- A frame with a good checksum counts only if the UART's error flag agrees: clear for `F0 F0` frames (8N1), set
+  for `A0 00` and classic frames (8E1 heard as 8N1).
+- The indoor unit's ping then names the format and its address: TU2C `90 FF FF 00 3A`, first-generation Estia
+  `70 60 00 00 3A`, HM and A0 their `A0 00` ping (an R32 status then switches to A0), classic `xx FE 10 02 80 8A`
+  twice with no `A0 00` frame between.
+- Errors with no good frame for 15 s: it tries 8E1. Nothing settled after 40 s: it sends as without detection
+  (8N1, classic) and goes on listening. Once settled, only HM to A0 changes, until the next restart.
+
+`parity: EVEN` keeps the older detection, and anything set explicitly (`frame_format`, `master`, `remote`,
+`fan_levels`) wins. The options that need HM (`fault_code`, `fault_active`, `defrosting`, `action_from_unit`,
+`filter_reset`, `fan_levels: 5`, `hm_transmit_framing: hm`) are accepted with `auto` and stay inactive until the
+bus is known to be HM; the check code reads `Unknown` until then. Entities that only `frame_format: a0` or
+`estia` create by themselves are not created. Entity traits changed by detection reach Home Assistant on its
+next connection. Only the HM path has been tried on hardware.
+
 ## Common fields used by frames
 
 TCC-Link and the component's internal representation of frames (messages) use this

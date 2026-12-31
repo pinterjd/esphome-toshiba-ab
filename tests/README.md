@@ -202,6 +202,12 @@ the unit is in Auto. Upstream main has the same bug (checked at `2dd5abe`). Boar
 the HM louvre select takes the mode as the climate entity reads it. The check asserts the refusal, so it passes while the bug is
 there and fails once it is fixed, until the check and this note are changed.
 
+Full auto-detection checks (`tests/test_detect.h`) give every captured frame (`tests/detect_frames.inc`) to the
+detector with and without the UART's error flag, then run whole boards from boot through the real `setup()` on the
+simulated bus, with the flag modelled from each side's parity: nothing sent before 40 s, parity of every write,
+late and silent buses. The hardware flag, the run-time parity change and the software UART's restart are not
+covered.
+
 `watch:` checks (`tests/test_watch_snapshot.h`) verify every number of all three sources once per interval,
 spread out, the log lines for a value, `A2`, `A3` and no answer, one question for a number that is also a
 sensor, and nothing with the switch off. `tests/test_read_list_config.py` checks the YAML options of

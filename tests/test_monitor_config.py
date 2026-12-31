@@ -186,7 +186,13 @@ with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
     # Status features: absent emits nothing; HM only.
     assert "set_defrosting_binary_sensor" not in generate(temp, 27, {"frame_format": "hm"})
     assert "set_defrosting_binary_sensor(" in generate(temp, 28, {"frame_format": "hm", "defrosting": {"name": "D"}})
-    for index, fmt in enumerate(("auto", "normal", "a0"), 60):
+    # auto takes the HM-only options; they stay inactive until HM is confirmed.
+    for index, extra in enumerate(({"defrosting": {"name": "D"}}, {"action_from_unit": True},
+                                   {"filter_reset": {"name": "R"}}, {"fault_code": {"name": "C"}},
+                                   {"fault_active": {"name": "F"}}, {"fan_levels": 5},
+                                   {"hm_transmit_framing": "hm"}), 80):
+        generate(temp, index, {"frame_format": "auto", **extra})
+    for index, fmt in enumerate(("normal", "a0"), 60):
         try:
             generate(temp, index, {"frame_format": fmt, "defrosting": {"name": "D"}})
         except subprocess.CalledProcessError:
@@ -195,7 +201,7 @@ with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
     assert "set_action_from_unit" not in generate(temp, 63, {"frame_format": "hm", "action_from_unit": False})
     assert "set_action_from_unit(true)" in generate(temp, 64, {"frame_format": "hm", "action_from_unit": True})
     generate(temp, 65, {"frame_format": "normal", "action_from_unit": False})
-    for index, fmt in enumerate(("auto", "normal", "a0"), 66):
+    for index, fmt in enumerate(("normal", "a0"), 66):
         try:
             generate(temp, index, {"frame_format": fmt, "action_from_unit": True})
         except subprocess.CalledProcessError:
@@ -204,7 +210,7 @@ with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
     assert "ToshibaAbFilterResetButton" not in generate(temp, 70, {"frame_format": "hm"})
     source = generate(temp, 71, {"frame_format": "hm", "filter_reset": {"name": "R"}})
     assert "ToshibaAbFilterResetButton" in source and "send_filter_reset" not in source
-    for index, fmt in enumerate(("auto", "normal", "a0"), 72):
+    for index, fmt in enumerate(("normal", "a0"), 72):
         try:
             generate(temp, index, {"frame_format": fmt, "filter_reset": {"name": "R"}})
         except subprocess.CalledProcessError:

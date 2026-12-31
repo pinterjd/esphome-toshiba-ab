@@ -1,0 +1,38 @@
+# Full auto-detection: no frame_format, no parity, and the options that need HM.
+esphome:
+  name: detect-esp8266-test
+  build_path: ../../work/detect-esp8266
+  compile_process_limit: 2
+esp8266:
+  board: esp12e
+logger:
+  baud_rate: 0
+  level: VERBOSE
+wifi:
+  ssid: test-ssid
+  password: test-password
+api:
+external_components:
+  - source:
+      type: local
+      path: ../components
+uart:
+  tx_pin: GPIO12
+  rx_pin: GPIO13
+  baud_rate: 2400
+climate:
+  - platform: toshiba_ab
+    name: AC
+    fault_code:
+      name: Check Code
+    fault_active:
+      name: Fault
+    defrosting:
+      name: Defrosting
+    action_from_unit: true
+    filter_reset:
+      name: Filter Reset
+    fan_levels: 5
+    hm_transmit_framing: hm
+    wall_mounted_louvre:
+      name: Louvre

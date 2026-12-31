@@ -391,6 +391,7 @@ CONF_HARDWARE_UART_RX_PIN = "hardware_uart_rx_pin"
 CONF_HARDWARE_UART_PARITY = "hardware_uart_parity"
 # Internal metadata from final validation; no additional YAML setting.
 CONF_INTERRUPTIBLE_TX = "_interruptible_tx"
+CONF_FULL_DETECT = "_full_detect"
 CONF_PARITY = "parity"
 
 HARDWARE_UART_PARITY = {
@@ -460,9 +461,9 @@ def _water_thermostat(default_name, default_max=65):
 
 
 def _validate_hm_transmit_framing(config):
-    if config[CONF_HM_TRANSMIT_FRAMING] == "hm" and config[CONF_FRAME_FORMAT] != "hm":
+    if config[CONF_HM_TRANSMIT_FRAMING] == "hm" and config[CONF_FRAME_FORMAT] not in ("hm", "auto"):
         raise cv.Invalid(
-            "hm_transmit_framing: hm requires frame_format: hm "
+            "hm_transmit_framing: hm requires frame_format: hm or auto "
             f"(frame_format is {config[CONF_FRAME_FORMAT]})"
         )
     return config
@@ -481,9 +482,11 @@ def _warn_report_interval(config):
 
 def _validate_fan_levels(config):
     tu2c = config[CONF_FRAME_FORMAT] in ("tu2c", "u", "wrapped")
-    config.setdefault(CONF_FAN_LEVELS, 5 if tu2c else 3)
-    if config[CONF_FAN_LEVELS] == 5 and not tu2c and config[CONF_FRAME_FORMAT] != "hm":
-        raise cv.Invalid("fan_levels: 5 requires frame_format: tu2c or hm")
+    # With auto the format's default is decided at run time.
+    if config[CONF_FRAME_FORMAT] != "auto":
+        config.setdefault(CONF_FAN_LEVELS, 5 if tu2c else 3)
+    if config.get(CONF_FAN_LEVELS) == 5 and not tu2c and config[CONF_FRAME_FORMAT] not in ("hm", "auto"):
+        raise cv.Invalid("fan_levels: 5 requires frame_format: tu2c, hm or auto")
     return config
 
 
@@ -527,16 +530,16 @@ def _validate_wall_mounted_louvre(config):
                     "Home Assistant can't reach it", key, config[key], vmin, vmax)
     if CONF_FUNCTIONS in config and config[CONF_FRAME_FORMAT] not in ("auto", "n", "normal", "tcc-link", "hm"):
         raise cv.Invalid("functions requires a Normal or HM bus (frame_format: auto, normal or hm)")
-    if CONF_DEFROSTING in config and config[CONF_FRAME_FORMAT] != "hm":
-        raise cv.Invalid(f"{CONF_DEFROSTING} requires frame_format: hm")
-    if config[CONF_ACTION_FROM_UNIT] and config[CONF_FRAME_FORMAT] != "hm":
-        raise cv.Invalid(f"{CONF_ACTION_FROM_UNIT} requires frame_format: hm")
-    if CONF_FILTER_RESET in config and config[CONF_FRAME_FORMAT] != "hm":
-        raise cv.Invalid(f"{CONF_FILTER_RESET} requires frame_format: hm")
+    if CONF_DEFROSTING in config and config[CONF_FRAME_FORMAT] not in ("hm", "auto"):
+        raise cv.Invalid(f"{CONF_DEFROSTING} requires frame_format: hm or auto")
+    if config[CONF_ACTION_FROM_UNIT] and config[CONF_FRAME_FORMAT] not in ("hm", "auto"):
+        raise cv.Invalid(f"{CONF_ACTION_FROM_UNIT} requires frame_format: hm or auto")
+    if CONF_FILTER_RESET in config and config[CONF_FRAME_FORMAT] not in ("hm", "auto"):
+        raise cv.Invalid(f"{CONF_FILTER_RESET} requires frame_format: hm or auto")
     if CONF_SILENT_MODE in config and config[CONF_FRAME_FORMAT] != "estia":
         raise cv.Invalid("silent_mode requires frame_format: estia (first-generation R410A)")
-    if (CONF_FAULT_CODE in config or CONF_FAULT_ACTIVE in config) and config[CONF_FRAME_FORMAT] not in ("estia", "hm"):
-        raise cv.Invalid("fault_code and fault_active require frame_format: estia (first-generation R410A) or hm")
+    if (CONF_FAULT_CODE in config or CONF_FAULT_ACTIVE in config) and config[CONF_FRAME_FORMAT] not in ("estia", "hm", "auto"):
+        raise cv.Invalid("fault_code and fault_active require frame_format: estia (first-generation R410A), hm or auto")
     return config
 
 
@@ -1196,6 +1199,11 @@ def validate_uart(config):
                     }
                 return hub
             _uart_hub_config(config, detect_software_tx)
+    # Full detection needs the hardware UART's error flag, so ESP8266 only. A
+    # parity set on the uart: hub switches it off.
+    if config[CONF_FRAME_FORMAT] == "auto" and CORE.is_esp8266 and CONF_HARDWARE_UART_RX_PIN in config:
+        if config[CONF_HARDWARE_UART_PARITY] == HARDWARE_UART_PARITY["NONE"]:
+            config[CONF_FULL_DETECT] = True
     for key in (CONF_RX_ERROR_EVENTS, CONF_RX_ERROR_EVENTS_TX):
         if key in config and not (CORE.is_esp8266 and CONF_HARDWARE_UART_RX_PIN in config):
             raise cv.Invalid(f"{key} needs ESP8266 hardware UART0 receive (RX on GPIO13 or hardware_uart_rx_pin)")
@@ -1230,7 +1238,8 @@ async def to_code(config):
 
     if CONF_WALL_MOUNTED_LOUVRE in config:
         # HM wall heads have their own positions, in code order 1-7.
-        hm_louvre = config[CONF_FRAME_FORMAT] == "hm"
+        # Full detection starts with HM's names and swaps them on a classic bus.
+        hm_louvre = config[CONF_FRAME_FORMAT] == "hm" or config.get(CONF_FULL_DETECT, False)
         options = (
             ["Swing", "Top", "Upper", "Middle", "Lower", "Bottom", "Hold"]
             if hm_louvre
@@ -1263,7 +1272,10 @@ async def to_code(config):
             cg.add(var.set_frame_format(FRAME_FORMATS[config[CONF_FRAME_FORMAT]]))
     if config[CONF_HM_TRANSMIT_FRAMING] == "hm":
         cg.add(var.set_hm_transmit_framing(True))
-    cg.add(var.set_fan_levels(config[CONF_FAN_LEVELS]))
+    if CONF_FAN_LEVELS in config:
+        cg.add(var.set_fan_levels(config[CONF_FAN_LEVELS]))
+    if config.get(CONF_FULL_DETECT):
+        cg.add(var.set_full_detect(True))
     if CONF_FILTER_FRAMES in config:
         cg.add(var.set_filter_frames(config[CONF_FILTER_FRAMES]))
     if CONF_PACKET_MIN_WAIT in config:
