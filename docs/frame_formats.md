@@ -165,8 +165,21 @@ To send messages, the firmware just uses the normal TCC-Link format and the fram
 
 ### Auto-detection
 
-Yes. In `auto` mode the component confirms `hm` when it sees a valid HM-shaped
-frame from the master address.
+Yes. In `auto` mode the component confirms `hm` from a whole frame with a valid
+CRC-16: one from the configured master address (or `0x00`), or the indoor unit's
+ping from another address, which also sets the master address:
+
+```text
+A0 00 10 07 00 08 XX 00 FE 00 8A CRC CRC     (XX = indoor unit)
+```
+
+An Estia R32 ping from `0x00` is byte-identical to an HM one, so `auto` takes it
+as HM at first. A `58` or `1C` from the master with data type `03 C6`, the R32
+status, then switches to `a0` and drops anything still queued. No other frame
+does: HM units send `95` and `98` with changing bytes in that position. The R32
+side of this has only been replayed from logs.
+
+With `frame_format: hm` and no `master:`, the address is taken from the ping too.
 
 ### YAML
 
