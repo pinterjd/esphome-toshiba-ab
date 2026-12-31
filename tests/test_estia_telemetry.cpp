@@ -1636,6 +1636,8 @@ static void four_byte_command_ack_checks() {
 
 static void a0_restored_slider_checks() {
   uint32_t preference_key = 0x29100001;
+  static const char *const NAMES[] = {"slider 6", "slider 0", "slider unset", "slider 16"};
+  size_t index = 0;
   for (float saved : {6.0f, 0.0f, NAN, 16.0f}) {
     RecordingUart uart;
     TestEstia unit;
@@ -1644,7 +1646,8 @@ static void a0_restored_slider_checks() {
     unit.set_demand_enabled(true);
     unit.set_autonomous(false);
     template_::TemplateNumber slider;
-    slider.object_id_hash_ = preference_key++;
+    // The entity's hash is the preference key; each slider needs its own.
+    slider.configure_entity_(NAMES[index++], preference_key++, 0);
     slider.traits.set_min_value(0);
     slider.traits.set_max_value(15);
     slider.traits.set_step(1);

@@ -6,6 +6,18 @@ import tempfile
 
 import yaml
 
+# Generates the code, then writes the names of the libraries it asked for. Read
+# from ESPHome itself: not every version writes platformio.ini when only generating.
+GENERATE = """
+import sys
+from pathlib import Path
+from esphome.__main__ import run_esphome
+from esphome.core import CORE
+code = run_esphome(["esphome", "compile", "--only-generate", sys.argv[1]])
+Path(sys.argv[2]).write_text("\\n".join(CORE.platformio_libraries))
+sys.exit(code)
+"""
+
 root = Path(__file__).resolve().parents[1]
 work = root / "work"
 work.mkdir(exist_ok=True)
@@ -35,13 +47,13 @@ with tempfile.TemporaryDirectory(prefix="software-tx-config-", dir=work) as temp
             config["climate"][0]["hardware_uart_rx_pin"] = explicit_rx
         path = temp / f"case-{index}.yaml"
         path.write_text(yaml.safe_dump(config))
-        subprocess.run([sys.executable, "-m", "esphome", "compile", "--only-generate", str(path)], check=True)
+        libraries = temp / f"libraries-{index}.txt"
+        subprocess.run([sys.executable, "-c", GENERATE, str(path), str(libraries)], check=True)
         source = (build / "src/main.cpp").read_text()
         defines = (build / "src/esphome/core/defines.h").read_text()
-        ini = (build / "platformio.ini").read_text()
         assert ("set_interruptible_tx_pin(" in source) == expected
         assert ("USE_TOSHIBA_AB_INTERRUPTIBLE_TX" in defines) == expected
-        assert ("EspSoftwareSerial" in ini) == expected
+        assert ("EspSoftwareSerial" in libraries.read_text().splitlines()) == expected
         if expected:
             assert f"set_interruptible_tx_config(EspSoftwareSerial::SWSERIAL_8{parity[0]}1)" in source
             assert "set_hardware_uart_rx_pin(" in source
