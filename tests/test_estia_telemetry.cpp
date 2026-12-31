@@ -2686,6 +2686,16 @@ static void hm_master_address_checks() {
     same.receive(ping03);
     assert(same.detected() && same.hm() && same.master_address_ == 0x03);
   }
+  // An HM unit at 0x00 sends 95 and 98 after a restart, possibly before any ping.
+  // They must not be taken as A0, which could not be undone.
+  for (const char *type : {"95", "98"}) {
+    HmBoard board;
+    board.receive(with_crc16(std::string("A0 00 ") + type + " 0B 00 08 00 00 F0 85 42 68 84 00 10"));
+    board.receive(with_crc16(std::string("A0 00 ") + type + " 0B 00 08 00 00 F0 03 C6 68 84 00 10"));
+    assert(!board.detected());
+    board.receive(ping00);
+    assert(board.hm());
+  }
   // Estia R32: a status first is A0 at once.
   {
     HmBoard board;

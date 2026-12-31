@@ -176,7 +176,8 @@ A0 00 10 07 00 08 XX 00 FE 00 8A CRC CRC     (XX = indoor unit)
 An Estia R32 ping from `0x00` is byte-identical to an HM one, so `auto` takes it
 as HM at first. A `58` or `1C` from the master with data type `03 C6`, the R32
 status, then switches to `a0` and drops anything still queued. No other frame
-does: HM units send `95` and `98` with changing bytes in that position. The R32
+does: HM units send `95` and `98` with changing bytes in that position. The same
+status is the only thing that confirms `a0` in the first place. The R32
 side of this has only been replayed from logs.
 
 With `frame_format: hm` and no `master:`, the address is taken from the ping too.
@@ -279,8 +280,8 @@ A0:00:18:26:00:SRC_H:SRC_L:DST_H:DST_L:00:E8:C1:01:00:DATA...:CRC_H:CRC_L
 ### Auto-detection
 
 Yes. In `auto` mode, the component watches the byte stream for a complete
-`A0:00` frame with a valid CRC-16 and master source address `0x0800`; it then
-confirms `frame_format: a0`. Because Estia installs often need Estia-specific
+`A0:00` frame with a valid CRC-16: a `58` or `1C` from master address `0x0800`
+with data type `03 C6`. It then confirms `frame_format: a0`. Because Estia installs often need Estia-specific
 options too, the Estia example forces `a0`.
 
 ### YAML

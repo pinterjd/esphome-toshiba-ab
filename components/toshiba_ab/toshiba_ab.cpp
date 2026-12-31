@@ -287,7 +287,6 @@ bool ToshibaAbClimate::watch_auto_frame_format_byte_(uint8_t byte) {
     }
     candidate.set_estia(true);
     candidate.set_estia_len(this->auto_a0_buffer_[3]);
-    const uint16_t src = (stored > 4) ? ((candidate.raw[3] << 8) | candidate.raw[4]) : 0;
     const uint16_t total = this->auto_a0_expected_total_;
     this->auto_a0_collecting_ = false;
     this->auto_a0_index_ = 0;
@@ -303,8 +302,8 @@ bool ToshibaAbClimate::watch_auto_frame_format_byte_(uint8_t byte) {
       std::copy(this->auto_a0_buffer_, this->auto_a0_buffer_ + total, wire.raw);
       handled = this->auto_detect_hm_frame_(wire, total);
     }
-    if (!handled && src == 0x0800) {
-      this->confirm_frame_format_(FrameFormat::A0, "valid A0 frame from master");
+    if (!handled && is_a0_status_(this->auto_a0_buffer_, total, 0x00)) {
+      this->confirm_frame_format_(FrameFormat::A0, "A0 status from master");
     }
   }
   return handled;
