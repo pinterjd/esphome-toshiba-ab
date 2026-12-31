@@ -409,17 +409,21 @@ static void tu2c_address_checks() {
     board.set_local_remote_address_text_sensor(&local);
     board.publish_local_remote_address_();
     assert(local.state == "0x40");
-    board.remote_announce();
-    assert(!board.write_queue_.empty());
-    auto wall = board.write_queue_.front();
+    // A wall controller's classic frame at 0x40.
+    auto wall = board.classic_announce_frame_();
     board.remember_tx_frame_for_echo_(wall.raw, wall.size(), false);
     assert(board.receive_data_frame(&wall));
     assert(board.remote_address_ == 0x40);
     board.last_tx_frame_for_echo_.reset();
     assert(board.receive_data_frame(&wall));
     assert(local.state == "0x41");
-    assert(board.write_queue_.size() == 1);
-    assert(board.write_queue_.front().source == 0x41);
+    // The replacement announce: queued at once in classic; on HM, loop() starts the rounds again.
+    if (format == FrameFormat::NORMAL) {
+      assert(board.write_queue_.size() == 1 && board.write_queue_.front().source == 0x41);
+    } else {
+      assert(board.write_queue_.empty() && board.remote_reannounce_pending_);
+      assert(board.hm_announce_frame_()[6] == 0x41);
+    }
     board.send_ping();
     assert(board.write_queue_.back().source == 0x41);
     assert(board.write_queue_.back().validate_crc());
