@@ -587,8 +587,8 @@ in [HM framing](#hm-framing-on-a-wall-head).
 - **Same bytes as the wired remote:** power off and on, and energy saving on and off, were
   byte-identical to the AWSU52's frames.
 
-**Not yet tested on hardware:** HM framing on the ducted air handler, whether a unit uses the value of an HM
-external sensor report (`0x42`; a wall head [acknowledges it](#external-sensor-report-from-0x42-tested-2026-12-29)), the refused choices, the louver select following an IR remote, and cool, dry and fan-only
+**Not yet tested on hardware:** HM framing on the ducted air handler (the external sensor report, `0x42`, is
+[confirmed in HM on a wall head](#external-sensor-report-from-0x42-tested-2026-12-29)), the refused choices, the louver select following an IR remote, and cool, dry and fan-only
 modes.
 
 #### Easy DN menu
@@ -1092,8 +1092,8 @@ A0 00 55 0B 00 00 40 08 03 00 81 01 82 00 00 51 0B     # DN 32 = 1, 30.0 °C
   status sat about 1.5 °C below the unit's intake, as it does on its own sensor.
 - **Inferred**, from the +0.5 °C: the 2 °C heating shift (DN `06`) didn't appear in the value.
 - When the reports stopped, the head held the last value, then went back to its own sensor. No check code.
-  Measured twice: between 153 and 183 s after the last report, and between 177 and 207 s (the heating test
-  below). **Inferred:** both fit one timer of about 180 s.
+  Measured three times: between 153 and 183 s after the last report, between 177 and 207 s (the heating test
+  below) and between 151 and 182 s (in HM framing, below). **Inferred:** all fit one timer of about 180 s.
 - **So set `interval` to 60 s or less** for these heads. With the default of 5 min, the head would be back
   on its own sensor for about 2 minutes or more of every 5 (calculated from the times above, not run).
 
@@ -1125,21 +1125,19 @@ check code, defrost or mode conflict.
   500 rpm.
 - **Not tested:** cooling.
 
-**In HM framing on the wall head** (2026-12-30, `hm_transmit_framing: hm`, setpoint 15.5 °C, DN `32` = 0), 20 °C
-every 30 s:
+**In HM framing on the wall head** (2026-12-30, `hm_transmit_framing: hm`, heat, setpoint 15.5 °C, DN `32` = 0),
+28 °C every 30 s for 5 minutes:
 
 ```text
-A0 00 11 09 00 00 42 08 03 00 89 6E 46 A6 60  ->  A0 00 18 09 00 08 03 00 42 00 A1 00 89 D5 4D
+A0 00 11 09 00 00 42 08 03 00 89 7E 46 33 F1  ->  A0 00 18 09 00 08 03 00 42 00 A1 00 89 D5 4D
 ```
 
-- **Captured:** all 8 reports of the judged run were acknowledged.
-- **Not shown that the head used the value.** The `0x58` room temperature read 20.5 °C (20 + 0.5), but the head's
-  own reading was about the same: at the same intake, 22.2 °C, it was 21.0 °C just before the first report and
-  20.5 °C later that morning with no `0x42` report.
-- **So this run doesn't time the fallback either.** The head's own sensor was already near 20.5 °C when the
-  reports stopped. The room temperature stayed there until the first status after the intake rose, 222 s after
-  the last report.
-- A test of HM framing needs a value well away from the head's own reading.
+- **The head uses the value.** Its own reading fell from 24.0 to 22.5 °C over the 7 minutes before. The first
+  `0x58` status after the first report read 28.5 °C (28 + 0.5), and it stayed there.
+- All 10 reports were acknowledged. Call level stayed 0, with no check code.
+- **Fallback:** the last status with 28.5 °C came 151 s after the last report, and the first with the head's own
+  22.5 °C at 182 s.
+- An earlier run with 20 °C showed only the acknowledgement: the value was about the head's own reading.
 
 **On the ducted air handler** (master `0x00`, DN `32` = 1, classic framing, heat, setpoint 18 °C, 2026-12-30),
 with the wired remote still reporting 22.0 °C, sent every 30 s:
