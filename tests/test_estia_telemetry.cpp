@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <sstream>
 
 using namespace esphome;
 using namespace esphome::toshiba_ab;
@@ -3855,7 +3856,9 @@ struct AutoBoard : TestEstia {
       loop();
       for (size_t i = before; i < uart.writes.size(); ++i) {
         sent.push_back({clock, uart.writes[i]});
-        if (accept != nullptr && uart.writes[i].size() > 6 && uart.writes[i][1] == 0xF0) {
+        const auto &w = uart.writes[i];
+        const bool announce = w.size() > 6 && (w[1] == 0xF0 || (w[0] == 0xA0 && w[2] == 0x15));
+        if (accept != nullptr && announce) {
           const auto reply = hex_bytes(accept);
           uart.rx.insert(uart.rx.end(), reply.begin(), reply.end());
         }
@@ -3890,12 +3893,14 @@ static void auto_classic_unit_checks() {
 // HM units: once any wrapped frame with a good CRC has been heard, no classic
 // announce until the bus is identified.
 static void auto_hm_unit_checks() {
-  // At 0x03: master: auto does not identify HM from its frames, so nothing is
-  // announced at all.
+  // At 0x03: identified by its first ping, then HM announces first.
   {
     AutoBoard board;
-    board.run(300000, hm_wrap(hex_bytes("A0 00 10 07 00 08 03 00 FE 00 8A")), nullptr);
-    assert(board.hm_frame_seen_ && board.classic_announces() == 0 && !board.frame_format_confirmed_);
+    board.run(45000, hm_wrap(hex_bytes("A0 00 10 07 00 08 03 00 FE 00 8A")), nullptr);
+    assert(board.frame_format_confirmed_ && board.data_reader.frame_format() == FrameFormat::HM);
+    assert(board.master_address_ == 0x03);  // unanswered, so classic rounds follow
+    assert(board.sent[0].second == hex_bytes(HM_ANNOUNCE_40) && board.sent[0].first >= 40000 &&
+           board.sent[0].first <= 40100);
   }
   // At 0x00: identified by its first frame, then HM announces first.
   {
@@ -3916,6 +3921,63 @@ static void auto_hm_unit_checks() {
     noisy.run(41000, remote, nullptr);
     assert(!noisy.hm_frame_seen_ && noisy.classic_announces() == 1);
   }
+}
+
+// The wall head (u-series, HM, indoor unit 0x03) with no master:, from boot to
+// its first temperature report. With recover, no frame of the unit is heard for
+// 60 s and set_master_address(0x03) is called with detection still open.
+static void hm_unit03_flow(bool auto_format, bool hm_framing, bool recover) {
+  const auto ping = hex_bytes("A0 00 10 07 00 08 03 00 FE 00 8A 68 C9");
+  std::string accept = "A0 00 18 27 00 08 03 00 40 00 0D 08 03";
+  for (int i = 0; i < 30; ++i) accept += " FE";
+  accept += " 87 21";
+
+  AutoBoard board;
+  if (!auto_format) board.set_frame_format(FrameFormat::HM);
+  board.set_hm_transmit_framing(hm_framing);
+  sensor::Sensor room;
+  room.publish_state(21.0f);
+  board.ext_temp_sensor_ = &room;
+
+  if (recover) {
+    board.run(60000, {}, nullptr);
+    assert(!board.master_address_confirmed_ && board.should_auto_detect_frame_format_() == auto_format);
+    board.set_master_address(0x03);
+  }
+  board.run(recover ? 40000 : 45000, ping, accept.c_str());
+
+  assert(board.data_reader.frame_format() == FrameFormat::HM && board.frame_format_confirmed_);
+  assert(board.master_address_ == 0x03 && board.master_address_confirmed_);
+  assert(board.announce_ack_received_ && board.registered_at);
+  if (!recover) {
+    assert(board.classic_announces() == 0);
+    assert(board.sent[0].second == hex_bytes(HM_ANNOUNCE_40));
+    assert(board.sent[0].first >= 40000 && board.sent[0].first <= 40100);
+  }
+
+  const size_t before = board.sent.size();
+  board.send_regular_remote_temperature_();
+  board.run(5000, ping, nullptr);
+  const std::vector<uint8_t> *report = nullptr;
+  for (size_t i = before; i < board.sent.size(); ++i) {
+    const auto &w = board.sent[i].second;
+    if (w.size() > 8 && w[2] == 0x55) {
+      report = &w;
+      break;
+    }
+  }
+  assert(report != nullptr);
+  if (hm_framing) {
+    assert((*report)[0] == 0xA0 && (*report)[6] == 0x40 && (*report)[8] == 0x03);
+  } else {
+    assert((*report)[0] == 0x40 && (*report)[1] == 0x03);
+  }
+}
+
+static void hm_unit03_checks() {
+  for (bool auto_format : {true, false})
+    for (bool hm_framing : {false, true})
+      for (bool recover : {false, true}) hm_unit03_flow(auto_format, hm_framing, recover);
 }
 
 static void hm_announce_echo_checks() {
@@ -6896,6 +6958,196 @@ static void quiet_after_discarded_bytes_checks() {
   assert(uart.transmitted == 13);
 }
 
+// An HM indoor unit's address, through the real loop().
+struct HmBoard : TestEstia {
+  RecordingUart uart;
+  explicit HmBoard(FrameFormat format = FrameFormat::NORMAL, bool auto_format = true) {
+    set_uart_parent(&uart);
+    if (auto_format)
+      set_frame_format_auto();
+    else
+      set_frame_format(format);
+    can_read_packet = true;
+    boot_millis_ = millis() - INITIAL_FRAME_SEND_BLOCK_MILLIS;
+  }
+  void receive(const std::vector<uint8_t> &wire) {
+    uart.rx.insert(uart.rx.end(), wire.begin(), wire.end());
+    for (int i = 0; i < 8 && uart.available() > 0; ++i) loop();
+    assert(uart.available() == 0);
+    data_reader.reset(false);  // the bus goes quiet between frames
+  }
+  bool hm() const { return data_reader.frame_format() == FrameFormat::HM; }
+  bool detected() const { return frame_format_confirmed_; }
+};
+
+static std::vector<uint8_t> bytes_of(const std::string &hex) {
+  std::vector<uint8_t> out;
+  std::istringstream in(hex);
+  unsigned value;
+  while (in >> std::hex >> value) out.push_back(value);
+  return out;
+}
+
+static std::vector<uint8_t> with_crc16(const std::string &hex) {
+  auto out = bytes_of(hex);
+  const uint16_t crc = crc16_mcrf4xx(out.data(), out.size());
+  out.push_back(crc >> 8);
+  out.push_back(crc);
+  return out;
+}
+
+static void hm_master_address_checks() {
+  const auto ping00 = bytes_of("A0 00 10 07 00 08 00 00 FE 00 8A 75 05");
+  const auto ping03 = bytes_of("A0 00 10 07 00 08 03 00 FE 00 8A 68 C9");
+  auto reply03 = bytes_of("A0 00 18 27 00 08 03 00 40 00 0D 08 03");
+  reply03.insert(reply03.end(), 30, 0xFE);
+  reply03.push_back(0x87);
+  reply03.push_back(0x21);
+  // An Estia R32 status (03 C6) from 08 00, captured, and the same from 08 03.
+  const auto r32_status00 = bytes_of("A0 00 1C 0F 00 08 00 00 FE 03 C6 C3 80 10 84 48 66 00 00 53 FB");
+  const auto r32_status03 = with_crc16("A0 00 1C 0F 00 08 03 00 FE 03 C6 C3 80 10 84 48 66 00 00");
+
+  // Auto: one ping is enough, at 0x00 as before and now at another address.
+  for (auto ping : {ping00, ping03}) {
+    HmBoard board;
+    board.receive(ping);
+    assert(board.detected() && board.hm());
+    assert(board.master_address_ == ping[6] && board.master_address_confirmed_);
+  }
+  // Auto: nothing is confirmed without the whole frame and its CRC-16.
+  for (auto ping : {ping00, ping03}) {
+    HmBoard board;
+    board.receive({ping.begin(), ping.end() - 1});
+    assert(!board.detected() && board.master_address_ == 0x00);
+    auto bad = ping;
+    bad.back() ^= 1;
+    board.receive(bad);
+    assert(!board.detected() && board.master_address_ == 0x00 && !board.master_address_confirmed_);
+  }
+  // A remote's ping (mode 00) names no master.
+  {
+    HmBoard board;
+    board.receive(with_crc16("A0 00 10 07 00 00 41 00 FE 00 8A"));
+    assert(!board.detected() && board.master_address_ == 0x00);
+  }
+  // A fixed master: is never changed.
+  {
+    HmBoard other;
+    other.set_master_address(0x00);
+    other.receive(ping03);
+    assert(!other.detected() && other.master_address_ == 0x00 && !other.master_address_auto_);
+    HmBoard same;
+    same.set_master_address(0x03);
+    same.receive(ping03);
+    assert(same.detected() && same.hm() && same.master_address_ == 0x03);
+  }
+  // An HM unit at 0x00 sends 95 and 98 after a restart, possibly before any ping.
+  // They must not be taken as A0, which could not be undone.
+  for (const char *type : {"95", "98"}) {
+    HmBoard board;
+    board.receive(with_crc16(std::string("A0 00 ") + type + " 0B 00 08 00 00 F0 85 42 68 84 00 10"));
+    board.receive(with_crc16(std::string("A0 00 ") + type + " 0B 00 08 00 00 F0 03 C6 68 84 00 10"));
+    assert(!board.detected());
+    board.receive(ping00);
+    assert(board.hm());
+  }
+  // Estia R32: a status first is A0 at once.
+  {
+    HmBoard board;
+    board.receive(r32_status00);
+    assert(board.detected() && board.data_reader.frame_format() == FrameFormat::A0);
+  }
+  // Its ping is the same bytes as an HM unit's at 0x00, so HM comes first and the
+  // status corrects it. Nothing queued for the HM bus is sent.
+  for (uint8_t type : {0x1C, 0x58}) {
+    HmBoard board;
+    board.receive(ping00);
+    assert(board.hm());
+    DataFrame command{};
+    command.source = 0x40;
+    command.opcode1 = OPCODE_PARAMETER;
+    command.data_length = 2;
+    command.data[2] = command.calculate_crc();
+    board.write_queue_.push(command);
+    board.last_unconfirmed_command_ = command;
+    board.raw_write_queue_.push(bytes_of("40 00 11 00"));
+    assert(board.enqueue_sensor_query_(0x02));
+    board.remote_reannounce_pending_ = true;
+    auto status = r32_status00;
+    status.resize(status.size() - 2);
+    status[2] = type;
+    const uint16_t crc = crc16_mcrf4xx(status.data(), status.size());
+    status.push_back(crc >> 8);
+    status.push_back(crc);
+    board.receive(status);
+    assert(board.detected() && board.data_reader.frame_format() == FrameFormat::A0);
+    assert(board.estia_master_address_ == 0x0800 && board.estia_source_address_ == board.remote_address_);
+    assert(board.write_queue_.empty() && board.raw_write_queue_.empty());
+    assert(!board.last_unconfirmed_command_.has_value() && board.pending_count_ == 0);
+    assert(!board.remote_reannounce_pending_);
+    board.last_received_frame_millis_ = millis() - 10000;
+    board.last_sent_frame_millis_ = millis() - 10000;
+    for (int i = 0; i < 5; ++i) board.loop();
+    for (const auto &write : board.uart.writes) assert(write.size() > 2 && write[0] == 0xA0 && write[1] == 0x00);
+  }
+  // At another address too.
+  {
+    HmBoard board;
+    board.receive(ping03);
+    board.receive(r32_status00);  // another address: not this master
+    assert(board.hm());
+    auto bad = r32_status03;
+    bad.back() ^= 1;
+    board.receive(bad);
+    assert(board.hm());
+    board.receive(r32_status03);
+    assert(board.data_reader.frame_format() == FrameFormat::A0);
+    assert(board.master_address_ == 0x03 && board.estia_master_address_ == 0x0803);
+  }
+  // Only that status switches. The first two 95 frames are captured from an HM
+  // unit; the rest have 03 C6, or another 03 xx type, under an opcode that does not count.
+  for (auto ping : {ping00, ping03}) {
+    HmBoard board;
+    board.receive(ping);
+    const std::string unit = ping[6] == 0x03 ? "03" : "00";
+    for (const auto &wire : {bytes_of("A0 00 95 0B 00 08 03 00 F0 85 42 68 84 00 10 5E 77"),
+                             bytes_of("A0 00 95 0B 00 08 03 00 F0 BC 8D 2A 77 00 10 D1 CE"),
+                             with_crc16("A0 00 95 0B 00 08 " + unit + " 00 F0 03 C6 68 84 00 10"),
+                             with_crc16("A0 00 98 0B 00 08 " + unit + " 00 F0 03 C6 68 84 00 10"),
+                             with_crc16("A0 00 18 0B 00 08 " + unit + " 00 40 03 C6 68 84 00 10"),
+                             with_crc16("A0 00 58 0B 00 08 " + unit + " 00 FE 03 C4 68 84 00 10"),
+                             with_crc16("A0 00 55 0B 00 00 40 08 " + unit + " 03 C6 68 84 00 10")}) {
+      board.receive(wire);
+      assert(board.hm());
+    }
+  }
+  // frame_format: hm with no master: the ping names it, then it answers.
+  {
+    HmBoard board(FrameFormat::HM, false);
+    board.receive(ping03);
+    assert(board.master_address_ == 0x03 && board.master_address_confirmed_);
+    board.receive(reply03);
+    assert(board.announce_ack_received_);
+  }
+  {
+    HmBoard board(FrameFormat::HM, false);
+    board.receive(ping00);
+    assert(board.master_address_ == 0x00 && board.master_address_confirmed_);
+    board.receive(r32_status00);
+    assert(board.hm());  // a configured format never changes
+  }
+  {
+    HmBoard board(FrameFormat::HM, false);
+    auto bad = ping03;
+    bad.back() ^= 1;
+    board.receive(bad);
+    assert(board.master_address_ == 0x00 && !board.master_address_confirmed_);
+    board.set_master_address(0x00);
+    board.receive(ping03);
+    assert(board.master_address_ == 0x00);
+  }
+}
+
 int main() {
   setup_sim_seed();
   zone_mode_capability_checks();
@@ -6998,6 +7250,8 @@ int main() {
   function_checks();
   contact_during_scan_checks();
   test_hm_transmit_framing = false;
+  hm_master_address_checks();
+  hm_unit03_checks();
   TestEstia unit;
   unit.set_frame_format(FrameFormat::A0);
   ToshibaAbEstiaZoneClimate z1(&unit), z2(&unit, 2);

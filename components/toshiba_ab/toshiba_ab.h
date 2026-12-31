@@ -2068,8 +2068,11 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   bool has_tu2c_quiet_time_elapsed_(uint32_t now) const;
   bool should_auto_detect_frame_format_() const { return frame_format_auto_ && !frame_format_confirmed_; }
   void confirm_frame_format_(FrameFormat format, const char *reason);
-  void watch_auto_frame_format_byte_(uint8_t byte);
-  bool maybe_auto_detect_hm_frame_(DataFrame *frame);
+  bool watch_auto_frame_format_byte_(uint8_t byte);
+  bool auto_detect_hm_frame_(const DataFrame &wire, uint16_t total);
+  static bool is_a0_status_(const uint8_t *wire, uint16_t total, uint8_t master);
+  void switch_hm_to_a0_();
+  bool is_hm_master_ping_(const DataFrame *frame) const;
   bool is_hm_wire_frame_from_master_(const DataFrame *frame) const;
 
 
@@ -2658,6 +2661,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   bool frame_format_auto_{true};
   bool frame_format_confirmed_{false};
   bool hm_transmit_framing_{false};
+  bool hm_auto_detected_{false};  // a later A0 status means the detection was wrong
   uint8_t auto_a0_prefix_match_{0};
   bool auto_a0_collecting_{false};
   uint8_t auto_a0_buffer_[DATA_FRAME_MAX_SIZE + 2]{};
