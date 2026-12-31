@@ -1122,6 +1122,10 @@ void ToshibaAbClimate::handle_remote_address_collision_(uint8_t address, const c
   const uint8_t min_address = estia ? TOSHIBA_ESTIA_REMOTE_DEFAULT
                                   : tu2c ? TOSHIBA_TU2C_REMOTE_DEFAULT : TOSHIBA_REMOTE_DEFAULT;
   if (address < min_address || address > max_address || address == sensor_address) return;
+  if (!this->remote_address_auto_ && address == this->remote_address_ &&
+      !this->occupied_remote_addresses_.test(address)) {
+    ESP_LOGW(TAG, "Remote 0x%02X already in use. Remove 'remote' from YAML to enable automatic reassignment", address);
+  }
   this->occupied_remote_addresses_.set(address);
   if (!this->remote_address_auto_ || address != this->remote_address_) return;
 
@@ -1168,6 +1172,7 @@ void ToshibaAbClimate::handle_remote_address_collision_(uint8_t address, const c
   }
   if (next > max_address) {
     this->remote_address_available_ = false;
+    this->publish_local_remote_address_();
     this->announce_ack_received_ = false;
     ESP_LOGW(TAG, "No unused remote address remains through 0x%02X; suppressing remote transmissions", max_address);
     return;
@@ -1175,6 +1180,7 @@ void ToshibaAbClimate::handle_remote_address_collision_(uint8_t address, const c
   this->remote_address_ = next;
   this->remote_address_available_ = true;
   if (a0) this->estia_source_address_ = next;
+  this->publish_local_remote_address_();
   if (estia || a0) {
     ESP_LOGI(TAG, "%s at 0x%02X; switching to remote address 0x%02X", reason, old, next);
     return;
@@ -1318,12 +1324,22 @@ void ToshibaAbClimate::ext_temp_sign_of_life_() {
 // From the 1 s timer too: the expiry is latched, so millis() wrapping around
 // can't make an old value look new.
 void ToshibaAbClimate::ext_temp_age_tick_() {
-  if (!this->ext_temp_clock_started_ || this->ext_temp_expired_ ||
-      millis() - this->ext_temp_life_ms_ < this->ext_temp_max_age_ms_)
-    return;
-  this->ext_temp_expired_ = true;
-  ESP_LOGW(TAG, "External temperature sensor: no sign of life for %" PRIu32 " s, not using it",
-           this->ext_temp_max_age_ms_ / 1000);
+  if (!this->ext_temp_clock_started_) return;
+  if (!this->ext_temp_expired_ && millis() - this->ext_temp_life_ms_ >= this->ext_temp_max_age_ms_) {
+    this->ext_temp_expired_ = true;
+    ESP_LOGW(TAG, "External temperature sensor: no sign of life for %" PRIu32 " s, not using it",
+             this->ext_temp_max_age_ms_ / 1000);
+  }
+  // The value the report holds ages from the last sign of life of a usable
+  // sensor: a heartbeat alone doesn't keep it. Dropping it is final, so
+  // millis() wrapping around can't bring it back.
+  if (std::isnan(this->report_last_external_)) return;
+  if (!this->ext_temp_expired_ && this->ext_temp_sensor_->has_state() &&
+      this->ext_temp_in_range_(this->ext_temp_sensor_->state)) {
+    this->report_external_life_ms_ = this->ext_temp_life_ms_;
+  } else if (this->ext_temp_expired_ || millis() - this->report_external_life_ms_ >= this->ext_temp_max_age_ms_) {
+    this->report_last_external_ = NAN;
+  }
 }
 
 // intake_air_valid_range, and what the report's one byte can carry if that
@@ -1357,36 +1373,49 @@ float ToshibaAbClimate::ext_temp_value_() {
 // What the periodic temperature report carries. In order:
 //   1. the external sensor,
 //   2. TA - 0.5, while the last accepted TA is under 10 minutes old,
-//   3. the last of those two, resent unchanged,
-//   4. with no such reading since boot, the unit's status room temperature,
-//   5. nothing. Never the setpoint or a made-up number.
-// With DN 32 = 1 the status room temperature follows the reports (+0.5 heating,
-// -0.5 off), so sending it back would feed on itself. Only one value is used,
-// saved from before this board's first report since boot. It may still echo a
-// report from before the reboot: one saved value can't feed back.
+//   3. the last external value, unless a TA was reported since. With max_age it
+//      is kept only that long after the sensor's last sign of life,
+//   4. the last TA - 0.5, however old,
+//   5. with no TA since boot, the setpoint, after 60 s with nothing else: a unit
+//      that never answers TA would otherwise raise E03.
+// The unit's status room temperature is never used: a unit may send it only in
+// reply to this report, and with DN 32 = 1 it follows the reports.
 // Normal/HM send nothing outside the valid range. TU2C keeps its unfiltered
-// TA, which doesn't expire, and has no status fallback.
+// TA, which doesn't expire.
 bool ToshibaAbClimate::select_report_temperature_(bool tu2c, float &temperature) {
   const float lo = this->intake_air_valid_min_, hi = this->intake_air_valid_max_;
   auto valid = [tu2c, lo, hi](float t) { return std::isfinite(t) && (tu2c || (t >= lo && t <= hi)); };
   const float external = this->ext_temp_value_();
   const float ta = this->intake_air_temperature_ - 0.5f;
+  const bool waiting = this->report_source_ == ReportSource::NOTHING || this->report_source_ == ReportSource::SETPOINT;
   ReportSource source = ReportSource::NOTHING;
   if (valid(external)) {
     source = ReportSource::EXTERNAL_SENSOR;
-    temperature = this->report_last_reading_ = external;
+    temperature = this->report_last_external_ = external;
+    this->report_external_life_ms_ = this->ext_temp_life_ms_;
   } else if (valid(ta) && (tu2c || this->intake_air_age_ms_() < TA_LAST_GOOD_MAX_AGE_MS)) {
     source = ReportSource::TA;
-    temperature = this->report_last_reading_ = ta;
+    temperature = ta;
+    this->report_last_external_ = NAN;  // older than this TA
   } else {
-    // A TA that went stale before it was ever reported is still a reading.
-    if (std::isnan(this->report_last_reading_) && valid(ta)) this->report_last_reading_ = ta;
-    if (std::isfinite(this->report_last_reading_)) {
-      source = ReportSource::LAST_READING;
-      temperature = this->report_last_reading_;
-    } else if (!tu2c && std::isfinite(this->report_boot_room_c_)) {
-      source = ReportSource::BOOT_STATUS;
-      temperature = this->report_boot_room_c_;
+    if (valid(this->report_last_external_)) {
+      source = ReportSource::HELD_EXTERNAL;
+      temperature = this->report_last_external_;
+    } else if (valid(ta)) {
+      source = ReportSource::LAST_TA;
+      temperature = ta;
+    } else {
+      if (!waiting) {
+        this->report_nothing_since_ms_ = millis();
+        this->report_nothing_warned_ = false;
+      }
+      // intake_air_temperature_ is only ever set from a TA reading.
+      if (std::isnan(this->intake_air_temperature_) && valid(this->target_temperature) &&
+          (this->report_source_ == ReportSource::SETPOINT ||
+           (waiting && millis() - this->report_nothing_since_ms_ >= REPORT_SETPOINT_DELAY_MS))) {
+        source = ReportSource::SETPOINT;
+        temperature = this->target_temperature;
+      }
     }
     // Keep reading TA: after three A2 replies it is otherwise asked only every 30 minutes.
     this->intake_air_backoff_.misses = 0;
@@ -1399,20 +1428,21 @@ bool ToshibaAbClimate::select_report_temperature_(bool tu2c, float &temperature)
       if (changed && this->ext_temp_sensor_ != nullptr)
         ESP_LOGW(TAG, "External temperature sensor unavailable: reporting TA - 0.5 °C");
       break;
-    case ReportSource::LAST_READING:
+    case ReportSource::HELD_EXTERNAL:
       if (changed)
-        ESP_LOGW(TAG, "No current temperature reading: resending the last one, %.1f °C", temperature);
-      break;
-    case ReportSource::BOOT_STATUS:
-      if (changed)
-        ESP_LOGW(TAG, "No temperature reading since boot: reporting the unit's status room temperature, %.1f °C",
+        ESP_LOGW(TAG, "No current temperature reading: resending the external sensor's last value, %.1f °C",
                  temperature);
       break;
+    case ReportSource::LAST_TA:
+      if (changed)
+        ESP_LOGW(TAG, "No current temperature reading: resending the last TA - 0.5 °C, %.1f °C", temperature);
+      break;
+    case ReportSource::SETPOINT:
+      if (changed)
+        ESP_LOGW(TAG, "No temperature reading since boot: reporting the setpoint, %.1f °C", temperature);
+      break;
     case ReportSource::NOTHING:
-      if (changed) {
-        this->report_nothing_since_ms_ = millis();
-        this->report_nothing_warned_ = false;
-      } else if (!this->report_nothing_warned_ && millis() - this->report_nothing_since_ms_ >= 60000) {
+      if (!this->report_nothing_warned_ && millis() - this->report_nothing_since_ms_ >= REPORT_SETPOINT_DELAY_MS) {
         this->report_nothing_warned_ = true;
         ESP_LOGW(TAG, "No temperature to report for 60 s: the unit may raise E03 at about 3 minutes");
       }
@@ -2881,6 +2911,7 @@ void ToshibaAbClimate::setup() {
   }
 
   this->update_frame_validation_();
+  this->publish_local_remote_address_();
   this->publish_bus_inventory_();
 
     // next block manages the temp reporting to the central unit using the external sensor approach if configured,
@@ -3516,11 +3547,6 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
                 TEMPERATURE_CONVERSION_OFFSET;
             this->ta_unit_room_c_ = tcc_state.room_temp;
             this->ta_unit_room_ms_ = millis();
-            // The one status value select_report_temperature_() may use.
-            if (!this->room_report_queued_ && std::isnan(this->report_boot_room_c_) &&
-                tcc_state.room_temp >= this->intake_air_valid_min_ &&
-                tcc_state.room_temp <= this->intake_air_valid_max_)
-              this->report_boot_room_c_ = tcc_state.room_temp;
           }
 
           tcc_state.preheating  = (frame->data[STATUS_DATA_FLAGS_BYTE] & 0b00000010) >> 1;
@@ -3558,12 +3584,12 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
       // current address, shift to the next address up to 0x49, skipping 0x42
       // because it is reserved for external room-temperature reports.
       this->handle_remote_address_collision_(frame->source, "Remote auto-address collision detected");
+      if (frame->source != TOSHIBA_TEMP_SENSOR) this->record_discovered_address_(frame->source, true);
       ESP_LOGD(TAG, "Received data from remote:");
 
       // Remote announce: 40 F0 15 02 00 0D ..
       if (this->is_remote_announce_frame_(frame)) {
         log_data_frame("Remote announce", frame);
-        this->handle_remote_address_collision_(frame->source, "Remote announce collision detected");
 
       // Remote temperature push: 40 00 55 05 08 81 01 6E 00 .., converted HM
       // 40 00 55 06 08 81 01 71 00 00.
@@ -3603,7 +3629,6 @@ void ToshibaAbClimate::process_received_data(const struct DataFrame *frame) {
                 frame->data[1] == OPCODE2_PING_PONG &&          // 0x0C
                 frame->data[2] == OPCODE2_READ_STATUS) {       // 0x81
         log_data_frame("Remote PING", frame);
-        this->record_discovered_address_(frame->source, true);
         
         // Auto-update master address if enabled and different from current
         if (this->master_address_auto_ &&
@@ -4442,8 +4467,15 @@ void ToshibaAbClimate::record_discovered_address_(uint8_t address, bool remote) 
   if (addresses.test(address)) return;
 
   addresses.set(address);
-  ESP_LOGI(TAG, "Discovered %s keepalive address 0x%02X", remote ? "remote" : "indoor unit", address);
+  ESP_LOGI(TAG, "Discovered %s address 0x%02X", remote ? "remote" : "indoor unit", address);
   this->publish_bus_inventory_();
+}
+
+void ToshibaAbClimate::publish_local_remote_address_() {
+  if (this->local_remote_address_sensor_ == nullptr) return;
+  char address[5];
+  std::snprintf(address, sizeof(address), "0x%02X", unsigned(this->remote_address_));
+  this->local_remote_address_sensor_->publish_state(this->remote_address_available_ ? address : "Unavailable");
 }
 
 void ToshibaAbClimate::publish_bus_inventory_() {
@@ -5579,12 +5611,6 @@ void ToshibaAbClimate::send_command(const struct DataFrame command) {
   if (!this->enqueue_command_(command)) {
     return;
   }
-  // From here the status room temperature may echo this board: the regular
-  // report, or the 0x42 one, which reads back as the sent value + 0.5
-  // (tested 2026-12-29).
-  if (!command.is_tu2c() && (command.opcode1 == OPCODE_TEMPERATURE ||
-                             (command.source == TOSHIBA_TEMP_SENSOR && command.opcode1 == OPCODE_PARAMETER)))
-    this->room_report_queued_ = true;
 
   if (command.is_tu2c()) {
     log_tu2c_data_frame("Enqueue command", &command);

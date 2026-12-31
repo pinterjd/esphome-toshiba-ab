@@ -401,6 +401,39 @@ static void tu2c_address_checks() {
   ack.raw[2] = 0x55;
   assert(fixed.is_tu2c_registration_ack_(&ack));
 
+  for (auto format : {FrameFormat::NORMAL, FrameFormat::HM}) {
+    TestEstia board;
+    board.set_frame_format(format);
+    board.boot_millis_ = millis() - 2 * INITIAL_FRAME_SEND_BLOCK_MILLIS;
+    text_sensor::TextSensor local;
+    board.set_local_remote_address_text_sensor(&local);
+    board.publish_local_remote_address_();
+    assert(local.state == "0x40");
+    // A wall controller's classic frame at 0x40.
+    auto wall = board.classic_announce_frame_();
+    board.remember_tx_frame_for_echo_(wall.raw, wall.size(), false);
+    assert(board.receive_data_frame(&wall));
+    assert(board.remote_address_ == 0x40);
+    board.last_tx_frame_for_echo_.reset();
+    assert(board.receive_data_frame(&wall));
+    assert(local.state == "0x41");
+    // The replacement announce: queued at once in classic; on HM, loop() starts the rounds again.
+    if (format == FrameFormat::NORMAL) {
+      assert(board.write_queue_.size() == 1 && board.write_queue_.front().source == 0x41);
+    } else {
+      assert(board.write_queue_.empty() && board.remote_reannounce_pending_);
+      assert(board.hm_announce_frame_()[6] == 0x41);
+    }
+    board.send_ping();
+    assert(board.write_queue_.back().source == 0x41);
+    assert(board.write_queue_.back().validate_crc());
+    TestEstia pinned;
+    pinned.set_remote_address(0x40);
+    pinned.set_frame_format(format);
+    assert(pinned.receive_data_frame(&wall));
+    assert(pinned.remote_address_ == 0x40);
+  }
+
   TestEstia normal;
   normal.set_frame_format(FrameFormat::NORMAL);
   assert(normal.remote_address_ == 0x40);
@@ -408,6 +441,26 @@ static void tu2c_address_checks() {
   assert(normal.remote_address_ == 0x41);
   normal.handle_remote_address_collision_(0x41, "test");
   assert(normal.remote_address_ == 0x43);
+}
+
+static void esp_address_checks() {
+  for (auto format : {FrameFormat::NORMAL, FrameFormat::HM, FrameFormat::TU2C, FrameFormat::A0, FrameFormat::ESTIA}) {
+    TestEstia unit;
+    text_sensor::TextSensor address;
+    unit.set_frame_format(format);
+    unit.boot_millis_ = millis();
+    unit.set_local_remote_address_text_sensor(&address);
+    unit.publish_local_remote_address_();
+    const bool tu2c = format == FrameFormat::TU2C;
+    const bool estia = format == FrameFormat::ESTIA;
+    assert(address.state == (tu2c ? "0x50" : estia ? "0x60" : "0x40"));
+    unit.handle_remote_address_collision_(unit.remote_address_, "test");
+    assert(address.state == (tu2c ? "0x51" : estia ? "0x61" : "0x41"));
+    if (format == FrameFormat::A0) assert(unit.estia_source_address_ == unit.remote_address_);
+    for (int i = 0; i < 10 && unit.remote_address_available_; ++i)
+      unit.handle_remote_address_collision_(unit.remote_address_, "test");
+    assert(address.state == "Unavailable");
+  }
 }
 
 static void startup_address_checks() {
@@ -997,9 +1050,8 @@ static void regular_temperature_checks() {
     return f;
   };
   report(0x01, 117);  // TA 24 C minus 0.5 C, independent of control temperature.
-  unit.intake_air_temperature_ = NAN;
   unit.target_temperature = 25.0f;
-  report(0x01, 117);  // The last reading again, not the target.
+  report(0x01, 117);  // TU2C's TA doesn't expire, and the target isn't sent.
   sensor::Sensor room;
   unit.set_ext_temp_source(&room);
   room.publish_state(22.5f);
@@ -6869,6 +6921,7 @@ int main() {
   first_gen_feature_control_checks();
   control_checks();
   tu2c_address_checks();
+  esp_address_checks();
   startup_address_checks();
   intake_air_temperature_checks();
   hm_mixed_framing_status_checks();

@@ -369,6 +369,9 @@ static constexpr uint16_t MONITOR_TEMPERATURE_SENTINEL = 0xFFE1;
 static constexpr float TA_JUMP_HOLD_C = 8.0f;
 static constexpr float TA_JUMP_CONFIRM_C = 1.0f;
 static constexpr uint32_t TA_LAST_GOOD_MAX_AGE_MS = 10UL * 60UL * 1000UL;
+// How long a board with no TA since boot and no external value reports nothing
+// before it sends the setpoint. A u-series head raises E03 at about 3 minutes.
+static constexpr uint32_t REPORT_SETPOINT_DELAY_MS = 60UL * 1000UL;
 
 // CRC-16/MCRF4XX: poly 0x8408 (reflected 0x1021), init 0xFFFF, no final XOR.
 // Used by A0/Estia frames and by the trailer of HM frames, both over the
@@ -1733,6 +1736,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void set_indoor_unit_count_text_sensor(text_sensor::TextSensor *sensor) { this->indoor_unit_count_text_sensor_ = sensor; }
   void set_indoor_units_text_sensor(text_sensor::TextSensor *sensor) { this->indoor_units_text_sensor_ = sensor; }
   void set_remote_count_text_sensor(text_sensor::TextSensor *sensor) { this->remote_count_text_sensor_ = sensor; }
+  void set_local_remote_address_text_sensor(text_sensor::TextSensor *sensor) { local_remote_address_sensor_ = sensor; }
   void set_remote_addresses_text_sensor(text_sensor::TextSensor *sensor) { this->remote_addresses_text_sensor_ = sensor; }
 
 
@@ -1750,7 +1754,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void tu2c_remote_announce();
   void tu2c_send_ping();
   void send_regular_remote_temperature_();
-  enum class ReportSource : uint8_t { NONE, EXTERNAL_SENSOR, TA, LAST_READING, BOOT_STATUS, NOTHING };
+  enum class ReportSource : uint8_t { NONE, EXTERNAL_SENSOR, TA, HELD_EXTERNAL, LAST_TA, SETPOINT, NOTHING };
   bool select_report_temperature_(bool tu2c, float &temperature);
   void set_always_report_temperature(bool enabled) { always_report_temperature_ = enabled; }
   // hm_transmit_framing: hm. Only config validation allows it, with frame_format: hm.
@@ -2412,6 +2416,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   text_sensor::TextSensor *indoor_unit_count_text_sensor_{nullptr};
   text_sensor::TextSensor *indoor_units_text_sensor_{nullptr};
   text_sensor::TextSensor *remote_count_text_sensor_{nullptr};
+  void publish_local_remote_address_();
+  text_sensor::TextSensor *local_remote_address_sensor_{nullptr};
   text_sensor::TextSensor *remote_addresses_text_sensor_{nullptr};
   std::bitset<256> discovered_indoor_units_{};
   std::bitset<256> discovered_remotes_{};
@@ -2507,9 +2513,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   uint32_t ta_unit_room_ms_{0};
   uint8_t ta_unit_bad_readings_{0};
   ReportSource report_source_{ReportSource::NONE};
-  float report_last_reading_{NAN};  // last external sensor or TA - 0.5 value
-  float report_boot_room_c_{NAN};   // status room temperature from before the first report
-  bool room_report_queued_{false};  // a 0x55 or 0x42 report since boot
+  float report_last_external_{NAN};  // last reported external value, until a TA replaces it
+  uint32_t report_external_life_ms_{0};  // its last sign of life (max_age)
   bool report_nothing_warned_{false};
   uint32_t report_nothing_since_ms_{0};
   uint16_t ta_unit_warnings_{0};

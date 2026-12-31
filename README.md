@@ -193,6 +193,26 @@ installation steps and enclosure details are collected in the
 
 </details>
 
+### Checking for a remote address collision
+
+Leave `remote` out of the climate configuration for automatic addressing.
+Setting `remote: 0x40` fixes the ESP at that address even if another controller
+uses it. This option is independent of `frame_format`.
+
+With the updated component, compare these diagnostics in Home Assistant or
+the ESPHome web interface after operating the wired controller.
+
+- **ESP address** shows the ESP's selected address for all five protocols.
+  The starting address is `0x40` for TCC-Link, HM and ESTIA R32, `0x50` for TU2C
+  and `0x60` for ESTIA R410A. If no address remains, it shows `Unavailable`.
+  On TCC-Link and HM, if a wall controller sends a valid frame from
+  `0x40`, the ESP normally moves to `0x41` and announces the new address.
+  It skips occupied addresses and reserves `0x42` for temperature reports.
+  The selected address alone does not confirm that the indoor unit acknowledged it.
+- **Toshiba Remote Addresses** lists other controllers observed in the first
+  three minutes. Seeing `0x40` here after the ESP moves is expected.
+  Automatic collision detection continues after this discovery window.
+
 <details>
 <summary><strong>Air-to-air systems (conventional air conditioning)</strong></summary>
 
@@ -492,16 +512,14 @@ The regular temperature report (`0x55`, sent by the header remote or with
 
 1. The external sensor, if its value is in that range and not older than `max_age`.
 2. TA − 0.5 °C, if the last plausible TA is under 10 minutes old.
-3. The last of those two, resent unchanged until a new one arrives.
-4. With no such reading since boot: the room temperature in the unit's status, taken once from a status that
-   came before the board's first `0x55` or `0x42` report. Later statuses don't change it.
-5. Otherwise nothing. The board keeps asking for TA, and warns after 60 s, because a u-series head raises E03
-   about three minutes without this report.
+3. The external sensor's last value, if no TA was reported since. With `max_age` set, only until `max_age` after
+   the sensor's last sign of life; without it, with no time limit.
+4. The last TA − 0.5 °C, however old, with no time limit.
+5. With no TA since boot and no usable external value: nothing for 60 s, then the setpoint, so that a unit which
+   never answers TA doesn't raise E03. Once there has been a TA, the setpoint is never sent.
 
-The setpoint is never sent, and neither is a value outside the range. Each fallback logs one warning. The
-status is used only once because with DN `32` = 1 it follows the reports (+0.5 °C in heating), so sending it
-back would feed on itself. The one value saved at boot may still echo a report from before the reboot.
-Resending the last reading (step 3) has no time limit: the unit goes on with that temperature.
+A value outside the range is never sent. Each fallback logs one warning. A unit that is sent the setpoint takes it
+for the room temperature, so give such a unit an external sensor.
 
 ### Read E8 numbers (Normal and HM)
 

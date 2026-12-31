@@ -35,46 +35,70 @@ struct Unit : bus_sim::Clock, TestEstia {
   void later(uint32_t ms) { g_sim_ms += ms; }
 };
 
-static void nothing_checks() {
+static constexpr uint32_t WAIT = REPORT_SETPOINT_DELAY_MS;
+
+// No TA ever and no external value: nothing for 60 s, then the setpoint.
+static void no_ta_checks() {
   Unit unit;
   unit.intake_air_backoff_.misses = 3;
   assert(unit.report() == -1 && unit.report_source_ == Source::NOTHING);
   assert(unit.intake_air_backoff_.misses == 0);  // TA is still asked for
-  unit.later(59999);
-  assert(unit.report() == -1 && !unit.report_nothing_warned_);
+  unit.later(WAIT - 1);
+  assert(unit.report() == -1);
   unit.later(1);
-  assert(unit.report() == -1 && unit.report_nothing_warned_);
-  // An external sensor with no state, then one out of range: still nothing.
+  assert(unit.report() == report_payload(29.0f) && unit.report_source_ == Source::SETPOINT);
+  // It follows the setpoint, and nothing starts the wait again.
+  unit.target_temperature = 21.0f;
+  assert(unit.report() == report_payload(21.0f) && unit.report_source_ == Source::SETPOINT);
+  // A sensor with no state, then one out of range: still the setpoint.
   unit.set_ext_temp_source(&unit.room);
-  assert(unit.report() == -1);
+  assert(unit.report() == report_payload(21.0f));
   unit.room.publish_state(-35.0f);
-  assert(unit.report() == -1);
-  // A status outside the valid range is not saved.
-  unit.status(50.0f);
-  assert(unit.report() == -1);
+  assert(unit.report() == report_payload(21.0f));
 }
 
-static void boot_status_checks() {
+// A setpoint the report may not send, or none yet.
+static void no_setpoint_checks() {
+  Unit unit;
+  unit.target_temperature = NAN;
+  assert(unit.report() == -1);
+  unit.later(WAIT);
+  assert(unit.report() == -1 && unit.report_nothing_warned_);
+  unit.set_intake_air_valid_range(10.0f, 25.0f);
+  unit.target_temperature = 29.0f;
+  assert(unit.report() == -1 && unit.report_source_ == Source::NOTHING);
+  unit.target_temperature = 22.0f;
+  assert(unit.report() == report_payload(22.0f));
+}
+
+// The unit's status room temperature is never used.
+static void status_ignored_checks() {
   Unit unit;
   unit.status(21.0f);
-  unit.status(23.0f);  // only the first is saved
-  assert(unit.report() == report_payload(21.0f) && unit.report_source_ == Source::BOOT_STATUS);
-  for (float c : {21.5f, 25.0f, 15.0f}) {
-    unit.status(c);
-    assert(unit.report() == report_payload(21.0f));
-  }
-  // TA replaces it as soon as it arrives.
+  assert(unit.report() == -1);
+  unit.later(WAIT);
+  // The status' setpoint (18), not its room temperature (21).
+  assert(unit.target_temperature == 18.0f && unit.report() == report_payload(18.0f));
+}
+
+// Once there has been a TA, the setpoint is never sent again.
+static void recovery_checks() {
+  Unit unit;
+  unit.report();
+  unit.later(WAIT);
+  assert(unit.report() == report_payload(29.0f));
   unit.ta(24.0f);
   assert(unit.report() == report_payload(23.5f) && unit.report_source_ == Source::TA);
-  // Stale, it is resent unchanged: not the status, not the boot value.
   unit.later(TA_LAST_GOOD_MAX_AGE_MS);
-  unit.status(19.0f);
-  for (int i = 0; i < 3; ++i) {
-    assert(unit.report() == report_payload(23.5f) && unit.report_source_ == Source::LAST_READING);
-    unit.later(30000);
+  for (int i = 0; i < 5; ++i) {
+    assert(unit.report() == report_payload(23.5f) && unit.report_source_ == Source::LAST_TA);
+    unit.later(WAIT);
   }
-  unit.ta(22.0f);
-  assert(unit.report() == report_payload(21.5f) && unit.report_source_ == Source::TA);
+  // A TA that went stale before any report is still a reading.
+  Unit early;
+  early.ta(24.0f);
+  early.later(TA_LAST_GOOD_MAX_AGE_MS);
+  assert(early.report() == report_payload(23.5f) && early.report_source_ == Source::LAST_TA);
 }
 
 static void external_sensor_checks() {
@@ -83,72 +107,79 @@ static void external_sensor_checks() {
   unit.room.publish_state(22.5f);
   unit.ta(24.0f);
   assert(unit.report() == report_payload(22.5f) && unit.report_source_ == Source::EXTERNAL_SENSOR);
-  // Unavailable: TA while fresh, then that TA resent.
+  // Unavailable: TA while fresh, then that TA resent: it is the newer of the two.
   unit.room.publish_state(NAN);
   assert(unit.report() == report_payload(23.5f) && unit.report_source_ == Source::TA);
   unit.later(TA_LAST_GOOD_MAX_AGE_MS);
-  assert(unit.report() == report_payload(23.5f) && unit.report_source_ == Source::LAST_READING);
+  assert(unit.report() == report_payload(23.5f) && unit.report_source_ == Source::LAST_TA);
   unit.room.publish_state(20.0f);
   assert(unit.report() == report_payload(20.0f) && unit.report_source_ == Source::EXTERNAL_SENSOR);
-  // With TA already stale, the external value is the last reading.
+  // With TA already stale, the external value is held. No max_age: no limit.
   unit.room.publish_state(NAN);
-  assert(unit.report() == report_payload(20.0f) && unit.report_source_ == Source::LAST_READING);
+  for (int i = 0; i < 100; ++i) {
+    unit.later(60u * 60 * 1000);
+    unit.ext_temp_age_tick_();
+    assert(unit.report() == report_payload(20.0f) && unit.report_source_ == Source::HELD_EXTERNAL);
+  }
 }
 
-static void stale_ta_checks() {
-  // A TA that went stale before any report is still a real reading.
+static void rollover_checks() {
   Unit unit;
-  unit.status(21.0f);
-  unit.ta(24.0f);
-  unit.later(TA_LAST_GOOD_MAX_AGE_MS);
-  assert(unit.report() == report_payload(23.5f) && unit.report_source_ == Source::LAST_READING);
+  g_sim_ms = UINT32_MAX - WAIT / 2;
+  assert(unit.report() == -1);
+  unit.later(WAIT - 1);  // millis() wraps here
+  assert(unit.report() == -1);
+  unit.later(1);
+  assert(unit.report() == report_payload(29.0f));
+  unit.later(UINT32_MAX - WAIT);  // 49.7 days on: no second wait
+  assert(unit.report() == report_payload(29.0f));
 }
 
-// DN 32 = 1: each status room temperature is the last report + 0.5 °C.
-static void echo_checks() {
-  {
-    // Only the status at boot: one value, however long the unit echoes it.
-    Unit unit;
-    unit.status(21.0f);
-    for (int i = 0; i < 20; ++i) {
-      const int sent = unit.report();
-      assert(sent == report_payload(21.0f));
-      unit.status(sent / 2.0f - 35.0f + 0.5f);
-      unit.later(30000);
-    }
-  }
-  {
-    // A status that follows this board's 0x55 report is not saved.
-    Unit unit;
-    unit.ta(24.0f);
-    assert(unit.report() == report_payload(23.5f));
-    unit.status(24.0f);
-    assert(std::isnan(unit.report_boot_room_c_));
-  }
-  {
-    // Nor one that follows the 0x42 report.
-    Unit unit;
+// TU2C sends the setpoint too, and keeps its unfiltered TA.
+static void tu2c_checks() {
+  Unit unit;
+  unit.set_frame_format(FrameFormat::TU2C);
+  const auto sent = [&]() {
     unit.write_queue_ = {};
-    unit.send_remote_temp(19.0f);
-    assert(unit.write_queue_.size() == 1 && unit.room_report_queued_);
-    unit.status(19.5f);
-    assert(std::isnan(unit.report_boot_room_c_) && unit.report() == -1);
-  }
-  {
-    // A report that was dropped (read-only) echoes nothing.
-    Unit unit;
-    unit.read_only_ = true;
-    unit.send_remote_temp(19.0f);
-    assert(!unit.room_report_queued_);
-  }
+    unit.send_regular_remote_temperature_();
+    return unit.write_queue_.empty() ? -1 : int(unit.write_queue_.front().raw[7]);
+  };
+  assert(sent() == -1);
+  unit.later(WAIT);
+  assert(sent() == report_payload(29.0f));
+  unit.ta(50.0f);
+  unit.later(TA_LAST_GOOD_MAX_AGE_MS);
+  assert(sent() == report_payload(49.5f) && unit.report_source_ == Source::TA);
+}
+
+// Through the real setup() and timers, on a unit that never answers TA.
+static void scheduled_checks() {
+  bus_sim::SchedulerScope scope;
+  bus_sim::Board board(0x00, 0x40);
+  board.report_last_external_ = NAN;
+  board.behaviour = [](const bus_sim::Question &, unsigned) { return bus_sim::Answer{bus_sim::Answer::NONE}; };
+  board.start_scheduled();
+  const auto reports = [&]() {
+    std::vector<std::pair<uint32_t, int>> out;
+    for (const auto &s : board.sent)
+      if (s.wire.size() > 7 && s.wire[2] == 0x55) out.push_back({s.start - board.start_ms, s.wire[7]});
+    return out;
+  };
+  board.run(180 * 1000);
+  const auto out = reports();
+  assert(!out.empty() && out.front().first >= WAIT && out.front().first < 2 * WAIT);
+  for (const auto &r : out) assert(r.second == report_payload(18.0f));
 }
 
 static void checks() {
-  nothing_checks();
-  boot_status_checks();
+  no_ta_checks();
+  no_setpoint_checks();
+  status_ignored_checks();
+  recovery_checks();
   external_sensor_checks();
-  stale_ta_checks();
-  echo_checks();
+  rollover_checks();
+  tu2c_checks();
+  scheduled_checks();
   std::cout << "Temperature report fallback checks passed\n";
 }
 
