@@ -427,7 +427,6 @@ void ToshibaAbClimate::switch_hm_to_a0_() {
   this->data_reader.set_frame_format(FrameFormat::A0);
   this->estia_master_address_ = 0x0800 | this->master_address_;
   this->estia_source_address_ = this->remote_address_;
-  this->publish_check_code_unknown_();
   this->check_hm_only_options_();
   if (this->full_detect_) this->apply_format_setup_();
   // Nothing queued for the HM bus may go out on this one.
@@ -2957,8 +2956,6 @@ void ToshibaAbClimate::setup() {
   this->announce_ack_received_ = false;
   this->configured_parity_even_ = this->hw_uart_parity_ == 1;
   this->bus_parity_even_ = this->configured_parity_even_;
-  // HM check codes read Unknown, not None, until the bus is known.
-  if (this->frame_format_auto_) this->publish_check_code_unknown_();
   this->set_interval(2000, [this]() { this->registration_tick_(); });
   // Register as soon as the listen window ends rather than on the next tick.
   this->set_timeout(INITIAL_FRAME_SEND_BLOCK_MILLIS, [this]() { this->registration_tick_(); });

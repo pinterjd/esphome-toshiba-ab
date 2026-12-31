@@ -1169,7 +1169,7 @@ not yet allowed to send, or the last press still being sent).
 
 ### Check codes (HM)
 
-With `frame_format: hm` (or `auto`, `Unknown` until the bus is known), two optional entities show the indoor unit's check code. Neither is created by
+With `frame_format: hm` (or `auto`, once the bus is known to be HM), two optional entities show the indoor unit's check code. Neither is created by
 default, and both only listen: the board never asks for the code or clears a fault.
 
 ```yaml

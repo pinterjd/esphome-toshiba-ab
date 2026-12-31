@@ -309,12 +309,6 @@ void ToshibaAbClimate::check_hm_only_options_() {
   ESP_LOGW(TAG, "This bus is %s, not HM: the options that need HM stay inactive", format_name(format));
 }
 
-// The configured options only HM has, for a board that doesn't know its bus yet.
-void ToshibaAbClimate::publish_check_code_unknown_() {
-  this->hm_check_code_ = HM_CHECK_CODE_UNHEARD;
-  if (this->fault_code_text_sensor_ != nullptr) this->fault_code_text_sensor_->publish_state("Unknown");
-}
-
 void ToshibaAbClimate::force_bus(FrameFormat format, bool even_parity) {
   this->apply_bus_parity_(even_parity);
   this->drop_queued_frames_();

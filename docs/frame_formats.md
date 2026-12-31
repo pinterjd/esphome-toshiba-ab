@@ -33,7 +33,8 @@ the hardware UART (RX on GPIO13 or GPIO3), the board works out parity, format an
 `parity: EVEN` keeps the older detection, and anything set explicitly (`frame_format`, `master`, `remote`,
 `fan_levels`) wins. The options that need HM (`fault_code`, `fault_active`, `defrosting`, `action_from_unit`,
 `filter_reset`, `fan_levels: 5`, `hm_transmit_framing: hm`) are accepted with `auto` and stay inactive until the
-bus is known to be HM; the check code reads `Unknown` until then. Entities that only `frame_format: a0` or
+bus is known to be HM; until then, and until the unit sends its
+first status, the check code and fault entities have no state, as with `frame_format: hm`. Entities that only `frame_format: a0` or
 `estia` create by themselves are not created. Entity traits changed by detection reach Home Assistant on its
 next connection. Only the HM path has been tried on hardware.
 

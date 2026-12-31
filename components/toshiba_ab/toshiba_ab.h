@@ -2044,7 +2044,6 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void detect_settled_();
   void set_louvre_options_(bool hm);
   void check_hm_only_options_();
-  void publish_check_code_unknown_();
   void drop_queued_frames_();
   void apply_format_setup_();
   void start_tu2c_registration_();

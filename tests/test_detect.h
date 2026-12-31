@@ -238,7 +238,7 @@ static void air_handler_checks() {
   board.every(hm("A0 00 10 07 00 00 40 00 FE 00 8A"), 1000, 7000, 150000);
   board.every(hm("A0 00 10 07 00 08 00 00 FE 00 8A"), 3000, 5000, 150000);
   board.start();
-  assert(board.codes == std::vector<std::string>{"Unknown"});
+  assert(board.codes.empty() && !board.check_code.has_state() && !board.fault.has_state());
   board.run(2000);
   assert(board.bus_parity_even_ && !board.frame_format_confirmed_);  // the remote's frame only
   board.run(3000);
@@ -248,12 +248,12 @@ static void air_handler_checks() {
   board.check_writes(true);
   assert(board.remote_address_ != 0x40);  // the AWSU52 has it
   assert(board.announce_ack_received_);
-  // Unknown until the unit's status says otherwise, then None.
-  assert(board.codes == std::vector<std::string>{"Unknown"});
+  // No state until the unit's status says, then None.
+  assert(board.codes.empty() && !board.check_code.has_state() && !board.fault.has_state());
   board.transmit(hm("A0 00 58 21 00 08 00 00 FE 00 81 35 44 00 00 6A 75 E9 00 55 55 40 00 00 00 76 6E 55 00 00 FF 00 "
                     "00 01 00 00 00"));
   board.run(2000);
-  assert(board.codes == (std::vector<std::string>{"Unknown", "None"}) && !board.fault.state);
+  assert(board.codes == std::vector<std::string>{"None"} && !board.fault.state);
   assert(!board.hm_only_warned_);
 }
 
@@ -303,7 +303,7 @@ static void classic_checks() {
   board.run(80000);
   board.check_writes(true);
   for (const auto &w : board.writes) assert(w.wire[0] == 0x40);
-  assert(board.hm_only_warned_ && board.codes == std::vector<std::string>{"Unknown"});
+  assert(board.hm_only_warned_ && board.codes.empty() && !board.fault.has_state());
   assert(!board.uses_five_fan_levels_() && !board.uses_hm_louver_() && louvre.traits.get_options().size() == 5);
 }
 
@@ -323,9 +323,9 @@ static void eight_n_one_checks() {
     assert(board.hm_only_warned_);
     // TU2C registration starts as it does with frame_format: tu2c.
     if (!estia) {
-      assert(board.tu2c_registration_started_ && board.codes == std::vector<std::string>{"Unknown"});
+      assert(board.tu2c_registration_started_ && board.codes.empty());
     } else {
-      assert(board.codes == (std::vector<std::string>{"Unknown", "None"}));
+      assert(board.codes == std::vector<std::string>{"None"});
     }
   }
 }
@@ -341,7 +341,7 @@ static void a0_checks() {
     board.start();
     board.run(10000);
     assert(board.format() == FrameFormat::A0 && board.bus_parity_even_);
-    assert(board.hm_only_warned_ && board.codes.back() == "Unknown");
+    assert(board.hm_only_warned_ && board.codes.empty() && !board.fault.has_state());
     board.run(50000);
     board.check_writes(true);
     for (const auto &w : board.writes) assert(w.wire[0] == 0xA0 && w.wire[1] == 0x00);
@@ -395,6 +395,95 @@ static void trial_checks() {
   }
 }
 
+// ---- check code at boot: auto against a fixed frame_format: hm ----
+
+// reddour's safety_gate script, on both boards: the lambda as written there,
+// with its ids as members.
+struct SafetyGate {
+  bool safety_code{false}, restore_blocked{false}, restore_on{true};
+  int turned_off{0};
+  void run(const std::string &code) {
+    safety_code = code == "J17" || code == "J29" || code == "J30" || code == "Unknown";
+    if (safety_code) {
+      if (restore_on) {
+        restore_blocked = true;
+        restore_on = false;
+        ++turned_off;
+      }
+    } else if (restore_blocked && code == "None") {  // no setting session, unit on
+      restore_blocked = false;
+      restore_on = true;
+    }
+  }
+};
+
+struct BootTrace {
+  std::vector<std::pair<uint32_t, std::string>> codes;
+  std::vector<std::pair<uint32_t, bool>> faults;
+  int restore_off{0};
+};
+
+static std::vector<uint8_t> hm_status(uint8_t unit, uint8_t marker) {
+  auto f = bytes_of("A0 00 58 21 00 08 00 00 FE 00 81 35 44 00 00 6A 75 E9 00 55 55 40 00 00 00 76 6E 55 00 00 FF 00 "
+                    "00 01 00 00 00");
+  f[6] = unit;
+  f[18] = marker;
+  return hm_wrap(f);
+}
+
+// One boot of one of the two boards, with the unit pinging every 5 s and its
+// status at 20 s and every 30 s after. `marker` FF: a fault is on at boot.
+static BootTrace boot_trace(uint8_t unit, bool fixed, uint8_t marker) {
+  bus_sim::SchedulerScope scope;
+  DetectBoard board;
+  const uint8_t remote = unit == 0x00 ? 0x41 : 0x40;
+  if (fixed) {
+    board.set_full_detect(false);
+    board.set_frame_format(FrameFormat::HM);
+    board.set_master_address(unit);
+    board.set_remote_address(remote);
+    board.sender_even = true;
+    board.bus_parity_even_ = true;
+    board.hw_uart_parity_ = 1;
+    board.uart.set_parity(uart::UART_CONFIG_PARITY_EVEN);
+  }
+  BootTrace trace;
+  SafetyGate gate;
+  board.check_code.add_on_state_callback([&](const std::string &code) {
+    trace.codes.emplace_back(board.elapsed(), code);
+    gate.run(code);
+  });
+  board.fault.add_on_state_callback([&](bool on) { trace.faults.emplace_back(board.elapsed(), on); });
+  // The script also runs every 5 s, on whatever the sensor holds.
+  for (uint32_t t = 0; t < 120000; t += 5000) board.at(t, [&]() { gate.run(board.check_code.state); });
+  auto ping = bytes_of("A0 00 10 07 00 08 00 00 FE 00 8A");
+  ping[6] = unit;
+  board.every(hm_wrap(ping), 2000, 5000, 120000);
+  board.every(hm_status(unit, marker), 20000, 30000, 120000);
+  board.start();
+  assert(board.codes.empty() && !board.check_code.has_state() && !board.fault.has_state());
+  board.run(100000);
+  assert(board.bus_is_hm_8e1() && board.master_address_ == unit);
+  trace.restore_off = gate.turned_off;
+  return trace;
+}
+
+static void boot_check_code_checks() {
+  for (const uint8_t unit : {0x00, 0x03}) {
+    for (const uint8_t marker : {0x00, 0xFF}) {
+      const BootTrace fixed = boot_trace(unit, true, marker);
+      const BootTrace automatic = boot_trace(unit, false, marker);
+      assert(automatic.codes == fixed.codes && automatic.faults == fixed.faults);
+      assert(automatic.restore_off == fixed.restore_off);
+      // The first state comes with the first status, and None only from a
+      // unit that said so. Unknown is a fault whose code was not heard.
+      assert(automatic.codes.size() == 1 && automatic.codes[0].first >= 20000);
+      assert(automatic.codes[0].second == (marker == 0 ? "None" : "Unknown"));
+      assert(automatic.restore_off == (marker == 0 ? 0 : 1));
+    }
+  }
+}
+
 // For a YAML lambda that sets the bus when detection has not.
 static void force_checks() {
   bus_sim::SchedulerScope scope;
@@ -431,6 +520,7 @@ static void checks() {
   late_unit_checks();
   trial_checks();
   force_checks();
+  boot_check_code_checks();
 }
 
 }  // namespace detect_test
