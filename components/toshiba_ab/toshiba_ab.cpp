@@ -2867,6 +2867,9 @@ void ToshibaAbClimate::setup() {
 
   this->announce_ack_received_ = false;
   this->set_interval(2000, [this]() { this->registration_tick_(); });
+  // TEST ONLY (test-rx-8n1)
+  this->set_interval("rx_test_check", 5000, [this]() { this->check_rx_test_(); });
+  this->set_interval("rx_test_log", 300000, [this]() { this->log_rx_test_(); });
   // Register as soon as the listen window ends rather than on the next tick.
   this->set_timeout(INITIAL_FRAME_SEND_BLOCK_MILLIS, [this]() { this->registration_tick_(); });
 
@@ -4508,7 +4511,53 @@ void ToshibaAbClimate::publish_bus_inventory_() {
 }
 
 
+// TEST ONLY (test-rx-8n1) from here to record_crc_failure_().
+static constexpr uint32_t RX_TEST_SILENCE_MS = 60000;
+
+void ToshibaAbClimate::apply_rx_test_parity_(bool no_parity) {
+#ifdef USE_ESP8266
+  if (!this->hw_uart_rx_enabled_) return;
+  SerialConfig config = SERIAL_8N1;
+  if (!no_parity && this->hw_uart_parity_ == 1) config = SERIAL_8E1;
+  if (!no_parity && this->hw_uart_parity_ == 2) config = SERIAL_8O1;
+  USC0(0) = (USC0(0) & ~0x3F) | config;  // parity, data and stop bits only; the pins stay swapped
+#endif
+}
+
+void ToshibaAbClimate::log_rx_test_() {
+  const RxTest &t = this->rx_test_;
+  ESP_LOGW(TAG,
+           "rx-test: parity=%s secs=%u bytes=%u frames=%u crc_fail=%u discards=%u rx_errors=%u rx_errors_tx=%u "
+           "echo_mismatch=%u",
+           t.no_parity ? "8N1" : "8E1", (unsigned) ((millis() - t.since_ms) / 1000), (unsigned) t.bytes,
+           (unsigned) t.frames, (unsigned) t.failed, (unsigned) (this->data_reader.discards - t.discards),
+           (unsigned) (this->rx_error_events_ - t.rx_errors),
+           (unsigned) (this->rx_error_events_tx_ - t.rx_errors_tx),
+           (unsigned) (this->tx_echo_mismatches_ - t.echo));
+}
+
+void ToshibaAbClimate::set_rx_test_no_parity(bool no_parity) {
+  this->log_rx_test_();
+  this->apply_rx_test_parity_(no_parity);
+  this->rx_test_ = RxTest{};
+  this->rx_test_.no_parity = no_parity;
+  this->rx_test_.since_ms = this->rx_test_.last_good_ms = millis();
+  this->rx_test_.discards = this->data_reader.discards;
+  this->rx_test_.rx_errors = this->rx_error_events_;
+  this->rx_test_.rx_errors_tx = this->rx_error_events_tx_;
+  this->rx_test_.echo = this->tx_echo_mismatches_;
+  ESP_LOGW(TAG, "rx-test: now receiving %s, transmitting unchanged", no_parity ? "8N1" : "8E1");
+}
+
+void ToshibaAbClimate::check_rx_test_() {
+  if (this->rx_test_.no_parity && millis() - this->rx_test_.last_good_ms > RX_TEST_SILENCE_MS) {
+    ESP_LOGE(TAG, "rx-test: no good frame for 60 s without parity, going back");
+    this->set_rx_test_no_parity(false);
+  }
+}
+
 void ToshibaAbClimate::record_crc_failure_() {
+  this->rx_test_.failed++;
   this->crc_failure_count_++;
   if (this->failed_crcs_sensor_ != nullptr) {
     this->failed_crcs_sensor_->publish_state(this->failed_crcs_sensor_->state + 1);
@@ -4938,6 +4987,7 @@ void ToshibaAbClimate::loop() {
 #endif
     if (byte >= 0) {
       bytes_read++;
+      this->rx_test_.bytes++;  // TEST ONLY (test-rx-8n1)
 #ifdef TOSHIBA_AB_QUIET_SEND
       this->last_rx_byte_ms_ = millis();
 #endif
@@ -4965,7 +5015,9 @@ void ToshibaAbClimate::loop() {
           last_tu2c_received_frame_millis_ = last_received_frame_millis_;
         }
 
-        if (!receive_data_frame(&frame)) {
+        if (receive_data_frame(&frame)) {  // TEST ONLY (test-rx-8n1)
+          this->rx_test_.frames++;
+          this->rx_test_.last_good_ms = millis();
         }
 
         data_reader.reset(false);

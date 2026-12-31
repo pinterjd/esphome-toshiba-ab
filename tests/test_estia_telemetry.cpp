@@ -6896,7 +6896,20 @@ static void quiet_after_discarded_bytes_checks() {
   assert(uart.transmitted == 13);
 }
 
+// TEST ONLY (branch test-rx-8n1): the way back to 8E1 if nothing is received.
+static void rx_test_checks() {
+  AutoBoard board;
+  board.set_rx_test_no_parity(true);
+  board.run(55000, hex_bytes("00 FE 10 02 80 8A E6"), nullptr);
+  board.check_rx_test_();
+  assert(board.rx_test_.no_parity && board.rx_test_.frames > 5);
+  board.rx_test_.last_good_ms -= 61000;
+  board.check_rx_test_();
+  assert(!board.rx_test_.no_parity);
+}
+
 int main() {
+  rx_test_checks();
   setup_sim_seed();
   zone_mode_capability_checks();
   new (&App) Application();

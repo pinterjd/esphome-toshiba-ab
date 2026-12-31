@@ -1278,6 +1278,8 @@ struct DataFrameReader {
     return true;
   }
 
+  uint32_t discards{0};  // TEST ONLY (test-rx-8n1)
+
 #if TOSHIBA_AB_RAW_LOG
   void set_raw_queue(RawLogQueue *queue) { raw_queue_ = queue; }
   RawLogQueue *raw_queue() { return raw_queue_; }
@@ -1338,6 +1340,7 @@ private:
   }
   TOSHIBA_AB_RAW_HOOK void raw_discard_(const char *reason, uint8_t prefix_len, const uint8_t *data, uint8_t len,
                                         int suffix = -1) {
+    discards++;  // TEST ONLY (test-rx-8n1)
     raw_record_(reason, RawCrc::NA, prefix_len, data, len, suffix);
   }
   TOSHIBA_AB_RAW_HOOK void raw_tu2c_frame_(uint8_t end_byte) {
@@ -1732,6 +1735,9 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void set_crc_failures_5min_sensor(sensor::Sensor *sensor) { this->crc_failures_5min_sensor_ = sensor; }
   void set_rx_error_events_sensor(sensor::Sensor *sensor) { this->rx_error_events_sensor_ = sensor; }
   void set_rx_error_events_tx_sensor(sensor::Sensor *sensor) { this->rx_error_events_tx_sensor_ = sensor; }
+  // TEST ONLY (branch test-rx-8n1): receive without parity on UART0, transmit
+  // unchanged. Logs the period that ends and starts the counters again.
+  void set_rx_test_no_parity(bool no_parity);
   void set_tx_echo_mismatches_sensor(sensor::Sensor *sensor) { this->tx_echo_mismatches_sensor_ = sensor; }
   void set_indoor_unit_count_text_sensor(text_sensor::TextSensor *sensor) { this->indoor_unit_count_text_sensor_ = sensor; }
   void set_indoor_units_text_sensor(text_sensor::TextSensor *sensor) { this->indoor_units_text_sensor_ = sensor; }
@@ -2413,6 +2419,15 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   sensor::Sensor *tx_echo_mismatches_sensor_{nullptr};
   std::vector<PendingEcho> pending_echoes_;  // oldest first; empty unless the sensor is set
   uint32_t tx_echo_mismatches_{0};
+  // TEST ONLY (test-rx-8n1)
+  void log_rx_test_();
+  void check_rx_test_();
+  virtual void apply_rx_test_parity_(bool no_parity);
+  struct RxTest {
+    bool no_parity{false};
+    uint32_t since_ms{0}, last_good_ms{0}, bytes{0}, frames{0}, failed{0}, discards{0}, rx_errors{0},
+        rx_errors_tx{0}, echo{0};
+  } rx_test_;
   text_sensor::TextSensor *indoor_unit_count_text_sensor_{nullptr};
   text_sensor::TextSensor *indoor_units_text_sensor_{nullptr};
   text_sensor::TextSensor *remote_count_text_sensor_{nullptr};
