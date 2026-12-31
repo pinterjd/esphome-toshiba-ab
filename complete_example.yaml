@@ -129,7 +129,8 @@ climate:
                                 #     - lambda: return (x - 32.0f) * 5.0f / 9.0f;  # fahrenheit to celsius
                                 # Values outside intake_air_valid_range (0-45 °C) are not sent.
       interval: 1min            # default 5min if omitted. u-series wall heads need 60s or less: they
-                                # drop the value 153-183 s after the last report
+                                # drop the value about 180 s after the last report
+                                # (inferred: measured 153-183 s and 177-207 s)
       # max_age: 15min          # optional: stop using the sensor after this long without a sign of life
       # max_age_from: room_alive  # optional: a heartbeat sensor, needed for Home Assistant sources.
                                 # Test it in a steady room first: see "Stop using a dead sensor" in the README

@@ -224,8 +224,9 @@ that the rule holds for every other frame the component sends (the other functio
 louvre broadcast, the `E8 9E` read), and that the unit answers them alike. `07`, `CF`, `E1`, `E2`, `ED` and `FB` have only been seen answered in classic when asked in
 classic; a reply in either framing is accepted for every code.
 
-The external sensor's report (`42 00 11 ... 08 89`) is converted by the same rule. **Calculated, never
-captured, and untested on a unit:** 21.5 °C to unit `0x03`:
+The external sensor's report (`42 00 11 ... 08 89`) is converted by the same rule. A wall head uses it
+([test](#external-sensor-report-from-0x42-tested-2026-12-29)); it is untested on a ducted unit. The example
+below, 21.5 °C to unit `0x03`, is calculated, not captured:
 
 ```text
 classic  42 03 11 04 08 89 71 46 E2
@@ -587,8 +588,8 @@ in [HM framing](#hm-framing-on-a-wall-head).
 - **Same bytes as the wired remote:** power off and on, and energy saving on and off, were
   byte-identical to the AWSU52's frames.
 
-**Not yet tested on hardware:** HM framing on the ducted air handler or for the external sensor report
-(`0x42`), the refused choices, the louver select following an IR remote, and cool, dry and fan-only
+**Not yet tested on hardware:** HM framing on the ducted air handler (the external sensor report, `0x42`, is
+[confirmed in HM on a wall head](#external-sensor-report-from-0x42-tested-2026-12-29)), the refused choices, the louver select following an IR remote, and cool, dry and fan-only
 modes.
 
 #### Easy DN menu
@@ -950,6 +951,10 @@ u-series VRF system. Read it with a [`source: e8`](#e8-reads-indoor-and-outdoor)
 - **Inferred, not seen:** "not available" would be `80 A2 00 E8`.
 - **Observed:** levels 0, 3, 8, 11, 12, 13, 14 and 15 on the air handler. The level follows this unit's
   own call, not the compressor, and is 0 during a mode conflict. What the steps mean is not known.
+- **Inferred, a possible minimum run of about 7 minutes.** In the
+  [`0x42` heating test](#external-sensor-report-from-0x42-tested-2026-12-29) the call ran from 21:43:02 to
+  21:50:03. The room read warmer than the setpoint from 21:46:59, and the level held at 3 from 21:47:03 until the
+  end. One event.
 
 ### Running, fan speed and filter hours (`E8 … 95`, `9A`, `9E`)
 
@@ -967,7 +972,8 @@ Indoor E8 numbers, asked like the [call level](#call-level-e8--94). Seen only on
 
 **`9A`, running fan speed** (inferred): 1 stopped, 3 high, 4 medium, 5 low.
 
-- **Observed, meaning unknown:** 6, on the wall head on 2026-12-29 (heat, not calling, fan medium, 506 rpm).
+- **Observed:** 6 on the wall head on 2026-12-29 (heat, not calling, fan medium, about 500 rpm).
+  **Inferred:** an idle speed. The same head read 4 at 945 rpm and 1 stopped that evening.
 
 **`9E`, filter hours:** two bytes, the indoor fan's running hours since the filter sign was last reset.
 
@@ -1086,12 +1092,69 @@ A0 00 55 0B 00 00 40 08 03 00 81 01 82 00 00 51 0B     # DN 32 = 1, 30.0 °C
   01:50. So this report overrides the unit's own sensor with DN `32` = 0. Before and after the test the
   status sat about 1.5 °C below the unit's intake, as it does on its own sensor.
 - **Inferred**, from the +0.5 °C: the 2 °C heating shift (DN `06`) didn't appear in the value.
-- When the reports stopped, the head held the last value, then went back to its own sensor between 153 and
-  183 s after the last one. No check code.
+- When the reports stopped, the head held the last value, then went back to its own sensor. No check code.
+  Measured three times: between 153 and 183 s after the last report, between 177 and 207 s (the heating test
+  below) and between 151 and 182 s (in HM framing, below). **Inferred:** all fit one timer of about 180 s.
 - **So set `interval` to 60 s or less** for these heads. With the default of 5 min, the head would be back
   on its own sensor for about 2 minutes or more of every 5 (calculated from the times above, not run).
-- **Not tested:** whether the head starts and stops heating on this value (the setpoint was 15.5 °C, so it
-  never called), cooling, HM framing of this report, or a ducted unit.
+
+**The head starts and stops heating on this value** (the same head, 2026-12-29 evening). Setpoint 20 °C, DN `32`
+= 0, classic framing, every 30 s:
+
+```text
+42 03 11 04 08 89 68 46 FB  (17.0 °C)  8 reports from 21:42:30
+42 03 11 04 08 89 76 46 E5  (24.0 °C)  11 reports from 21:46:31, the last at 21:51:31
+```
+
+All 19 were acknowledged. Before them, with no `0x42` report, the head didn't call for 10 minutes. There was no
+check code, defrost or mode conflict.
+
+| | Sent 17 °C at 21:42:30 | Sent 24 °C at 21:46:31 |
+|---|---|---|
+| `0x58` room temperature | 17.5 °C at 21:42:59 | 24.5 °C at 21:46:59 |
+| [Call level](#call-level-e8--94) `E8 94` | 13 at 21:43:02 | 3 at 21:47:03, 0 at 21:50:03 |
+| Indoor fan (monitor `07`) | 945 rpm at 21:43:23 | 786 at 21:49:52, 501 at 21:50:22 |
+| [`E8 95`](#running-fan-speed-and-filter-hours-e8--95-9a-9e) | 1 at 21:43:28 | 0 at 21:49:54 |
+
+- Times are when the board read each value. The values are asked about every 30 s, so a change can be that
+  much earlier.
+- **The compressor was already running** (20.4 rps) when the call began, and read 0 at 21:50:05. It had
+  started at 21:38:05 with this head not calling.
+- **The coil and intake warmed with the head not calling.** From that start until the 17 °C report, `E8 94` and
+  `E8 95` stayed 0, yet TC1 rose from 22 to 48 °C, the intake (monitor `02`) from 22.2 to 24.4 °C and the `0x58`
+  room temperature from 21.0 to 23.0 °C. The indoor fan read 0 rpm from 21:38:22 until 21:41:53, then about
+  500 rpm.
+- **Not tested:** cooling.
+
+**In HM framing on the wall head** (2026-12-30, `hm_transmit_framing: hm`, heat, setpoint 15.5 °C, DN `32` = 0),
+28 °C every 30 s for 5 minutes:
+
+```text
+A0 00 11 09 00 00 42 08 03 00 89 7E 46 33 F1  ->  A0 00 18 09 00 08 03 00 42 00 A1 00 89 D5 4D
+```
+
+- **The head uses the value.** Its own reading fell from 24.0 to 22.5 °C over the 7 minutes before. The first
+  `0x58` status after the first report read 28.5 °C (28 + 0.5), and it stayed there.
+- All 10 reports were acknowledged. Call level stayed 0, with no check code.
+- **Fallback:** the last status with 28.5 °C came 151 s after the last report, and the first with the head's own
+  22.5 °C at 182 s.
+- An earlier run with 20 °C showed only the acknowledgement: the value was about the head's own reading.
+
+**On the ducted air handler** (master `0x00`, DN `32` = 1, classic framing, heat, setpoint 18 °C, 2026-12-30),
+with the wired remote still reporting 22.0 °C, sent every 30 s:
+
+```text
+42 00 11 04 08 89 76 46 E6  (24.0 °C)  9 reports  ->  00 42 18 04 80 A1 00 89 F6
+42 00 11 04 08 89 7C 46 EC  (27.0 °C)  10 reports  ->  acknowledged
+```
+
+- The `0x58` room temperature went from 22.5 to 24.5 °C 49 s after the first report of 24 °C, and to 27.5 °C
+  31 s after the first of 27 °C: the value plus 0.5 °C. It stayed there while the wired remote's reports went
+  on.
+- **It went back to the wired remote's reading** (22.5 °C) within 53 s of the last `0x42` report, much sooner
+  than a wall head. **Inferred:** it takes the remote's next report. One test.
+- **Not tested:** whether the ducted unit starts and stops heating on this value (both values were above the
+  setpoint, and call level stayed 0), cooling, or HM framing.
 
 ### Behaviour observed on a running system (2026-12-20)
 
