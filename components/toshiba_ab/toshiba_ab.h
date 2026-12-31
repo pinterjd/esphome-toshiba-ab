@@ -1736,6 +1736,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void set_indoor_unit_count_text_sensor(text_sensor::TextSensor *sensor) { this->indoor_unit_count_text_sensor_ = sensor; }
   void set_indoor_units_text_sensor(text_sensor::TextSensor *sensor) { this->indoor_units_text_sensor_ = sensor; }
   void set_remote_count_text_sensor(text_sensor::TextSensor *sensor) { this->remote_count_text_sensor_ = sensor; }
+  void set_local_remote_address_text_sensor(text_sensor::TextSensor *sensor) { local_remote_address_sensor_ = sensor; }
   void set_remote_addresses_text_sensor(text_sensor::TextSensor *sensor) { this->remote_addresses_text_sensor_ = sensor; }
 
 
@@ -2415,6 +2416,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   text_sensor::TextSensor *indoor_unit_count_text_sensor_{nullptr};
   text_sensor::TextSensor *indoor_units_text_sensor_{nullptr};
   text_sensor::TextSensor *remote_count_text_sensor_{nullptr};
+  void publish_local_remote_address_();
+  text_sensor::TextSensor *local_remote_address_sensor_{nullptr};
   text_sensor::TextSensor *remote_addresses_text_sensor_{nullptr};
   std::bitset<256> discovered_indoor_units_{};
   std::bitset<256> discovered_remotes_{};
