@@ -574,8 +574,10 @@ An answer has up to six bytes, and an entry can take some of them:
 - **`scale`** takes the same names and factors as above; without it you get the raw value. There is no
   built-in table of E8 numbers, because most meanings are still inferred. `scale: temperature` is a
   different formula here and uses one byte: raw / 2 − 24 °C up to 160, raw − 104 °C above.
-- **An answer that doesn't fit the entry** isn't published. It is logged once per entry.
-- **Several entries may use one number** with different bytes: one answer updates them all.
+- **An answer that doesn't fit the entry** isn't published. It is logged once per entry. (An entry without
+  `sensor` takes any answer: see [log-only reads](#log-only-reads).)
+- **Several entries may use one number** with different bytes: it is asked once, at the shortest of their
+  intervals, and one answer updates them all.
 - **Same queue as the monitor codes:** one question at a time, at least 1 s apart, in turn (up to 32
   waiting), with the same pause after "busy", the same 30-minute back-off after three "not available", and
   nothing during a setting session, a power restore or a monitor scan, or when read-only.
@@ -588,39 +590,43 @@ Each answer is logged at DEBUG with all its bytes, for example `E8 id=0x94 raw=0
 `Outdoor E8 id=0x19 raw=00000465`. The frames are in
 [docs/frame_formats.md](docs/frame_formats.md#e8-reads-indoor-and-outdoor).
 
-### Watch numbers in the log (Normal and HM)
+### Log-only reads
 
-For debugging, `watch:` asks numbers as `sensors:` entries do, but the answers go only to the log. While
-its switch is on (off by default; it keeps its state over a restart), every number is asked once per
-`interval`, spread out over it, through the same queue as the sensors.
+Leave `sensor` out of a `sensors:` entry and its number is asked like any other, but nothing is published: the
+answer only goes to the log. This is for numbers whose meaning you are still working out.
 
 ```yaml
-climate:
-  - platform: toshiba_ab
-    # ...
-    watch:
-      switch: "Watch"
-      interval: 60s               # default 60s, at least 10s
-      monitor: [0x0E, 0xE1]       # monitor codes
-      e8: [0x90, 0x95, 0x97]      # indoor E8 numbers
-      outdoor_e8: [0x1B, 0x20]    # outdoor E8 numbers
+    sensors:
+      - address: 0x0E              # a monitor code
+        interval: 60s
+      - source: e8                 # an indoor E8 number
+        address: 0x90
+        interval: 60s
+      - source: outdoor_e8         # an outdoor E8 number
+        address: 0x1B
+        interval: 60s
 ```
 
-At least one of the three lists is needed. Each answer is one INFO line, tag `e8_watch`, with the bytes as
-received:
+Each answer is one DEBUG line, tag `tcc_link.climate`, with the bytes as received (a classic-framed monitor
+reply logs `Sensor id=0x0E raw=0x0014 -> 20.000` instead, unless an HM bus has `monitor_temperature_unit` set):
 
 ```text
-E8 90 value F0
-out E8 1B value 00 00 14 EC
-mon E1 value 00 14
-E8 84 not available
+Monitor id=0x0E raw=0x0014 (HM)
+E8 id=0x90 raw=F0
+Outdoor E8 id=0x1B raw=0000000014EC
 ```
 
-`busy` and `no answer` are logged the same way. A number that is also a `sensors:` entry is asked once when
-both are due, and that answer is both published and logged. `0xFF` is refused in the `monitor` list: as a
-monitor code it is a command that clears the outdoor unit's fault code. A question takes about a second, so keep
-the lists short enough to fit in the interval beside the sensors: the queue holds 32, and logs a warning
-when it has to drop one.
+- `scale`, `valid_range`, `first_byte` and `byte_count` shape a published value, so they are refused without
+  `sensor`.
+- A refused number is treated as for any entry: nothing at DEBUG until the third "not available" in a row,
+  which is logged at INFO, and it is then asked every 30 minutes. No answer logs a warning that doesn't name
+  the number.
+- There is no switch: the entries are polled as long as the board is sending.
+- **One number in several entries** (with and without `sensor`, or with different bytes) is asked once per
+  interval, at the shortest of their intervals, and every entry takes the answer.
+- The queue holds 32 questions and a question takes about a second, so keep the list short enough to fit in
+  the intervals.
+- The `watch:` option that did this before has been removed.
 
 ### Snapshot of a long list (Normal and HM)
 
@@ -1153,7 +1159,7 @@ every 60 s:
 - It shows idle until the first answer, after a mode change until a new one, after 3 minutes without a good
   one, and on any other value. It never assumes the unit is running.
 - **Read-only mode** asks nothing, so heat and cool show idle. So does a long monitor scan.
-- **One question serves all:** a `sensors:` or `watch:` entry for `95` at 60 s or slower doesn't ask by
+- **One question serves all:** a `sensors:` entry for `95` at 60 s or slower doesn't ask by
   itself. It takes these answers, so it updates every 60 s. A faster entry asks as configured, and its answers
   count for the action.
 - Checked in heat on two units. Cooling rests on a few snapshots; dry and auto are unchecked.

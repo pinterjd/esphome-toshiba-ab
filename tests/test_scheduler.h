@@ -6,13 +6,6 @@
 
 namespace bus_sim {
 
-// The scheduler is App's, and its timers hold the board: a new one for each
-// board, and again once the board is gone. Declare before the Board.
-struct SchedulerScope {
-  SchedulerScope() { new (&App) Application(); }
-  ~SchedulerScope() { new (&App) Application(); }
-};
-
 // When each frame the board sent that `is` accepts began, since the start.
 static std::vector<uint32_t> sent_at(const Board &board,
                                      const std::function<bool(const std::vector<uint8_t> &)> &is) {

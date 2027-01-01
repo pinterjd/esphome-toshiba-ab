@@ -1,5 +1,5 @@
 // monitor_scan's quiet_time and max_pause on the simulated bus. Included by
-// test_estia_telemetry.cpp after test_watch_snapshot.h.
+// test_estia_telemetry.cpp after test_snapshot.h.
 #pragma once
 
 namespace bus_sim {
@@ -60,27 +60,29 @@ static void scan_quiet_checks() {
 }
 
 // 18 sensor questions a minute (a third each monitor, E8, outdoor) and 12
-// watched numbers, with a scan running.
+// log-only ones, with a scan running.
 struct Loaded {
   Board board;
-  std::unique_ptr<WatchSetup> watch;
   std::vector<std::vector<uint32_t>> answered;  // per sensor, when
   std::vector<std::string> states;
   std::vector<std::pair<uint32_t, uint32_t>> breaks;
   text_sensor::TextSensor progress;
-  static std::vector<Question> watched() {
+  static std::vector<Question> log_only() {
     return numbers(ReadSource::MONITOR, 0x50, 3) + numbers(ReadSource::E8, 0x90, 6) +
            numbers(ReadSource::OUTDOOR_E8, 0x1B, 3);
   }
   Loaded() {
-    watch = std::make_unique<WatchSetup>(board, watched());
-    flip(watch->sw, true);
     answered.resize(18);
     for (uint8_t i = 0; i < 18; ++i) {
       const ReadSource source = i % 3 == 0 ? ReadSource::MONITOR : i % 3 == 1 ? ReadSource::E8 : ReadSource::OUTDOOR_E8;
       board.sensor(source, 0x20 + i, 60000, 500 + i * 3300);
       auto *when = &answered[i];
       board.polled.back()->sensor->add_on_state_callback([when](float) { when->push_back(g_sim_ms); });
+    }
+    uint32_t first = 0;  // 5 s apart from the start, as the old watch turns were
+    for (const auto &q : log_only()) {
+      board.sensor(q.source, q.number, 60000, first, false);
+      first += 5000;
     }
     progress.add_on_state_callback([this](const std::string &s) { states.push_back(s); });
     board.set_monitor_scan_progress(&progress);
@@ -99,11 +101,11 @@ struct Loaded {
   }
 };
 
-// The questions of one scan: its source, and numbers no sensor or watch uses.
+// The questions of one scan: its source, and numbers no entry uses.
 static void check_each_once(const Board &board, Which which, unsigned first, unsigned last) {
   for (unsigned n = first; n <= last; ++n) {
     bool other = n >= 0x20 && n < 0x32;
-    for (const auto &q : Loaded::watched()) other = other || (q.source == source_of(which) && q.number == n);
+    for (const auto &q : Loaded::log_only()) other = other || (q.source == source_of(which) && q.number == n);
     if (!other) assert(board.count(source_of(which), n) == 1);
   }
 }
@@ -121,20 +123,15 @@ static void scan_pause_checks() {
     l.run(200000);
     assert(l.board.scan_.end == 1 && l.board.sensor_query_timeouts_ == 0);
     assert(!l.breaks.empty() && l.board.collisions == 0);
-    for (const auto &b : l.breaks) assert(b.second - b.first >= 60000 && b.second - b.first < 62000);
+    // A break lasts until the queue has drained, which here can take a few seconds more.
+    for (const auto &b : l.breaks) assert(b.second - b.first >= 60000 && b.second - b.first <= SCAN_BREAK_LIMIT_MS);
     assert(l.breaks[0].first - from >= 100000 && l.breaks[0].first - from < 103000);
     for (size_t i = 1; i < l.breaks.size(); ++i) {
       const uint32_t ran = l.breaks[i].first - l.breaks[i - 1].second;
       assert(ran >= 100000 && ran < 103000);
     }
-    // In every break each sensor and each watched number is asked.
+    // In every break each entry is asked.
     for (const auto &b : l.breaks) {
-      for (const auto &q : Loaded::watched()) {
-        bool seen = false;
-        for (const auto &a : l.board.asked())
-          seen = seen || (a.q.source == q.source && a.q.number == q.number && a.at >= b.first && a.at <= b.second);
-        assert(seen);
-      }
       for (const auto &p : l.board.polled) {
         bool seen = false;
         for (const auto &a : l.board.asked())
@@ -164,7 +161,7 @@ static void scan_pause_checks() {
       ++carried;
     assert(carried == l.breaks.size());
     assert(std::count(l.states.begin(), l.states.end(), "waiting") == long(l.breaks.size()));
-    std::cout << "With quiet_time " << quiet << " ms, max_pause 100s, 18 sensors and 12 watched: " << name << " " << took / 1000.0
+    std::cout << "With quiet_time " << quiet << " ms, max_pause 100s, 18 sensors and 12 log-only: " << name << " " << took / 1000.0
               << " s, " << l.breaks.size() << " breaks, longest gap of a sensor " << longest / 1000.0 << " s"
               << std::endl;
   }

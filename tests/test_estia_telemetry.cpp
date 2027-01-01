@@ -598,6 +598,12 @@ static void first_gen_signed_sensor_checks() {
   // Values are published as-is; any rate limiting belongs to the HA layer.
   feed(28, 0x61);
   near(outdoor.state, 28.0f);
+  // An entry without "sensor" listed first doesn't keep the value from a later one.
+  sensor::Sensor second;
+  unit.add_polled_sensor(0x6A, 1.0f, 0, nullptr);
+  unit.add_polled_sensor(0x6A, 1.0f, 0, &second);
+  feed(42, 0x6A);
+  near(second.state, 42.0f);
   feed(8, 0x61);
   near(outdoor.state, 8.0f);
   // A reply addressed to another remote must not be consumed; our pending
@@ -6900,7 +6906,8 @@ static void hm_classic_reply_checks() {
 #include "test_monitor_session.h"
 #include "test_e8_reads.h"
 #include "test_bus_sim.h"
-#include "test_watch_snapshot.h"
+#include "test_log_reads.h"
+#include "test_snapshot.h"
 #include "test_scan_pause.h"
 #include "test_memory_scan.h"
 #include "test_scan_commands.h"
@@ -7226,7 +7233,7 @@ int main() {
   monitor_session_checks();
   e8_read_checks();
   bus_sim::first_question_checks();
-  bus_sim::watch_checks();
+  bus_sim::log_read_checks();
   bus_sim::snapshot_checks();
   bus_sim::scan_pause_all_checks();
   bus_sim::dn_scan_checks();

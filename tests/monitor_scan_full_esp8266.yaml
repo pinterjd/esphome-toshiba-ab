@@ -1,4 +1,4 @@
-# Everything monitor_scan_esp8266.yaml leaves out: the scan's quiet_time, max_pause and memory scan, watch:
+# Everything monitor_scan_esp8266.yaml leaves out: the scan's quiet_time, max_pause and memory scan,
 # and snapshot:. The code differs by #define, so both are compiled.
 esphome:
   name: monitor-scan-full-test
@@ -47,19 +47,22 @@ climate:
       quiet_time: 250ms
       max_pause: 100s
       memory_scan: true
-    watch:
-      switch: Watch
-      monitor: [0x0E]
-      e8: [0x90]
-      outdoor_e8: [0x1B]
     snapshot:
       button: Snapshot
       switch: Hourly Snapshot
       monitor: [0x0E]
       e8: [0x90]
       outdoor_e8: [0x1B]
-    # One entry of each source.
+    # One entry of each source, with a sensor and without.
     sensors:
+      - address: 0x0E
+        interval: 60s
+      - source: e8
+        address: 0x90
+        interval: 60s
+      - source: outdoor_e8
+        address: 0x1B
+        interval: 60s
       - address: 0x68
         interval: 60s
         sensor:

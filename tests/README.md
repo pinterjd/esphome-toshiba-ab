@@ -189,7 +189,7 @@ refusals (HM bus, no status yet, position out of range).
 
 `tests/test_status_features.h` checks `defrosting:` (0x1C only, unknown at boot, HM only) and
 `action_from_unit:` on the simulated bus: each E8 `95` answer, no answer, answers stopping and returning, a
-mode change, defrost, and one question shared with `sensors:` and `watch:` entries. It also checks the
+mode change, defrost, and one question shared with `sensors:` entries with and without a sensor. It also checks the
 `filter_reset:` frame's bytes, that a press sends it exactly three times, and each refusal.
 
 `max_age` checks (`tests/test_max_age.h`) cover expiry and recovery, a steady live source, a dead source after a
@@ -208,12 +208,13 @@ simulated bus, with the flag modelled from each side's parity: nothing sent befo
 late and silent buses. The hardware flag, the run-time parity change and the software UART's restart are not
 covered.
 
-`watch:` checks (`tests/test_watch_snapshot.h`) verify every number of all three sources once per interval,
-spread out, the log lines for a value, `A2`, `A3` and no answer, one question for a number that is also a
-sensor, and nothing with the switch off. `tests/test_read_list_config.py` checks the YAML options of
-`watch:` and `snapshot:`.
+Log-only checks (`tests/test_log_reads.h`) run `sensors:` entries without `sensor` through `setup()`'s own
+timers: a monitor code, an indoor and an outdoor E8 number (a six-byte answer), a refused number, and one number
+in several entries, asked once per interval. They read the component's log lines, so the host tests are built
+at DEBUG level and linked with `--wrap` on `esp_log_printf_` and `esp_log_str_`. `tests/test_read_list_config.py` checks the YAML
+options of these entries and of `snapshot:`, and the error for the removed `watch:`.
 
-`snapshot:` checks run on the same simulated bus (`tests/test_bus_sim.h`): a full list; lost, late, busy and
+`snapshot:` checks (`tests/test_snapshot.h`) run on the same simulated bus (`tests/test_bus_sim.h`): a full list; lost, late, busy and
 refused answers; five misses; each reason to stop; a command and a temperature report in the middle; polling
 before and after; another remote asking its own questions; a message half received; and the hourly turns.
 The load and timing checks also print what they measure; the full-range code and memory
@@ -251,7 +252,7 @@ esphome compile tests/estia_esp8266.yaml
 GitHub Actions (`.github/workflows/estia.yml`) runs `tests/run_all.sh --full` with each ESPHome version and
 compiles every `*_esp8266.yaml` fixture here, one job each (add a new fixture to the workflow's list), on each push to any branch, and on pull requests from other repositories.
 `monitor_scan_esp8266.yaml` builds the scan alone; `monitor_scan_full_esp8266.yaml` adds `quiet_time`,
-`max_pause`, the memory scan, `watch:` and `snapshot:`, which change the code by `#define`.
+`max_pause`, the memory scan and `snapshot:`, which change the code by `#define`.
 
 A0 demand checks verify unknown startup without zero heartbeats, master-echo and
 interface payload offsets, CRC/length/address/range rejection, retained AI2/AI3

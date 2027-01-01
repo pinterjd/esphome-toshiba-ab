@@ -1646,19 +1646,30 @@ void ToshibaAbClimate::add_polled_sensor(uint8_t id, float scale, uint32_t inter
   // swamp the bus or the API connection.
   if (interval_ms > 0) {
     const uint32_t first_poll_delay_ms = 15000 + static_cast<uint32_t>(sensor_index) * 2000;
-    this->set_timeout(first_poll_delay_ms, [this, id, source, interval_ms]() {
-      if (!this->action_asks_(source, id, interval_ms))
-        this->enqueue_sensor_query_(id, source);
-      this->set_interval(interval_ms, [this, id, source, interval_ms]() {
-        if (!this->action_asks_(source, id, interval_ms))
-          this->enqueue_sensor_query_(id, source);
-      });
+    this->set_timeout(first_poll_delay_ms, [this, sensor_index]() {
+      this->poll_entry_(sensor_index);
+      this->set_interval(this->polled_sensors_[sensor_index].interval_ms,
+                         [this, sensor_index]() { this->poll_entry_(sensor_index); });
     });
   }
   
     // Ensure the read-only switch reports its initial state to Home Assistant
     if (this->read_only_switch_)
       this->read_only_switch_->publish_state(this->read_only_);
+}
+
+// An entry's turn. A number listed more than once is asked by its fastest entry
+// (the first of equals); every entry takes the answer.
+void ToshibaAbClimate::poll_entry_(size_t index) {
+  const PolledSensor &mine = this->polled_sensors_[index];
+  for (size_t i = 0; i < this->polled_sensors_.size(); i++) {
+    const PolledSensor &other = this->polled_sensors_[i];
+    if (other.interval_ms != 0 && other.is(mine.id, mine.source) &&
+        (other.interval_ms < mine.interval_ms || (other.interval_ms == mine.interval_ms && i < index)))
+      return;
+  }
+  if (!this->action_asks_(mine.source, mine.id, mine.interval_ms))
+    this->enqueue_sensor_query_(mine.id, mine.source);
 }
 
 // Back-off state of a monitor code: TA (0x02) has its own, other codes use
@@ -2079,7 +2090,7 @@ void ToshibaAbClimate::publish_hm_monitor_value_(uint8_t id, uint16_t raw) {
     const float value = ps.mode == MonitorScale::AUTO ? hm_monitor_value(scale, raw, unit) * ps.scale
                                                       : hm_monitor_value(scale, raw, unit);
     const bool sentinel = scale == MonitorScale::TEMPERATURE && raw == MONITOR_TEMPERATURE_SENTINEL;
-    if (!ta_missing && this->accept_polled_value_(ps, value, raw, sentinel) && ps.sensor != nullptr)
+    if (!ta_missing && ps.sensor != nullptr && this->accept_polled_value_(ps, value, raw, sentinel))
       ps.sensor->publish_state(value);
   }
   ESP_LOGD(TAG, "Monitor id=0x%02X raw=0x%04X (HM)", id, raw);
@@ -2116,6 +2127,8 @@ void __attribute__((noinline)) ToshibaAbClimate::publish_e8_value_(uint8_t id, R
     if (!ps.is(id, source))
       continue;
     ps.backoff.misses = 0;
+    if (ps.sensor == nullptr)  // log only: the line above is all of it
+      continue;
     // Without byte_count: the whole answer, up to four bytes, from first_byte on.
     const bool whole = ps.byte_count == 0;
     const uint8_t count = !whole ? ps.byte_count : len > ps.first_byte ? len - ps.first_byte : 0;
@@ -2131,7 +2144,7 @@ void __attribute__((noinline)) ToshibaAbClimate::publish_e8_value_(uint8_t id, R
     const float value = ps.mode == MonitorScale::TEMPERATURE ? e8_temperature(static_cast<uint8_t>(raw))
                         : ps.mode == MonitorScale::DIV10     ? static_cast<float>(raw) / 10.0f
                                                              : static_cast<float>(raw) * ps.scale;
-    if (this->accept_polled_value_(ps, value, raw, false) && ps.sensor != nullptr)
+    if (this->accept_polled_value_(ps, value, raw, false))
       ps.sensor->publish_state(value);
   }
 }
@@ -2184,12 +2197,6 @@ bool __attribute__((noinline)) ToshibaAbClimate::take_e8_answer_(const DataFrame
   } else {
     this->publish_e8_value_(id, source, d + 4, len - 4);
   }
-#ifdef USE_TOSHIBA_AB_WATCH
-  if (!this->setting_guard_active_())
-    this->watch_answer_(source, id,
-                        d[0] == 0xA3 ? ReadStatus::BUSY : refused ? ReadStatus::NOT_AVAILABLE : ReadStatus::VALUE,
-                        refused ? nullptr : d + 4, refused ? 0 : len - 4);
-#endif
   return true;
 }
 
@@ -2211,9 +2218,6 @@ void __attribute__((noinline)) ToshibaAbClimate::process_sensor_answer_(const Da
       return;
     }
   }
-#ifdef USE_TOSHIBA_AB_WATCH
-  this->watch_monitor_answer_(frame);
-#endif
   if (!this->sensor_query_outstanding_ || this->last_sensor_query_source_ == ReadSource::MONITOR) {
     this->process_sensor_value_(frame);
     return;
@@ -3041,10 +3045,6 @@ void ToshibaAbClimate::setup() {
   this->functions_setup_();
 #endif
   // Restore-power switch: restored state, default on.
-#ifdef USE_TOSHIBA_AB_WATCH
-  if (this->watch_switch_ != nullptr)
-    this->watch_switch_->publish_state(this->watch_switch_->get_initial_state_with_restore_mode().value_or(false));
-#endif
 #ifdef USE_TOSHIBA_AB_SNAPSHOT
   if (this->snapshot_switch_ != nullptr)
     this->snapshot_switch_->publish_state(this->snapshot_switch_->get_initial_state_with_restore_mode().value_or(false));
@@ -3078,9 +3078,6 @@ void ToshibaAbClimate::sensor_query_timeout_tick_() {
 #endif
     const uint32_t now = millis();
     if (now - this->last_sensor_query_ms_ > this->sensor_query_timeout_ms_) {
-#ifdef USE_TOSHIBA_AB_WATCH
-      const uint8_t asked = this->last_sensor_query_id_;
-#endif
       this->sensor_query_outstanding_ = false;
       this->last_sensor_query_id_     = 0xFF;
       this->sensor_query_timeouts_++;  // optional stat
@@ -3089,10 +3086,6 @@ void ToshibaAbClimate::sensor_query_timeout_tick_() {
       } else {
         ESP_LOGW(TAG, "Sensor query timed out; clearing outstanding flag (timeouts=%u)", this->sensor_query_timeouts_);
       }
-#ifdef USE_TOSHIBA_AB_WATCH
-      if (!this->setting_guard_active_())
-        this->watch_answer_(this->last_sensor_query_source_, asked, ReadStatus::NO_ANSWER, nullptr, 0);
-#endif
     }
   }
 }
@@ -4406,14 +4399,18 @@ bool ToshibaAbClimate::receive_data_frame(const struct DataFrame *frame) {
           ESP_LOGW(TAG, "0x1A: sensor id=0x%02X returned A2 (undefined/not supported)", sensor_id);
         } else if (frame_len >= 13 && frame->raw[11] == 0x00 && frame->raw[12] == 0x2C) {
           const uint16_t value = (static_cast<uint16_t>(frame->raw[13]) << 8) | frame->raw[14];
+          bool published = false;
           for (auto &polled_sensor : this->polled_sensors_) {
             if (polled_sensor.is(sensor_id) && polled_sensor.sensor != nullptr) {
               const float scaled = static_cast<float>(value) * polled_sensor.scale;
               polled_sensor.sensor->publish_state(scaled);
               ESP_LOGD(TAG, "0x1A sensor: id=0x%02X raw=0x%04X -> %.3f", sensor_id, value, scaled);
+              published = true;
               break;
             }
           }
+          if (!published)  // log only
+            ESP_LOGD(TAG, "0x1A sensor: id=0x%02X raw=0x%04X", sensor_id, value);
         } else {
           log_raw_data("0x1A unrecognized", frame->raw, fsz);
         }
@@ -4759,9 +4756,6 @@ void ToshibaAbClimate::loop() {
   const bool rx_pending = this->hw_uart_rx_enabled_ ? s_bus_serial.available() > 0 : this->available() > 0;
 #else
   const bool rx_pending = this->available() > 0;
-#endif
-#ifdef USE_TOSHIBA_AB_WATCH
-  this->watch_tick_(now);
 #endif
   this->defrost_tick_(now);
   this->action_tick_(now);
@@ -6687,17 +6681,17 @@ void ToshibaAbClimate::process_received_data_estia_first_gen_(const DataFrame *f
     if (this->last_sensor_query_id_ != 0xFF) {
       for (auto &ps : this->polled_sensors_) {
         if (ps.is(this->last_sensor_query_id_)) {
+          published_polled_sensor = true;  // matched, even if only for the log
           // 0x5C carries signed 16-bit values; -1 C and -2 C are valid
           // temperatures and must not be treated as sentinels.
-          const float sensor_value = static_cast<float>(static_cast<int16_t>(value)) * ps.scale;
           if (ps.sensor != nullptr) {
-            ps.sensor->publish_state(sensor_value);
+            ps.sensor->publish_state(static_cast<float>(static_cast<int16_t>(value)) * ps.scale);
+            break;  // the first sensor for a number takes it
           }
-          published_polled_sensor = true;
-          ESP_LOGD(TAG, "Estia first-gen sensor: id=0x%02X raw=0x%04X", this->last_sensor_query_id_, value);
-          break;
         }
       }
+      if (published_polled_sensor)
+        ESP_LOGD(TAG, "Estia first-gen sensor: id=0x%02X raw=0x%04X", this->last_sensor_query_id_, value);
       this->sensor_query_outstanding_ = false;
       this->last_sensor_query_id_ = 0xFF;
     }

@@ -1,4 +1,4 @@
-"""Real ESPHome configurations for watch: and snapshot:."""
+"""Real ESPHome configurations for snapshot:, log-only sensors: entries and the removed watch:."""
 from pathlib import Path
 import subprocess
 import sys
@@ -27,10 +27,12 @@ def generate(temp, index, climate):
     return (build / "src/main.cpp").read_text(), (build / "src/esphome/core/defines.h").read_text()
 
 
-def refused(temp, index, climate):
+def refused(temp, index, climate, message=""):
     try:
         generate(temp, index, climate)
-    except subprocess.CalledProcessError:
+    except subprocess.CalledProcessError as error:
+        said = " ".join((error.stdout + error.stderr).decode().split())
+        assert message in said, said
         return
     raise AssertionError(f"accepted: {climate}")
 
@@ -40,43 +42,41 @@ with tempfile.TemporaryDirectory(prefix="read-list-config-", dir=work) as temp:
     lists = {"monitor": [0x0E, 0xE1], "e8": [0x90, 0x0E], "outdoor_e8": [0x1B]}
     # Without the options there is no define and no setter.
     source, defines = generate(temp, 0, {"frame_format": "hm"})
-    assert "add_watch" not in source and "ToshibaAbReadSwitch" not in source
-    assert "USE_TOSHIBA_AB_WATCH" not in defines and "USE_TOSHIBA_AB_MONITOR_SCAN" not in defines
+    assert "ToshibaAbReadSwitch" not in source and "add_polled_sensor" not in source
+    assert "USE_TOSHIBA_AB_MONITOR_SCAN" not in defines
     assert "add_snapshot" not in source and "USE_TOSHIBA_AB_SNAPSHOT" not in defines
 
-    # watch: every number of every list, and a switch that is off but keeps its state.
-    source, defines = generate(temp, 1, {"frame_format": "hm", "watch": {"switch": "Watch", **lists}})
-    assert "#define USE_TOSHIBA_AB_WATCH" in defines and "USE_TOSHIBA_AB_MONITOR_SCAN" not in defines
-    assert source.count("add_watch(") == 5 and "set_watch_interval(60000)" in source
-    assert "RESTORE_DEFAULT_OFF" in source
-    for source_name, number in (("MONITOR", 0x0E), ("E8", 0x0E), ("OUTDOOR_E8", 0x1B)):
-        assert f"add_watch(toshiba_ab::ReadSource::{source_name}, 0x{number:02X})" in source, source_name
+    # An entry without "sensor": polled, with no sensor behind it.
+    entries = [{"address": 0x0E}, {"source": "e8", "address": 0x90, "interval": "60s"},
+               {"source": "outdoor_e8", "address": 0xFF}]
+    source, defines = generate(temp, 1, {"frame_format": "hm", "sensors": entries})
+    for call in ("add_polled_sensor(14, 1.0f, uint32_t(300000), nullptr, 0)",
+                 "add_polled_sensor(144, 1.0f, uint32_t(60000), nullptr, 0, toshiba_ab::ReadSource::E8, 0, 0)",
+                 "add_polled_sensor(255, 1.0f, uint32_t(300000), nullptr, 0, toshiba_ab::ReadSource::OUTDOOR_E8, 0, 0)"):
+        assert call in source, (call, [line for line in source.splitlines() if "add_polled" in line])
+    # What only shapes a published value needs one.
+    for index, (key, value) in enumerate((("scale", "raw"), ("scale", "temperature"), ("valid_range", {"min": 0}),
+                                          ("first_byte", 0), ("byte_count", 1)), 10):
+        refused(temp, index, {"frame_format": "hm", "sensors": [{"source": "e8", "address": 1, key: value}]},
+                f'{key} shapes a published value: it needs "sensor"')
+    refused(temp, 20, {"frame_format": "hm", "sensors": [{"address": 0xFF}]}, "0xFF can't be polled")
 
-    for index, bad in enumerate((
-            {"switch": "W"},                                   # no list
-            {"e8": [1]},                                       # no switch
-            {"switch": "W", "monitor": [0xFF]},                # a command
-            {"switch": "W", "e8": [1, 1]},                     # twice in one list
-            {"switch": "W", "e8": [1], "interval": "1s"},
-    ), 10):
-        refused(temp, index, {"frame_format": "hm", "watch": bad})
-    for index, frame_format in enumerate(("a0", "tu2c", "estia"), 30):
-        refused(temp, index, {"frame_format": frame_format, "watch": {"switch": "W", "e8": [1]}})
-
-    # 0xFF is a command as a monitor code only: E8 number 0xFF is read like any other.
-    e8_ff = {"e8": [0xFF], "outdoor_e8": [1, 0xFF]}
-    source, _ = generate(temp, 39, {"frame_format": "hm", "watch": {"switch": "W", **e8_ff},
-                                    "snapshot": {"button": "S", **e8_ff}})
-    for call in ("add_watch", "add_snapshot"):
-        for name in ("E8", "OUTDOOR_E8"):
-            assert f"{call}(toshiba_ab::ReadSource::{name}, 0xFF)" in source, (call, name)
+    # watch: is gone, and says what to write instead.
+    for index, old in enumerate(({"switch": "Watch", **lists}, {"e8": [1]}, None), 30):
+        refused(temp, index, {"frame_format": "hm", "watch": old},
+                'watch: has been removed. List those numbers under sensors: without "sensor"')
 
     # snapshot: a button or a switch, the defaults, and the scan engine.
     source, defines = generate(temp, 40, {"frame_format": "hm", "snapshot": {"button": "Snapshot", **lists}})
     assert "#define USE_TOSHIBA_AB_SNAPSHOT" in defines and "#define USE_TOSHIBA_AB_MONITOR_SCAN" in defines
-    assert "USE_TOSHIBA_AB_WATCH" not in defines and "set_snapshot_switch" not in source
+    assert "set_snapshot_switch" not in source
     assert source.count("add_snapshot(") == 5 and "set_setting_mode_guard(true)" in source
     assert "set_snapshot_interval(3600000)" in source and "set_snapshot_quiet_time(500)" in source
+    # 0xFF is a command as a monitor code only: E8 number 0xFF is read like any other.
+    e8_ff = {"e8": [0xFF], "outdoor_e8": [1, 0xFF]}
+    ff_source, _ = generate(temp, 39, {"frame_format": "hm", "snapshot": {"button": "S", **e8_ff}})
+    for name in ("E8", "OUTDOOR_E8"):
+        assert f"add_snapshot(toshiba_ab::ReadSource::{name}, 0xFF)" in ff_source, name
     source, defines = generate(temp, 41, {"frame_format": "hm", "snapshot": {
         "switch": "Hourly", "interval": "2h", "quiet_time": "250ms", "e8": [1]}})
     assert "set_snapshot_switch" in source and "RESTORE_DEFAULT_OFF" in source

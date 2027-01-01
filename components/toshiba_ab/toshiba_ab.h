@@ -17,10 +17,6 @@
 #if defined(USE_TOSHIBA_AB_SNAPSHOT) || defined(USE_TOSHIBA_AB_SCAN_QUIET)
 #define TOSHIBA_AB_QUIET_SEND
 #endif
-// Reads that only go to the log: watch.cpp, monitor_scan.cpp.
-#if defined(USE_TOSHIBA_AB_MONITOR_SCAN) || defined(USE_TOSHIBA_AB_WATCH)
-#define TOSHIBA_AB_READ_LINES
-#endif
 #include <algorithm>
 #include <array>
 #include <bitset>
@@ -322,7 +318,7 @@ enum class ScanKind : uint8_t { MONITOR, E8, OUTDOOR_E8, SNAPSHOT, MEMORY };
 enum class ScanEnd : uint8_t { NONE, RUNNING, COMPLETE, STOPPED, REFUSED, ENDED_EARLY };
 #endif
 
-#ifdef TOSHIBA_AB_READ_LINES
+#ifdef USE_TOSHIBA_AB_MONITOR_SCAN
 enum class ReadStatus : uint8_t { VALUE, NOT_AVAILABLE, BUSY, NO_ANSWER };
 void log_read_line(const char *tag, ReadSource source, uint16_t number, ReadStatus status, const uint8_t *bytes,
                    uint8_t len);
@@ -348,7 +344,7 @@ struct PolledSensor {
   MonitorBackoff backoff;
   float scale;                    // scale factor to apply to value
   uint32_t interval_ms;           // polling interval
-  sensor::Sensor *sensor;         // target sensor to publish into
+  sensor::Sensor *sensor;         // target sensor to publish into; nullptr: log only
   float valid_min{NAN};           // optional valid_range (published units); NAN: open
   float valid_max{NAN};
   bool rejecting{false};  // a rejection was logged at INFO in this episode
@@ -678,7 +674,7 @@ static constexpr uint16_t SCAN_BREAK_MIN_LEFT = 10;
 #ifdef TOSHIBA_AB_SCAN_TEST_CLOCK
 // Host tests only: a simulated clock and a copy of every scan log line.
 extern uint32_t g_scan_clock_ms;
-extern std::string *g_scan_log_capture;  // watch.cpp
+extern std::string *g_scan_log_capture;  // monitor_scan.cpp
 inline uint32_t scan_millis() { return g_scan_clock_ms; }
 #else
 inline uint32_t scan_millis() { return millis(); }
@@ -1824,12 +1820,6 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   }
   bool start_snapshot();
 #endif
-#ifdef USE_TOSHIBA_AB_WATCH
-  // watch: numbers asked through the read queue while the switch is on.
-  void set_watch_switch(switch_::Switch *sw) { watch_switch_ = sw; }
-  void set_watch_interval(uint32_t ms) { watch_interval_ms_ = ms; }
-  void add_watch(ReadSource source, uint8_t number) { watched_.push_back({number, source, false}); }
-#endif
 #ifdef USE_TOSHIBA_AB_SETPOINT_LIMITS
   // Per-mode setpoint limits, °C; NAN is unbounded (setpoint_limits.cpp).
   void set_setpoint_limits(float cool_min, float cool_max, float heat_min, float heat_max) {
@@ -2575,6 +2565,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   bool report_nothing_warned_{false};
   uint32_t report_nothing_since_ms_{0};
   uint16_t ta_unit_warnings_{0};
+  void poll_entry_(size_t index);
   MonitorBackoff *monitor_backoff_(uint8_t id, ReadSource source = ReadSource::MONITOR);
   MonitorBackoff intake_air_backoff_;
   float intake_air_valid_min_{0.0f};
@@ -2637,22 +2628,6 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   // The queue itself: false for a question that is already waiting or doesn't fit.
   bool push_sensor_query_(uint8_t id, ReadSource source);
   bool query_waiting_(uint8_t id, ReadSource source) const;
-#ifdef USE_TOSHIBA_AB_WATCH
-  struct Watched {
-    uint8_t number;
-    ReadSource source;
-    bool due;  // its turn came: the next answer is logged
-  };
-  std::vector<Watched> watched_;
-  switch_::Switch *watch_switch_{nullptr};
-  uint32_t watch_interval_ms_{60000};
-  uint32_t watch_next_ms_{0};
-  uint16_t watch_index_{0};
-  bool watch_on_{false};
-  void watch_tick_(uint32_t now);
-  void watch_answer_(ReadSource source, uint8_t number, ReadStatus status, const uint8_t *bytes, uint8_t len);
-  void watch_monitor_answer_(const DataFrame *frame);
-#endif
   void drain_sensor_query_queue_();
 
   // room temperature sensor reporting to AC  ******************************
@@ -2894,8 +2869,8 @@ class ToshibaAbSnapshotButton : public button::Button {
 };
 #endif
 
-#if defined(USE_TOSHIBA_AB_WATCH) || defined(USE_TOSHIBA_AB_SNAPSHOT)
-// A switch the component only reads (watch, snapshot).
+#ifdef USE_TOSHIBA_AB_SNAPSHOT
+// A switch the component only reads (snapshot).
 class ToshibaAbReadSwitch : public switch_::Switch, public Component {
  protected:
   void write_state(bool state) override { this->publish_state(state); }

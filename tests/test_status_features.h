@@ -273,18 +273,18 @@ static void action_checks() {
     assert(unit.asked() >= expected - 1 && unit.asked() <= expected + 1);
     assert(values.size() == unit.asked() && unit.now() == CLIMATE_ACTION_HEATING);
   }
-  // And a watch: entry, which logs the answers.
+  // And an entry without "sensor" for the same number: the same one question.
   for (const uint32_t interval : {30000u, 60000u, 300000u}) {
     Action unit;
     unit.board.running_next_ms_ = g_sim_ms + 15000;
-    bus_sim::WatchSetup watch(unit.board, {{ReadSource::E8, 0x95}}, interval);
-    bus_sim::flip(watch.sw, true);
+    bus_sim::LogLines lines;
+    unit.board.add_polled_sensor(0x95, 1.0f, interval, nullptr, uint8_t(MonitorScale::AUTO), ReadSource::E8);
+    unit.board.start_scheduled();
     hear(unit.board, status_1c(HEAT_ON));
     unit.board.run(600000);
     const size_t expected = 600000 / std::min(interval, 60000u);
     assert(unit.asked() >= expected - 1 && unit.asked() <= expected + 1);
-    assert(unit.board.lines("[e8_watch] E8 95 value 01") >= 600000 / interval - 1);
-    assert(unit.now() == CLIMATE_ACTION_HEATING);
+    assert(lines.count("E8 id=0x95 raw=01") == unit.asked() && unit.now() == CLIMATE_ACTION_HEATING);
   }
   std::cout << "Climate action checks passed\n";
 }

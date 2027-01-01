@@ -149,7 +149,7 @@ struct Board : Clock, TestEstia {
   uint32_t last_byte_ms{0};               // the last byte that was on the bus
   std::multimap<uint32_t, std::function<void()>> events;
   std::vector<Sent> sent;  // everything the board wrote
-  std::string log;         // captured scan, snapshot and watch lines
+  std::string log;         // captured scan and snapshot lines
   std::function<Answer(const Question &, unsigned attempt)> behaviour;
   std::map<std::pair<int, int>, unsigned> attempts;
   std::function<void(const std::vector<uint8_t> &)> on_other;  // any other frame the board sent
@@ -252,14 +252,17 @@ struct Board : Clock, TestEstia {
     }
   }
 
-  void sensor(ReadSource source, uint8_t number, uint32_t interval, uint32_t first) {
+  // published: false for an entry without "sensor".
+  void sensor(ReadSource source, uint8_t number, uint32_t interval, uint32_t first, bool published = true) {
     auto p = std::make_unique<Polled>();
     p->q = {source, number};
     p->interval = interval;
     p->next = start_ms + first;
-    p->sensor = std::make_unique<sensor::Sensor>();
-    Polled *raw = p.get();
-    p->sensor->add_on_state_callback([raw](float v) { raw->values.push_back(v); });
+    if (published) {
+      p->sensor = std::make_unique<sensor::Sensor>();
+      Polled *raw = p.get();
+      p->sensor->add_on_state_callback([raw](float v) { raw->values.push_back(v); });
+    }
     add_polled_sensor(number, 1.0f, 0, p->sensor.get(), uint8_t(MonitorScale::RAW), source, 0, 0);
     polled.push_back(std::move(p));
   }
@@ -324,6 +327,13 @@ struct Board : Clock, TestEstia {
     return n;
   }
   bool has(const std::string &text) const { return log.find(text) != std::string::npos; }
+};
+
+// The scheduler is App's, and its timers hold the board: a new one for each
+// board, and again once the board is gone. Declare before the Board.
+struct SchedulerScope {
+  SchedulerScope() { new (&App) Application(); }
+  ~SchedulerScope() { new (&App) Application(); }
 };
 
 // Questions queued while the board is not yet registered stay queued.

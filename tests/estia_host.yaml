@@ -61,11 +61,7 @@ climate:
     name: HM Functions
     id: toshiba_hm_functions
     frame_format: hm
-    # Defines USE_TOSHIBA_AB_WATCH for the watch tests.
-    watch:
-      switch: Watch
-      monitor: [0x0E]
-    # And USE_TOSHIBA_AB_SNAPSHOT.
+    # Defines USE_TOSHIBA_AB_SNAPSHOT.
     snapshot:
       button: Snapshot
       monitor: [0x0E]

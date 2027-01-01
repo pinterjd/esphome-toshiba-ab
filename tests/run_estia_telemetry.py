@@ -17,14 +17,16 @@ tests = Path(__file__).resolve().parent
 sources = [p for p in root.rglob("*.cpp")
            if p != root / "main.cpp" and p != root / "esphome/components/host/core.cpp"]
 sources.append(tests / "test_estia_telemetry.cpp")
-flags = ["-std=c++20", "-O0", "-DUSE_HOST", "-DESPHOME_LOG_LEVEL=0",
+flags = ["-std=c++20", "-O0", "-DUSE_HOST", "-DESPHOME_LOG_LEVEL=5",
          "-include", str(tests / "host_gpio.h"), "-I" + str(root),
          "-fno-access-control", "-DTOSHIBA_AB_SCAN_TEST_CLOCK", "-ffunction-sections", "-fdata-sections", "-pthread"]
 with tempfile.TemporaryDirectory(prefix="estia-tests-") as temp:
     binary = str(Path(temp) / "test_estia_telemetry")
     build(binary, sources, flags, src=root, build_dir=args.build_dir, link_flags=[
         "-pthread", "-Wl,--gc-sections", "-Wl,--wrap=_ZN7esphome6millisEv", "-Wl,--wrap=_ZN7esphome13random_uint32Ev",
-        "-Wl,--wrap=_ZN7esphome9millis_64Ev"])
+        "-Wl,--wrap=_ZN7esphome9millis_64Ev",
+        "-Wl,--wrap=_ZN7esphome15esp_log_printf_EiPKciS1_z",
+        "-Wl,--wrap=_ZN7esphome12esp_log_str_EiPKciS1_"])
     scan_log = Path(temp) / "monitor_scan.log"
     subprocess.run([binary], check=True,
                    env={**os.environ, "ESPHOME_PREFDIR": str(Path(temp) / "prefs"), "SCAN_LOG_OUT": str(scan_log)})

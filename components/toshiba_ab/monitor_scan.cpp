@@ -35,6 +35,37 @@ static const char *const SCAN_TAG = "tcc_link.scan";
 static const char *const LIST_TAG = "e8_scan";
 
 #ifdef TOSHIBA_AB_SCAN_TEST_CLOCK
+std::string *g_scan_log_capture = nullptr;
+#endif
+
+// One line for one answer of a list scan or a snapshot: "E8 90 value F0", "out E8 1B value 00 00 14 EC",
+// "mon E1 value 00 14", "E8 84 not available". Kept out of line, so the buffer
+// is on the stack only while a line is written.
+__attribute__((noinline)) void log_read_line(const char *tag, ReadSource source, uint16_t number, ReadStatus status,
+                                             const uint8_t *bytes, uint8_t len) {
+  const char *kind = source == ReadSource::E8 ? "E8" : source == ReadSource::OUTDOOR_E8 ? "out E8" : "mon";
+  const char *what = status == ReadStatus::VALUE           ? "value"
+                     : status == ReadStatus::NOT_AVAILABLE ? "not available"
+                     : status == ReadStatus::BUSY          ? "busy"
+                                                           : "no answer";
+  char hex[DATA_MAX_SIZE * 3 + 1];
+  size_t n = 0;
+  if (status == ReadStatus::VALUE) {
+    for (uint8_t i = 0; i < len && i < DATA_MAX_SIZE; i++)
+      n += snprintf(hex + n, sizeof(hex) - n, " %02X", bytes[i]);
+  }
+  hex[n] = '\0';
+  ESP_LOGI(tag, "%s %02X %s%s", kind, number, what, hex);
+#ifdef TOSHIBA_AB_SCAN_TEST_CLOCK
+  if (g_scan_log_capture != nullptr) {
+    char line[DATA_MAX_SIZE * 3 + 40];
+    snprintf(line, sizeof(line), "[%s] %s %02X %s%s\n", tag, kind, number, what, hex);
+    g_scan_log_capture->append(line);
+  }
+#endif
+}
+
+#ifdef TOSHIBA_AB_SCAN_TEST_CLOCK
 uint32_t g_scan_clock_ms = 0;
 #define SCAN_CAPTURE(...) \
   do { \

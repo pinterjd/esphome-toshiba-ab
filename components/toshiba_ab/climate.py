@@ -232,6 +232,14 @@ def monitor_scale(value):
     return cv.float_(value)
 
 
+def _validate_log_only(item):
+    if "sensor" not in item:
+        for key in (CONF_SCALE, CONF_VALID_RANGE, CONF_FIRST_BYTE, CONF_BYTE_COUNT):
+            if key in item:
+                raise cv.Invalid(f"{key} shapes a published value: it needs \"sensor\"", path=[key])
+    return item
+
+
 def _validate_sensor_source(item):
     source = item[CONF_SOURCE]
     if source == "monitor":
@@ -261,8 +269,9 @@ SENSOR_ITEM_SCHEMA = cv.All(cv.Schema({
     cv.Optional(CONF_INTERVAL, default="5min"): cv.positive_time_period_milliseconds,
     # Optional plausibility range in published units; values outside are not published.
     cv.Optional(CONF_VALID_RANGE): _valid_range(),
-    cv.Required("sensor"): sensor.sensor_schema(),                   # standard sensor schema (name, unit_of_measurement, etc.)
-}), _validate_sensor_source)
+    # Omitted: nothing is published, and the answers only go to the log.
+    cv.Optional("sensor"): sensor.sensor_schema(),                   # standard sensor schema (name, unit_of_measurement, etc.)
+}), _validate_log_only, _validate_sensor_source)
 
 ReadSource = toshiba_ab_ns.enum("ReadSource", is_class=True)
 
@@ -506,9 +515,8 @@ def _validate_wall_mounted_louvre(config):
                     "sensors: address 0xFF can't be polled: on a u-series VRF monitor code 0xFF is a command that "
                     "clears the outdoor unit's check code (the error is cleared and the display counts down)"
                 )
-    for key in (CONF_WATCH, CONF_SNAPSHOT):
-        if key in config and config[CONF_FRAME_FORMAT] not in ("auto", "n", "normal", "tcc-link", "hm"):
-            raise cv.Invalid(f"{key} requires a Normal or HM bus (frame_format: auto, normal or hm)")
+    if CONF_SNAPSHOT in config and config[CONF_FRAME_FORMAT] not in ("auto", "n", "normal", "tcc-link", "hm"):
+        raise cv.Invalid(f"{CONF_SNAPSHOT} requires a Normal or HM bus (frame_format: auto, normal or hm)")
     for item in config.get(CONF_SENSORS, []):
         if item[CONF_SOURCE] != "monitor" and config[CONF_FRAME_FORMAT] not in ("auto", "n", "normal", "tcc-link", "hm"):
             raise cv.Invalid(
@@ -624,18 +632,6 @@ def _some_read_list(value):
     if not any(value[key] for key in READ_SOURCES):
         raise cv.Invalid(f"at least one of {', '.join(READ_SOURCES)} must list a number")
     return value
-
-
-WATCH_SCHEMA = cv.All(cv.Schema({
-    cv.Required(CONF_SWITCH): cv.maybe_simple_value(
-        switch.switch_schema(ToshibaAbReadSwitch, default_restore_mode="RESTORE_DEFAULT_OFF",
-                             entity_category=ENTITY_CATEGORY_DIAGNOSTIC),
-        key=CONF_NAME,
-    ),
-    cv.Optional(CONF_INTERVAL, default="60s"): cv.All(
-        cv.positive_time_period_milliseconds, cv.Range(min=cv.TimePeriod(seconds=10))),
-    **READ_LISTS,
-}), _some_read_list)
 
 
 def _has_trigger(value):
@@ -973,8 +969,10 @@ CONFIG_SCHEMA = cv.All(
         cv.Optional(CONF_SETTING_MODE): binary_sensor.binary_sensor_schema(),
         # One-shot scan of monitor codes 0x00-0xFF, one log line per code (Normal/HM only).
         cv.Optional(CONF_MONITOR_SCAN): _monitor_scan_schema,
-        # Numbers asked while a switch is on, answered only in the log (Normal/HM).
-        cv.Optional(CONF_WATCH): WATCH_SCHEMA,
+        cv.Optional(CONF_WATCH): cv.invalid(
+            "watch: has been removed. List those numbers under sensors: without \"sensor\", and their answers go "
+            "only to the log: address: <number>, interval: 60s, and source: e8 or outdoor_e8 for an E8 number"
+        ),
         # Listed numbers read in one go, on a button or every hour (Normal/HM).
         cv.Optional(CONF_SNAPSHOT): SNAPSHOT_SCHEMA,
         # Range of the TA and external sensor values the regular temperature report may send, °C (Normal/HM).
@@ -1401,14 +1399,6 @@ async def to_code(config):
         if (scan[CONF_REPLY_TIMEOUT].total_milliseconds, scan[CONF_SPACING].total_milliseconds) != (5000, 1000):
             cg.add(var.set_monitor_scan_timing(
                 scan[CONF_REPLY_TIMEOUT].total_milliseconds, scan[CONF_SPACING].total_milliseconds))
-    if CONF_WATCH in config:
-        watch = config[CONF_WATCH]
-        cg.add_define("USE_TOSHIBA_AB_WATCH")
-        cg.add(var.set_watch_switch(await switch.new_switch(watch[CONF_SWITCH])))
-        cg.add(var.set_watch_interval(watch[CONF_INTERVAL].total_milliseconds))
-        for key, source in READ_SOURCES.items():
-            for number in watch[key]:
-                cg.add(var.add_watch(getattr(ReadSource, source), number))
     if CONF_SNAPSHOT in config:
         snapshot = config[CONF_SNAPSHOT]
         cg.add_define("USE_TOSHIBA_AB_SNAPSHOT")
@@ -1622,7 +1612,8 @@ async def to_code(config):
         cg.add(var.set_demand_sensor(sens))
     
     for item in config.get(CONF_SENSORS, []):
-        sens = await sensor.new_sensor(item["sensor"])  # creates the Sensor with name/units/etc.
+        # Without "sensor" the answers only go to the log.
+        sens = await sensor.new_sensor(item["sensor"]) if "sensor" in item else cg.nullptr
         scale = item.get(CONF_SCALE, 1.0)
         mode, factor = MONITOR_SCALES[scale] if isinstance(scale, str) else (0, scale)
         args = [item[CONF_ADDRESS], factor, cg.uint32(item[CONF_INTERVAL]), sens, mode]
