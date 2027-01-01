@@ -1060,16 +1060,22 @@ A0 00 58 21 00 08 00 00 FE 00 81 35 44 00 00 6A 75 E9 FF 55 55 40 00 00 00 76 6E
 
 - **The unit keeps its last check code in memory** at `0530`: `08 <unit> <code>`. Read 2027-01-01 on the wall
   head by a memory scan: `08 03 43` (E03). **Inferred** from that one read. When the unit writes it, relative to
-  the broadcast and the marker, is not known.
+  the broadcast and the marker, is not known, so during a fault it may still hold an earlier code.
 
 With `frame_format: hm`, the `fault_code`, `fault_active` and `last_fault_code` options publish these. The
 component never sends the `55/49` request and never clears a fault. It reads `49` frames from its
 configured master whose unit byte matches, and uses the `58` marker after a boot or a missed clear.
 
-When the marker is set and no `49` frame named the fault, and `fault_code` or `last_fault_code` is configured, it
+`fault_code` and `fault_active` only listen. With `last_fault_code` configured, when the marker is set and no `49`
+frame named the fault, the component
 reads those 3 bytes (`15`, `0C 82 00 05 30 00`). The read waits in the question queue like any other. There are at
 most 3 tries, each 10 s or more after the last one ended. The answer is used only if it starts `08`, names the
-configured master and has a code other than `00`. A `49` frame wins over it.
+configured master and has a code other than `00`.
+
+The answer goes to `last_fault_code` and the log (`probably E03, from the unit's memory`), never to `fault_code`,
+which stays `Unknown` until a `49` frame names the fault or it clears: an unnamed fault may be a refrigerant code,
+and a stale older code must not stand in for it. A `49` frame that arrives first cancels the read; one that arrives
+later names the fault in both.
 `remote_error` has never matched HM frames, so use `fault_code` on `hm`.
 
 ### Power-up (captured 2026-12-22)

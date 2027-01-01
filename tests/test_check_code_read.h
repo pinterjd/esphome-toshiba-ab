@@ -1,5 +1,6 @@
-// A fault marked in the 58 status whose 49 broadcast was missed: its code is
-// read from the unit's memory at 0530. Included by test_estia_telemetry.cpp
+// A fault marked in the 58 status whose 49 broadcast was missed: for
+// last_fault_code, its code is read from the unit's memory at 0530. fault_code
+// stays "Unknown": the memory may be stale. Included by test_estia_telemetry.cpp
 // after test_bus_sim.h and test_log_reads.h. The board is the bedroom head's:
 // unit 0x03, board 0x40.
 #pragma once
@@ -75,25 +76,30 @@ struct FaultBoard {
 
 using Codes = std::vector<std::string>;
 
+// The memory holds an older E03 whatever this fault is: fault_code must not
+// show it.
 static void missed_broadcast_checks() {
   FaultBoard f;
+  LogLines lines;
   f.hear(HEAD_FAULT_58, 1000);
   f.hear(HEAD_FAULT_58, 20000);  // still marked: no second read
   f.board.run(60000);
   assert(f.reads.size() == 1 && f.reads[0] < 4000);
-  assert((f.codes == Codes{"Unknown", "E03"}) && (f.named == Codes{"E03"}));
-  assert(f.active.state && f.board.sensor_query_timeouts_ == 0 && f.board.collisions == 0);
-  // The same fault again, after it cleared: read again and published again.
+  assert((f.codes == Codes{"Unknown"}) && (f.named == Codes{"E03"}) && f.active.state);
+  assert(lines.count("Check code probably E03, from the unit's memory") == 1);
+  assert(f.board.sensor_query_timeouts_ == 0 && f.board.collisions == 0);
+  // Another fault after it cleared: read again and published again.
   f.hear(HEAD_CLEAR_58, 61000);
   f.hear(HEAD_FAULT_58, 70000);
   f.board.run(30000);
-  assert(f.reads.size() == 2 && (f.named == Codes{"E03", "E03"}) && f.code.state == "E03");
+  assert(f.reads.size() == 2 && (f.named == Codes{"E03", "E03"}));
+  assert((f.codes == Codes{"Unknown", "None", "Unknown"}) && f.active.state);
   f.only_reads();
 }
 
 static void cleared_before_answer_checks() {
-  for (const bool history : {true, false}) {
-    FaultBoard f(true, history);
+  {
+    FaultBoard f;
     f.delay = 1500;
     f.hear(HEAD_FAULT_58, 1000);
     f.board.on_byte = [&, sent = false](uint8_t) mutable {
@@ -103,18 +109,17 @@ static void cleared_before_answer_checks() {
     };
     f.board.run(60000);
     assert(f.reads.size() == 1 && (f.codes == Codes{"Unknown", "None"}) && !f.active.state);
-    assert((f.named == (history ? Codes{"E03"} : Codes{})));
+    assert((f.named == Codes{"E03"}));
   }
-  // Cleared while the read still waits in the queue: sent only for the history.
-  for (const bool history : {true, false}) {
-    FaultBoard f(true, history);
+  {
+    // Cleared while the read still waits in the queue: still read.
+    FaultBoard f;
     f.board.monitor_busy_ = true;  // holds the queue for a minute
     f.board.monitor_busy_since_ms_ = g_sim_ms;
     f.hear(HEAD_FAULT_58, 1000);
     f.hear(HEAD_CLEAR_58, 5000);
     f.board.run(90000);
-    assert(f.reads.size() == (history ? 1 : 0) && f.code.state == "None");
-    assert((f.named == (history ? Codes{"E03"} : Codes{})));
+    assert(f.reads.size() == 1 && f.code.state == "None" && (f.named == Codes{"E03"}));
   }
 }
 
@@ -133,7 +138,7 @@ static void refusal_checks() {
     f.memory = [](unsigned n) { return n == 1 ? FaultBoard::refusal(0xA2) : FaultBoard::value({0x08, 0x03, 0x43}); };
     f.hear(HEAD_FAULT_58, 1000);
     f.board.run(60000);
-    assert(f.reads.size() == 2 && f.spaced() && (f.codes == Codes{"Unknown", "E03"}));
+    assert(f.reads.size() == 2 && f.spaced() && (f.codes == Codes{"Unknown"}) && (f.named == Codes{"E03"}));
   }
   {
     // A3: busy, so the queue's own 60 s pause comes first.
@@ -141,7 +146,7 @@ static void refusal_checks() {
     f.memory = [](unsigned n) { return n == 1 ? FaultBoard::refusal(0xA3) : FaultBoard::value({0x08, 0x03, 0x43}); };
     f.hear(HEAD_FAULT_58, 1000);
     f.board.run(90000);
-    assert(f.reads.size() == 2 && f.reads[1] - f.reads[0] >= 60000 && f.code.state == "E03");
+    assert(f.reads.size() == 2 && f.reads[1] - f.reads[0] >= 60000 && f.last.state == "E03");
   }
 }
 
@@ -199,12 +204,13 @@ static void broadcast_wins_checks() {
     assert(f.reads.size() == 1 && (f.codes == Codes{"Unknown", "E04"}) && (f.named == Codes{"E04"}));
   }
   {
-    // After the memory named it.
+    // After the memory answer, naming another code: both show the broadcast's.
     FaultBoard f;
     f.hear(HEAD_FAULT_58, 1000);
     f.board.at(10000, [&]() { e04(f); });
     f.board.run(60000);
-    assert(f.reads.size() == 1 && (f.codes == Codes{"Unknown", "E03", "E04"}) && (f.named == Codes{"E03", "E04"}));
+    assert(f.reads.size() == 1 && (f.codes == Codes{"Unknown", "E04"}) && (f.named == Codes{"E03", "E04"}));
+    assert(f.code.state == "E04" && f.last.state == "E04" && f.active.state);
   }
   {
     // Heard in time: nothing to read. A repeat of it is not a new fault.
@@ -234,11 +240,17 @@ static void captured_sequence_checks() {
   f.hear(STATUS, 7800);
   f.board.run(60000);
   assert(f.reads.size() == 1 && f.reads[0] < 7600);
-  assert((f.codes == Codes{"Unknown", "E03", "None"}) && (f.named == Codes{"E03"}) && !f.active.state);
+  assert((f.codes == Codes{"Unknown", "None"}) && (f.named == Codes{"E03"}) && !f.active.state);
   f.only_reads();
 }
 
 static void no_read_checks() {
+  {
+    FaultBoard f(true, false);  // fault_code alone only listens
+    f.hear(HEAD_FAULT_58, 1000);
+    f.board.run(30000);
+    assert((f.codes == Codes{"Unknown"}) && f.active.state && f.reads.empty());
+  }
   {
     FaultBoard f(false, false);  // nothing would show the name
     binary_sensor::BinarySensor active;

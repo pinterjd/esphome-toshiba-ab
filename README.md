@@ -1191,14 +1191,18 @@ climate:
 ```
 
 All stay unknown after a boot until the unit says something. The board learns the code from the unit's broadcast.
-If it missed that (for example the fault was already present at boot), `fault_active` turns on, `fault_code` shows
-`Unknown`, and the board reads the code from the unit's memory: 3 bytes at `0530`, at most 3 tries, 10 s apart.
-This happens only with `fault_code` or `last_fault_code` configured, and not in read-only mode. It is the one thing
-these entities send.
+If it missed that (for example the fault was already present at boot), `fault_active` turns on and `fault_code`
+shows `Unknown` until a broadcast names the fault or it clears. An unrecognised code is shown as `0xNN`.
 
-`last_fault_code` is published each time a fault is named, by broadcast or from memory, and keeps the name after the
-fault has cleared. A fault that clears before the memory answers leaves `fault_code` at `None`. An unrecognised code is shown as
-`0xNN`. `remote_error` has never matched HM frames; use `fault_code` there. See
+`last_fault_code` is published each time a fault is named and keeps the name after the fault has cleared. When the
+broadcast was missed, it also makes the board read the unit's memory (3 bytes at `0530`, at most 3 tries, 10 s
+apart, not in read-only mode) and publishes that code, logged as `probably E03, from the unit's memory`. It is only
+probably right: the memory may still hold an earlier code. So the memory answer never reaches `fault_code`: don't
+base anything safety-related on `last_fault_code`. A later broadcast corrects it.
+
+`fault_code` and `fault_active` only listen. The read is the one thing `last_fault_code` sends.
+
+`remote_error` has never matched HM frames; use `fault_code` there. See
 [check codes](docs/frame_formats.md#check-codes) for the frames.
 
 ### Receive error events (ESP8266)

@@ -216,7 +216,8 @@ options of these entries and of `snapshot:`, and the error for the removed `watc
 
 Check code read checks (`tests/test_check_code_read.h`) run on the simulated bus as the bedroom head: a fault
 marked with no broadcast, one that clears before the answer or before the read is sent, refusals (`A2`, `A3`), no
-answer, another unit's address and other unusable bytes, a broadcast that wins, and the sequence captured
+answer, another unit's address and other unusable bytes, a stale code that must not reach `fault_code`, a
+broadcast that wins before or after the answer, no read without `last_fault_code`, and the sequence captured
 2027-01-01 at 02:20 (with the memory answer read later that day). They check the read's bytes, that nothing else
 reads memory and that nothing is written.
 

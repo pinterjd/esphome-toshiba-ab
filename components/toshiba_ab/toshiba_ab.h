@@ -2099,7 +2099,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   bool observe_hm_check_code_(const DataFrame *frame);
   void observe_hm_check_marker_(const DataFrame *frame);
   void set_hm_check_code_(int16_t code);
-  // A fault marked without a code: the code is read from the unit's memory.
+  // A fault marked without a code: for last_fault_code, it is read from the unit's memory.
   static constexpr uint16_t CHECK_CODE_MEMORY_AT = 0x0530;  // 08 <unit> <code>
   static constexpr uint8_t CHECK_CODE_MEMORY_BYTES = 3, CHECK_CODE_READ_TRIES = 3;
   static constexpr uint32_t CHECK_CODE_READ_SPACING_MS = 10000;
@@ -2544,7 +2544,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   optional<uint8_t> estia_first_gen_fault_code_;
   // UNHEARD after boot, 0 none, a code, or UNNAMED (marker set, code not heard).
   int16_t hm_check_code_{HM_CHECK_CODE_UNHEARD};
-  bool check_code_read_wanted_{false};  // a marked fault has not been named
+  bool check_code_read_wanted_{false};  // no 49 frame or memory answer has named the fault
   uint8_t check_code_read_tries_{0};    // sent for it
   uint32_t check_code_read_ms_{0};      // when the last one ended
   bool estia_first_gen_fault_refresh_pending_{true};

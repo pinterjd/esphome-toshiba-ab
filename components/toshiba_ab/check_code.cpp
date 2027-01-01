@@ -1,5 +1,7 @@
-// Check codes on HM buses. The only thing sent is one read of the unit's memory,
-// for a fault whose broadcast was missed; nothing is ever written or cleared.
+// Check codes on HM buses. Only last_fault_code ever sends anything: a read of the
+// unit's memory for a fault whose broadcast was missed. Nothing is written or
+// cleared. That memory may still hold an older code, so it never reaches the
+// fault_code entity: a fault nobody broadcast stays "Unknown" there.
 //
 // The indoor unit broadcasts `49 08 <unit> <code> E9 00 00` (in a 1C, or in a
 // 58 that answers the wired remote's request) when a fault starts, and again
@@ -39,8 +41,8 @@ __attribute__((noinline)) void ToshibaAbClimate::set_hm_check_code_(int16_t code
     // A new unnamed fault: read its code.
     this->check_code_read_wanted_ = true;
     this->check_code_read_tries_ = 0;
-  } else if (code != 0 || this->last_fault_code_text_sensor_ == nullptr) {
-    // Named, or cleared with nothing left that would show the name.
+  } else if (code != 0) {
+    // A broadcast named it. A clear leaves the read to finish.
     this->check_code_read_wanted_ = false;
   }
   const int16_t previous = this->hm_check_code_;
@@ -103,14 +105,14 @@ void ToshibaAbClimate::check_code_read_tick_(uint32_t now) {
     return;
   if (this->data_reader.frame_format() != FrameFormat::HM || this->pending_count_ >= MAX_PENDING_SENSOR_QUERIES)
     return;
-  if (this->fault_code_text_sensor_ == nullptr && this->last_fault_code_text_sensor_ == nullptr)
+  if (this->last_fault_code_text_sensor_ == nullptr)
     return;
   this->enqueue_sensor_query_(0, ReadSource::CHECK_CODE);  // does nothing if it is waiting already
 }
 
 void __attribute__((noinline)) ToshibaAbClimate::send_check_code_query_() {
   if (!this->check_code_read_wanted_)
-    return;  // named or dropped while it waited
+    return;  // a 49 frame named it while the read waited
   this->last_sensor_query_id_ = 0;
   this->last_sensor_query_source_ = ReadSource::CHECK_CODE;
   this->sensor_query_outstanding_ = true;
@@ -150,16 +152,10 @@ bool __attribute__((noinline)) ToshibaAbClimate::take_check_code_answer_(const D
   if (!this->check_code_read_wanted_)
     return true;  // a 49 frame named it meanwhile
   this->check_code_read_wanted_ = false;
-  if (this->hm_check_code_ == HM_CHECK_CODE_UNNAMED) {
-    this->set_hm_check_code_(code);
-  } else {
-    // Cleared before the answer: Check Code stays None.
-    char text[8];
-    format_check_code(code, text, sizeof(text));
-    ESP_LOGI(TAG, "The cleared fault was %s", text);
-    if (this->last_fault_code_text_sensor_ != nullptr)
-      this->last_fault_code_text_sensor_->publish_state(text);
-  }
+  char text[8];
+  format_check_code(code, text, sizeof(text));
+  ESP_LOGI(TAG, "Check code probably %s, from the unit's memory", text);
+  this->last_fault_code_text_sensor_->publish_state(text);  // set, or nothing was read
   return true;
 }
 
