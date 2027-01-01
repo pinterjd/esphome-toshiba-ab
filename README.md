@@ -1175,8 +1175,8 @@ not yet allowed to send, or the last press still being sent).
 
 ### Check codes (HM)
 
-With `frame_format: hm` (or `auto`, once the bus is known to be HM), two optional entities show the indoor unit's check code. Neither is created by
-default, and both only listen: the board never asks for the code or clears a fault.
+With `frame_format: hm` (or `auto`, once the bus is known to be HM), three optional entities show the indoor unit's
+check code. None is created by default, and the board never writes or clears a fault.
 
 ```yaml
 climate:
@@ -1186,10 +1186,18 @@ climate:
       name: "Check Code"     # e.g. E04, or None
     fault_active:
       name: "Fault"
+    last_fault_code:
+      name: "Last Fault Code"
 ```
 
-Both stay unknown after a boot until the unit says something. If a fault is already present, `fault_active`
-turns on and `fault_code` shows `Unknown` until the unit sends the code. An unrecognised code is shown as
+All stay unknown after a boot until the unit says something. The board learns the code from the unit's broadcast.
+If it missed that (for example the fault was already present at boot), `fault_active` turns on, `fault_code` shows
+`Unknown`, and the board reads the code from the unit's memory: 3 bytes at `0530`, at most 3 tries, 10 s apart.
+This happens only with `fault_code` or `last_fault_code` configured, and not in read-only mode. It is the one thing
+these entities send.
+
+`last_fault_code` is published each time a fault is named, by broadcast or from memory, and keeps the name after the
+fault has cleared. A fault that clears before the memory answers leaves `fault_code` at `None`. An unrecognised code is shown as
 `0xNN`. `remote_error` has never matched HM frames; use `fault_code` there. See
 [check codes](docs/frame_formats.md#check-codes) for the frames.
 

@@ -6907,6 +6907,7 @@ static void hm_classic_reply_checks() {
 #include "test_e8_reads.h"
 #include "test_bus_sim.h"
 #include "test_log_reads.h"
+#include "test_check_code_read.h"
 #include "test_snapshot.h"
 #include "test_scan_pause.h"
 #include "test_memory_scan.h"
@@ -7234,6 +7235,7 @@ int main() {
   e8_read_checks();
   bus_sim::first_question_checks();
   bus_sim::log_read_checks();
+  bus_sim::check_code_read_checks();
   bus_sim::snapshot_checks();
   bus_sim::scan_pause_all_checks();
   bus_sim::dn_scan_checks();

@@ -214,6 +214,12 @@ in several entries, asked once per interval. They read the component's log lines
 at DEBUG level and linked with `--wrap` on `esp_log_printf_` and `esp_log_str_`. `tests/test_read_list_config.py` checks the YAML
 options of these entries and of `snapshot:`, and the error for the removed `watch:`.
 
+Check code read checks (`tests/test_check_code_read.h`) run on the simulated bus as the bedroom head: a fault
+marked with no broadcast, one that clears before the answer or before the read is sent, refusals (`A2`, `A3`), no
+answer, another unit's address and other unusable bytes, a broadcast that wins, and the sequence captured
+2027-01-01 at 02:20 (with the memory answer read later that day). They check the read's bytes, that nothing else
+reads memory and that nothing is written.
+
 `snapshot:` checks (`tests/test_snapshot.h`) run on the same simulated bus (`tests/test_bus_sim.h`): a full list; lost, late, busy and
 refused answers; five misses; each reason to stop; a command and a temperature report in the middle; polling
 before and after; another remote asking its own questions; a message half received; and the hourly turns.

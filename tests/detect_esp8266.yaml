@@ -25,6 +25,8 @@ climate:
     name: AC
     fault_code:
       name: Check Code
+    last_fault_code:
+      name: Last Fault Code
     fault_active:
       name: Fault
     defrosting:

@@ -295,12 +295,13 @@ enum class MonitorScale : uint8_t {
   MUL100,       // raw * 100
 };
 
-// What a `sensors:` entry reads. A question is a source and a number: the
+// What a `sensors:` entry reads, and CHECK_CODE. A question is a source and a number: the
 // numbers of the sources overlap and mean different things.
 enum class ReadSource : uint8_t {
   MONITOR = 0,  // 17 .. 2C 08 00 <n>, answered by 1A with marker 2C
   E8,           // 15 .. E8 00 01 00 <n>, answered by 18
   OUTDOOR_E8,   // 17 .. E8 00 00 00 <n>, answered by 1A with marker E8
+  CHECK_CODE,   // 15 .. 0C 82 00 05 30 00, the last check code; answered by 18 (check_code.cpp)
 };
 constexpr uint8_t MARKER_MONITOR = 0x2C;
 constexpr uint8_t MARKER_E8 = 0xE8;
@@ -308,7 +309,10 @@ constexpr uint8_t MARKER_E8 = 0xE8;
 constexpr uint8_t MARKER_MEMORY = 0x0C;
 
 inline const char *read_source_log_name(ReadSource source) {
-  return source == ReadSource::E8 ? "E8" : source == ReadSource::OUTDOOR_E8 ? "Outdoor E8" : "0x1A: sensor";
+  return source == ReadSource::E8           ? "E8"
+         : source == ReadSource::OUTDOOR_E8 ? "Outdoor E8"
+         : source == ReadSource::CHECK_CODE ? "Check code memory"
+                                            : "0x1A: sensor";
 }
 
 #ifdef USE_TOSHIBA_AB_MONITOR_SCAN
@@ -1898,6 +1902,7 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   void set_remote_error_binary_sensor(binary_sensor::BinarySensor *sensor) { remote_error_binary_sensor_ = sensor; }
   void set_fault_code_text_sensor(text_sensor::TextSensor *sensor) { fault_code_text_sensor_ = sensor; }
   void set_fault_active_binary_sensor(binary_sensor::BinarySensor *sensor) { fault_active_binary_sensor_ = sensor; }
+  void set_last_fault_code_text_sensor(text_sensor::TextSensor *sensor) { last_fault_code_text_sensor_ = sensor; }
   void set_estia_source_address(uint16_t addr) { estia_source_address_ = addr; }
   void send_estia_setpoint(float target_temp, climate::ClimateMode mode, uint8_t zone = 1);
   void control_estia_zone1(const climate::ClimateCall &call);
@@ -2094,6 +2099,14 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   bool observe_hm_check_code_(const DataFrame *frame);
   void observe_hm_check_marker_(const DataFrame *frame);
   void set_hm_check_code_(int16_t code);
+  // A fault marked without a code: the code is read from the unit's memory.
+  static constexpr uint16_t CHECK_CODE_MEMORY_AT = 0x0530;  // 08 <unit> <code>
+  static constexpr uint8_t CHECK_CODE_MEMORY_BYTES = 3, CHECK_CODE_READ_TRIES = 3;
+  static constexpr uint32_t CHECK_CODE_READ_SPACING_MS = 10000;
+  void check_code_read_tick_(uint32_t now);
+  void send_check_code_query_();
+  bool take_check_code_answer_(const DataFrame *frame);
+  void send_memory_read_(bool outdoor, uint16_t at, uint8_t bytes);
   uint32_t intake_air_age_ms_() const;
   void invalidate_estia_first_gen_fault_();
   DataFrame make_estia_first_gen_fault_query_() const;
@@ -2526,10 +2539,14 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   binary_sensor::BinarySensor *test_mode_active_binary_sensor_{nullptr};
   binary_sensor::BinarySensor *remote_error_binary_sensor_{nullptr};
   text_sensor::TextSensor *fault_code_text_sensor_{nullptr};
+  text_sensor::TextSensor *last_fault_code_text_sensor_{nullptr};
   binary_sensor::BinarySensor *fault_active_binary_sensor_{nullptr};
   optional<uint8_t> estia_first_gen_fault_code_;
   // UNHEARD after boot, 0 none, a code, or UNNAMED (marker set, code not heard).
   int16_t hm_check_code_{HM_CHECK_CODE_UNHEARD};
+  bool check_code_read_wanted_{false};  // a marked fault has not been named
+  uint8_t check_code_read_tries_{0};    // sent for it
+  uint32_t check_code_read_ms_{0};      // when the last one ended
   bool estia_first_gen_fault_refresh_pending_{true};
   bool estia_first_gen_master_online_{false};
   optional<bool> remote_error_active_;

@@ -1774,17 +1774,15 @@ void __attribute__((noinline)) ToshibaAbClimate::send_e8_query_(uint8_t id, Read
   this->send_command(cmd);
 }
 
-#ifdef USE_TOSHIBA_AB_MEMORY_SCAN
-// The size byte is 80 plus the number of bytes, minus 1:
+// A 0C memory read. The size byte is 80 plus the number of bytes, minus 1:
 //   indoor   15  08 0C <size> 00 <hi> <lo> 00
 //   outdoor  17  08 80 EF 00 0C <size> 00 <hi> <lo> 00
-void __attribute__((noinline)) ToshibaAbClimate::send_memory_query_() {
-  const MonitorScan &s = this->scan_;
-  const uint8_t size = 0x80 + s.memory_want - 1;
-  const uint8_t hi = s.memory_at >> 8, lo = s.memory_at & 0xFF;
+void __attribute__((noinline)) ToshibaAbClimate::send_memory_read_(bool outdoor, uint16_t at, uint8_t bytes) {
+  const uint8_t size = 0x80 + bytes - 1;
+  const uint8_t hi = at >> 8, lo = at & 0xFF;
   this->last_sensor_query_ms_ = millis();
   DataFrame cmd{};
-  if (s.source == ReadSource::E8) {
+  if (!outdoor) {
     const uint8_t tail[] = {size, 0x00, hi, lo, 0x00};
     write_read_envelope(&cmd, this->remote_address_, this->master_address_, this->command_mode_read_, MARKER_MEMORY,
                         tail, sizeof(tail));
@@ -1798,6 +1796,12 @@ void __attribute__((noinline)) ToshibaAbClimate::send_memory_query_() {
     cmd.data[cmd.data_length] = cmd.calculate_crc();
   }
   this->send_command(cmd);
+}
+
+#ifdef USE_TOSHIBA_AB_MEMORY_SCAN
+void __attribute__((noinline)) ToshibaAbClimate::send_memory_query_() {
+  const MonitorScan &s = this->scan_;
+  this->send_memory_read_(s.source != ReadSource::E8, s.memory_at, s.memory_want);
 }
 
 // The answer to the memory scan's question, if this is it:
@@ -1836,6 +1840,10 @@ bool __attribute__((noinline)) ToshibaAbClimate::memory_answer_(const DataFrame 
 #endif
 
 void ToshibaAbClimate::send_sensor_query(uint8_t sensor_id, ReadSource source) {
+  if (source == ReadSource::CHECK_CODE) {
+    this->send_check_code_query_();
+    return;
+  }
   if (source != ReadSource::MONITOR) {
     this->send_e8_query_(sensor_id, source);
     return;
@@ -2155,6 +2163,8 @@ void __attribute__((noinline)) ToshibaAbClimate::publish_e8_value_(uint8_t id, R
 // It names the kind of question, never the number.
 bool __attribute__((noinline)) ToshibaAbClimate::take_e8_answer_(const DataFrame *frame) {
   const ReadSource source = this->last_sensor_query_source_;
+  if (source == ReadSource::CHECK_CODE)
+    return this->take_check_code_answer_(frame);
   if (!this->sensor_query_outstanding_ || source == ReadSource::MONITOR ||
       frame->opcode1 != (source == ReadSource::E8 ? OPCODE_ACK : OPCODE_SENSOR_VALUE) ||
       frame->source != this->master_address_ || frame->dest != this->remote_address_ ||
@@ -2857,6 +2867,7 @@ void ToshibaAbClimate::dump_config() {
     LOG_BINARY_SENSOR("  ", "Pump fault active", this->fault_active_binary_sensor_);
   } else {
     LOG_TEXT_SENSOR("  ", "Check code", this->fault_code_text_sensor_);
+    LOG_TEXT_SENSOR("  ", "Last fault code", this->last_fault_code_text_sensor_);
     LOG_BINARY_SENSOR("  ", "Check code active", this->fault_active_binary_sensor_);
   }
   ESP_LOGCONFIG(TAG, "  Failed CRCs sensor: %s", this->failed_crcs_sensor_ ? "yes" : "no");
@@ -4762,6 +4773,7 @@ void ToshibaAbClimate::loop() {
   if (this->full_detect_ && !this->detect_block_over_ && !initial_send_block_active) this->detect_block_end_();
   // Before the send block, so a due announce can go in this pass.
   this->hm_announce_step_(now);
+  this->check_code_read_tick_(now);
   const bool bus_can_send = !this->read_only_ && !initial_send_block_active && !rx_pending &&
                             !this->is_master_keepalive_silence_active_(now) &&
                             this->has_bus_quiet_time_elapsed_(now) &&

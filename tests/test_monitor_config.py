@@ -190,6 +190,7 @@ with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
     for index, extra in enumerate(({"defrosting": {"name": "D"}}, {"action_from_unit": True},
                                    {"filter_reset": {"name": "R"}}, {"fault_code": {"name": "C"}},
                                    {"fault_active": {"name": "F"}}, {"fan_levels": 5},
+                                   {"last_fault_code": {"name": "L"}},
                                    {"hm_transmit_framing": "hm"}), 80):
         generate(temp, index, {"frame_format": "auto", **extra})
     for index, fmt in enumerate(("normal", "a0"), 60):
@@ -198,6 +199,16 @@ with tempfile.TemporaryDirectory(prefix="monitor-config-", dir=work) as temp:
         except subprocess.CalledProcessError:
             continue
         raise AssertionError(f"defrosting accepted on {fmt}")
+    # last_fault_code: optional, HM only.
+    assert "set_last_fault_code_text_sensor" not in generate(temp, 90, {"frame_format": "hm", "fault_code": {"name": "C"}})
+    assert "set_last_fault_code_text_sensor(" in generate(
+        temp, 91, {"frame_format": "hm", "last_fault_code": {"name": "L"}})
+    for index, fmt in enumerate(("normal", "a0", "estia"), 92):
+        try:
+            generate(temp, index, {"frame_format": fmt, "last_fault_code": {"name": "L"}})
+        except subprocess.CalledProcessError:
+            continue
+        raise AssertionError(f"last_fault_code accepted on {fmt}")
     assert "set_action_from_unit" not in generate(temp, 63, {"frame_format": "hm", "action_from_unit": False})
     assert "set_action_from_unit(true)" in generate(temp, 64, {"frame_format": "hm", "action_from_unit": True})
     generate(temp, 65, {"frame_format": "normal", "action_from_unit": False})

@@ -311,7 +311,8 @@ void ToshibaAbClimate::check_hm_only_options_() {
   if (this->data_reader.frame_format() == FrameFormat::HM || this->hm_only_warned_) return;
   const FrameFormat format = this->data_reader.frame_format();
   const bool checks = format != FrameFormat::ESTIA &&
-                      (this->fault_code_text_sensor_ != nullptr || this->fault_active_binary_sensor_ != nullptr);
+                      (this->fault_code_text_sensor_ != nullptr || this->fault_active_binary_sensor_ != nullptr ||
+                       this->last_fault_code_text_sensor_ != nullptr);
   bool used = checks || this->defrosting_binary_sensor_ != nullptr || this->action_from_unit_ ||
               this->hm_transmit_framing_ || (this->fan_levels_ == 5 && format != FrameFormat::TU2C);
 #ifdef USE_TOSHIBA_AB_FILTER_RESET

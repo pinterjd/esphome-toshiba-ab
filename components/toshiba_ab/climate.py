@@ -200,6 +200,7 @@ CONF_TEST_MODE_ACTIVE = "test_mode_active"
 CONF_REMOTE_ERROR = "remote_error"
 CONF_FAULT_CODE = "fault_code"
 CONF_FAULT_ACTIVE = "fault_active"
+CONF_LAST_FAULT_CODE = "last_fault_code"
 
 #AC Sensors addresses
 
@@ -548,6 +549,8 @@ def _validate_wall_mounted_louvre(config):
         raise cv.Invalid("silent_mode requires frame_format: estia (first-generation R410A)")
     if (CONF_FAULT_CODE in config or CONF_FAULT_ACTIVE in config) and config[CONF_FRAME_FORMAT] not in ("estia", "hm", "auto"):
         raise cv.Invalid("fault_code and fault_active require frame_format: estia (first-generation R410A), hm or auto")
+    if CONF_LAST_FAULT_CODE in config and config[CONF_FRAME_FORMAT] not in ("hm", "auto"):
+        raise cv.Invalid(f"{CONF_LAST_FAULT_CODE} requires frame_format: hm or auto")
     return config
 
 
@@ -716,6 +719,9 @@ CONFIG_SCHEMA = cv.All(
         ),
         cv.Optional(CONF_FAULT_ACTIVE): binary_sensor.binary_sensor_schema(
             device_class=DEVICE_CLASS_PROBLEM,
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+        ),
+        cv.Optional(CONF_LAST_FAULT_CODE): text_sensor.text_sensor_schema(
             entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
         ),
         cv.Optional(CONF_VENT): cv.maybe_simple_value(
@@ -1566,6 +1572,9 @@ async def to_code(config):
     if CONF_FAULT_ACTIVE in config:
         sens = await binary_sensor.new_binary_sensor(config[CONF_FAULT_ACTIVE])
         cg.add(var.set_fault_active_binary_sensor(sens))
+    if CONF_LAST_FAULT_CODE in config:
+        sens = await text_sensor.new_text_sensor(config[CONF_LAST_FAULT_CODE])
+        cg.add(var.set_last_fault_code_text_sensor(sens))
     if CONF_OUTDOOR_TEMPERATURE in config:
         sens = await sensor.new_sensor(config[CONF_OUTDOOR_TEMPERATURE])
         cg.add(var.set_outdoor_temp_sensor(sens))
