@@ -502,6 +502,8 @@ With `frame_format: normal` or `hm`:
 - **Temperature codes:** on HM, the raw value `FF E1` (−31 °F) means "not available" and is never
   published or used.
 - **Any `sensors:` entry:** an optional `valid_range` (in published units) drops values outside it.
+- **A second remote on a `normal` bus:** its sensor replies may be taken for the board's own. See
+  [the limitation](docs/frame_formats.md#limitation-a-sensor-reply-for-another-remote).
 
 The first rejection in a row is logged at INFO with the code and raw value, and repeats at VERBOSE.
 

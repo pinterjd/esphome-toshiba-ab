@@ -2262,6 +2262,16 @@ void ToshibaAbClimate::note_sensor_not_available_(uint8_t id, ReadSource source)
   }
 }
 
+// A classic 1A is not checked against our address, so another remote's reply can
+// be taken for ours. Say so once per destination, with what a report needs.
+void __attribute__((noinline)) ToshibaAbClimate::warn_other_dest_reply_(const DataFrame *frame, uint8_t id) {
+  if (this->warned_reply_dests_[frame->dest])
+    return;
+  this->warned_reply_dests_[frame->dest] = true;
+  ESP_LOGW(TAG, "1A for 0x%02X taken as our reply (we are 0x%02X, query 0x%02X): %s", frame->dest,
+           this->remote_address_, id, frame_to_hex_string(frame).c_str());
+}
+
 // Kept out of process_sensor_value_() so the classic path's stack frame does
 // not grow. Returns false if the frame is not an HM sensor reply.
 void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
@@ -2313,6 +2323,12 @@ void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
     this->end_sensor_query_();
     return;
   }
+
+  // A value, A2 or A3 that names no sensor, about to answer our question.
+  if (this->data_reader.frame_format() == FrameFormat::NORMAL && frame->dest != this->remote_address_ &&
+      this->sensor_query_outstanding_ && prev_id != 0xFF && frame->data_length >= 5 && frame->data[1] == 0xEF &&
+      frame->data[2] == this->command_mode_write_ && frame->data[3] == 0x00)
+    this->warn_other_dest_reply_(frame, prev_id);
 
   // A3: the unit is busy (80 EF 80 00 A3, the air handler adds 00 2C). Only
   // seen on HM buses: a classic one handles it only with the guard on.

@@ -2555,6 +2555,8 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   bool e8_refused_logged_{false};
   // rx handler for 0x1A (sensor) replies (called from process_received_data)
   void process_sensor_value_(const DataFrame *frame);
+  void warn_other_dest_reply_(const DataFrame *frame, uint8_t id);
+  std::bitset<256> warned_reply_dests_{};
   // Ends the outstanding sensor question: it was answered or given up.
   void end_sensor_query_() {
     this->sensor_query_outstanding_ = false;

@@ -120,6 +120,18 @@ climate:
     frame_format: auto   # default option, and can be omitted; or forced with: normal
 ```
 
+### Limitation: a sensor reply for another remote
+
+A `0x1A` reply does not name its sensor, and on a classic bus the board does not check that the reply is
+addressed to it. With a second remote asking the same unit, a reply for that remote can arrive while the
+board's own question is waiting. The board then takes it as its answer: a wrong value is published (and the
+real answer ignored), a "not available" counts against the wrong code, or a "busy" ends the question.
+
+**This has only been seen in a host test**, not on a bus. The check is not added because no capture from a
+classic bus shows which address every unit replies to. The first time a reply for each other address is
+taken, the board logs a warning starting `1A for 0x.. taken as our reply`. If you see it, or have a
+classic bus with two remotes, a [raw frame log](../README.md#log-raw-bus-frames) from it would help: please open an issue.
+
 ## Transmit timing on all protocols
 
 Normal TCC-Link, HM, TU2C, first-generation ESTIA and A0/R32 all reserve a

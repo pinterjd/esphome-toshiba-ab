@@ -38,6 +38,45 @@ struct LogLines {
   }
 };
 
+// A classic 1A for another remote is still taken as our reply, with one warning
+// per destination. None for our own replies, or on HM.
+static void other_dest_warning_checks() {
+  const char *const ours = "00 41 1A 07 80 EF 80 00 2C 00 CC";
+  const char *const theirs = "00 40 1A 07 80 EF 80 00 2C 00 22";
+  const char *const theirs_a2 = "00 42 1A 07 80 EF 80 00 A2 00 2C";
+  const char *const warning = "taken as our reply";
+  {
+    e8_test::Board board(FrameFormat::NORMAL);
+    auto &values = board.add(ReadSource::MONITOR, 0x60);
+    LogLines lines;
+    const auto answer = [&](const DataFrame &reply) {
+      board.ask(0x60, ReadSource::MONITOR);
+      assert(board.receive_data_frame(&reply));
+    };
+    answer(classic_reply(ours));
+    assert(lines.containing(warning) == 0);
+    answer(classic_reply(theirs));
+    assert(values.size() == 2 && values.back() == 34.0f && !board.sensor_query_outstanding_);
+    assert(lines.containing("1A for 0x40 taken as our reply (we are 0x41, query 0x60): "
+                            "00:40:1A:07:80:EF:80:00:2C:00:22:BC") == 1);
+    answer(classic_reply(theirs));
+    assert(values.size() == 3 && lines.containing(warning) == 1);
+    answer(classic_reply(theirs_a2));
+    assert(board.monitor_backoff_(0x60, ReadSource::MONITOR)->misses == 1 && lines.containing(warning) == 2);
+    // Nothing asked: not taken, so nothing to say.
+    const auto stray = classic_reply("00 43 1A 07 80 EF 80 00 2C 00 22");
+    assert(board.receive_data_frame(&stray));
+    assert(values.size() == 3 && lines.containing(warning) == 2);
+  }
+  e8_test::Board hm(FrameFormat::HM);
+  auto &values = hm.add(ReadSource::MONITOR, 0x60);
+  LogLines lines;
+  hm.ask(0x60, ReadSource::MONITOR);
+  const auto reply = classic_reply(theirs);
+  assert(hm.receive_data_frame(&reply));
+  assert(values.empty() && hm.sensor_query_outstanding_ && lines.containing(warning) == 0);
+}
+
 // Through setup()'s own timers, so the schedule is the real one.
 static void log_only_checks() {
   SchedulerScope scope;
@@ -134,6 +173,7 @@ static void listed_twice_checks() {
 }
 
 static void log_read_checks() {
+  other_dest_warning_checks();
   log_only_checks();
   log_only_monitor_checks();
   listed_twice_checks();
