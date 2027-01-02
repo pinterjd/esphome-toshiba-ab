@@ -442,7 +442,7 @@ void ToshibaAbClimate::drop_queued_frames_() {
   this->last_unconfirmed_command_attempts_ = 0;
   this->pending_head_ = 0;
   this->pending_count_ = 0;
-  this->sensor_query_outstanding_ = false;
+  this->end_sensor_query_();
 }
 
 bool ToshibaAbClimate::has_bus_quiet_time_elapsed_(uint32_t now) const {

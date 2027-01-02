@@ -682,6 +682,17 @@ static void auto_checks() {
   }
 }
 
+// A dropped question leaves no number for a later 1A to be published under.
+static void dropped_question_checks() {
+  Board board(FrameFormat::NORMAL);
+  auto &values = board.add(MONITOR, 0x60);
+  board.ask(0x60, MONITOR);
+  board.force_bus(FrameFormat::NORMAL, true);
+  assert(!board.sensor_query_outstanding_);
+  board.hear("00 40 1A 07 80 EF 80 00 2C 00 22 BC");  // to another remote
+  assert(values.empty());
+}
+
 }  // namespace e8_test
 
 static void e8_read_checks() {
@@ -693,6 +704,7 @@ static void e8_read_checks() {
   e8_test::stray_checks();
   e8_test::refusal_checks();
   e8_test::number_ff_checks();
+  e8_test::dropped_question_checks();
   e8_test::command_checks();
   e8_test::value_checks();
   e8_test::queue_checks();
