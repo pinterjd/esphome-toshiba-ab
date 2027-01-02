@@ -2230,8 +2230,8 @@ void __attribute__((noinline)) ToshibaAbClimate::process_sensor_answer_(const Da
     this->process_sensor_value_(frame);
     return;
   }
-  // A monitor reply while an E8 question waits: handled as with no monitor
-  // query outstanding, and the E8 question goes on waiting.
+  // Hide the E8 question, or process_sensor_value_() takes this monitor reply
+  // as its answer. Nothing in that call may send a new question.
   const uint8_t id = this->last_sensor_query_id_;
   this->sensor_query_outstanding_ = false;
   this->last_sensor_query_id_ = 0xFF;
