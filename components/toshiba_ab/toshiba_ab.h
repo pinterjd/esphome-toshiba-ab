@@ -649,11 +649,6 @@ inline float hm_monitor_value(MonitorScale scale, uint16_t raw, MonitorUnit unit
   }
 }
 
-// Value of an HM 0x1A sensor reply for `id` with its u-series default scale.
-inline float hm_sensor_value(uint8_t id, uint16_t raw, MonitorUnit unit) {
-  return hm_monitor_value(hm_monitor_default_scale(id), raw, unit);
-}
-
 // A code answering A2 this many times in a row is then polled at most every
 // MONITOR_BACKOFF_INTERVAL_MS. Normal/HM sensor queries are spaced at least
 // MONITOR_QUERY_SPACING_MS apart.
@@ -1852,9 +1847,6 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   }
   // HM monitor temperatures: whole °F (UL models, default) or whole °C.
   void set_monitor_temperature_unit(uint8_t unit) { monitor_unit_ = static_cast<MonitorUnit>(unit); }
-  void set_monitor_temperature_celsius(bool celsius) {
-    monitor_unit_ = celsius ? MonitorUnit::CELSIUS : MonitorUnit::FAHRENHEIT;
-  }
   // monitor_code_table: vrf_u_series scales unscaled codes from the u-series
   // service manual's table; none (default) decodes only TA and TCJ.
   void set_monitor_code_table_vrf(bool vrf) { monitor_code_table_vrf_ = vrf; }
@@ -2563,6 +2555,11 @@ class ToshibaAbClimate : public Component, public uart::UARTDevice, public clima
   bool e8_refused_logged_{false};
   // rx handler for 0x1A (sensor) replies (called from process_received_data)
   void process_sensor_value_(const DataFrame *frame);
+  // Ends the outstanding sensor question: it was answered or given up.
+  void end_sensor_query_() {
+    this->sensor_query_outstanding_ = false;
+    this->last_sensor_query_id_ = 0xFF;
+  }
   void publish_dhw_current_temperature_(float temperature);
   void publish_estia_zone1_state_(bool zone1_on, bool is_cooling, bool is_heating, bool automatik,
                                   float setpoint);

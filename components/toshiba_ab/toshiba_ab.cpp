@@ -1230,8 +1230,7 @@ void ToshibaAbClimate::handle_remote_address_collision_(uint8_t address, const c
       this->estia_pending_cmd_.clear();
       this->estia_cmd_attempts_ = 0;
     }
-    this->sensor_query_outstanding_ = false;
-    this->last_sensor_query_id_ = 0xFF;
+    this->end_sensor_query_();
     this->last_sensor_query_ms_ = 0;
     this->estia_zone1_on_pending_ = false;
     this->estia_mode_after_automatik_.reset();
@@ -2187,8 +2186,7 @@ bool __attribute__((noinline)) ToshibaAbClimate::take_e8_answer_(const DataFrame
              d[3] != 0x00) {
     return false;
   }
-  this->sensor_query_outstanding_ = false;
-  this->last_sensor_query_id_ = 0xFF;
+  this->end_sensor_query_();
   if (source == ReadSource::E8 && id == E8_RUNNING && !refused && !this->setting_guard_active_())
     this->running_answer_(d + 4, len - 4);
 #ifdef USE_TOSHIBA_AB_MONITOR_SCAN
@@ -2269,8 +2267,7 @@ void ToshibaAbClimate::note_sensor_not_available_(uint8_t id, ReadSource source)
 void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
   if (frame == nullptr) {
     // Always release the guard even if frame is null
-    this->sensor_query_outstanding_ = false;
-    this->last_sensor_query_id_     = 0xFF;
+    this->end_sensor_query_();
     return;
   }
 
@@ -2286,8 +2283,7 @@ void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
   if (frame->source != this->master_address_) {
     ESP_LOGW(TAG, "0x1A from 0x%02X ignored (expected master=0x%02X), last_id=0x%02X",
              frame->source, this->master_address_, prev_id);
-    this->sensor_query_outstanding_ = false;
-    this->last_sensor_query_id_     = 0xFF;
+    this->end_sensor_query_();
     return;
   }
 
@@ -2314,8 +2310,7 @@ void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
   // FF E1): drop them, publish nothing and count nothing.
   if (this->setting_guard_active_()) {
     ESP_LOGV(TAG, "0x1A dropped during setting mode (query 0x%02X)", prev_id);
-    this->sensor_query_outstanding_ = false;
-    this->last_sensor_query_id_ = 0xFF;
+    this->end_sensor_query_();
     return;
   }
 
@@ -2324,8 +2319,7 @@ void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
   if ((this->data_reader.frame_format() == FrameFormat::HM || this->setting_guard_applies_()) &&
       frame->data_length >= 5 && frame->data[1] == 0xEF && frame->data[4] == 0xA3) {
     this->note_monitor_busy_(prev_id);
-    this->sensor_query_outstanding_ = false;
-    this->last_sensor_query_id_ = 0xFF;
+    this->end_sensor_query_();
     return;
   }
 
@@ -2334,8 +2328,7 @@ void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
     ESP_LOGW(TAG, "0x1A unrecognized header (len=%u), last_id=0x%02X",
              static_cast<unsigned>(frame->data_length), prev_id);
     log_raw_data("0x1A unrecognized (bad header)", frame->raw, frame->size());
-    this->sensor_query_outstanding_ = false;
-    this->last_sensor_query_id_     = 0xFF;
+    this->end_sensor_query_();
     return;
   }
 
@@ -2348,8 +2341,7 @@ void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
       frame->data[4] == 0xA2) {
     this->note_sensor_not_available_(prev_id);
     // Treat as a completed (but empty) reply so the next poll can proceed
-    this->sensor_query_outstanding_ = false;
-    this->last_sensor_query_id_     = 0xFF;
+    this->end_sensor_query_();
     return;
   }
 
@@ -2373,8 +2365,7 @@ void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
     }
 
     // We got a reply—release the outstanding guard
-    this->sensor_query_outstanding_ = false;
-    this->last_sensor_query_id_     = 0xFF;
+    this->end_sensor_query_();
     return;
   }
 
@@ -2391,8 +2382,7 @@ void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
     this->publish_polled_sensor_value_(id, raw);
 
     // Clear outstanding (only one query at a time anyway)
-    this->sensor_query_outstanding_ = false;
-    this->last_sensor_query_id_     = 0xFF;
+    this->end_sensor_query_();
     return;
   }
 
@@ -2401,8 +2391,7 @@ void ToshibaAbClimate::process_sensor_value_(const DataFrame *frame) {
   // -------------------------
   ESP_LOGW(TAG, "0x1A unrecognized (header ok, no pattern match), last_id=0x%02X", prev_id);
   log_raw_data("0x1A unrecognized (no pattern)", frame->raw, frame->size());
-  this->sensor_query_outstanding_ = false;
-  this->last_sensor_query_id_     = 0xFF;
+  this->end_sensor_query_();
 }
 
 
@@ -3089,8 +3078,7 @@ void ToshibaAbClimate::sensor_query_timeout_tick_() {
 #endif
     const uint32_t now = millis();
     if (now - this->last_sensor_query_ms_ > this->sensor_query_timeout_ms_) {
-      this->sensor_query_outstanding_ = false;
-      this->last_sensor_query_id_     = 0xFF;
+      this->end_sensor_query_();
       this->sensor_query_timeouts_++;  // optional stat
       if (this->setting_guard_active_()) {
         ESP_LOGV(TAG, "Sensor query timed out during setting mode");
@@ -3877,8 +3865,7 @@ void ToshibaAbClimate::process_received_data_tu2c_(const struct DataFrame *frame
     }
     if (dest == this->remote_address_ && id == this->last_sensor_query_id_ &&
         this->last_sensor_query_source_ == ReadSource::MONITOR) {
-      this->sensor_query_outstanding_ = false;
-      this->last_sensor_query_id_ = 0xFF;
+      this->end_sensor_query_();
     }
     this->tu2c_monitor_query_id_ = 0xFF;
     return;
@@ -4425,8 +4412,7 @@ bool ToshibaAbClimate::receive_data_frame(const struct DataFrame *frame) {
         } else {
           log_raw_data("0x1A unrecognized", frame->raw, fsz);
         }
-        this->sensor_query_outstanding_ = false;
-        this->last_sensor_query_id_ = 0xFF;
+        this->end_sensor_query_();
       }
     }
 
@@ -6704,8 +6690,7 @@ void ToshibaAbClimate::process_received_data_estia_first_gen_(const DataFrame *f
       }
       if (published_polled_sensor)
         ESP_LOGD(TAG, "Estia first-gen sensor: id=0x%02X raw=0x%04X", this->last_sensor_query_id_, value);
-      this->sensor_query_outstanding_ = false;
-      this->last_sensor_query_id_ = 0xFF;
+      this->end_sensor_query_();
     }
     if (!published_polled_sensor) {
       ESP_LOGW(TAG, "Ignoring unmatched Estia sensor reply 0x5C raw=0x%04X", value);
@@ -6716,8 +6701,7 @@ void ToshibaAbClimate::process_received_data_estia_first_gen_(const DataFrame *f
     if (this->sensor_query_outstanding_ || this->last_sensor_query_id_ != 0xFF) {
       ESP_LOGD(TAG, "Estia first-gen sensor not available: id=0x%02X", this->last_sensor_query_id_);
     }
-    this->sensor_query_outstanding_ = false;
-    this->last_sensor_query_id_ = 0xFF;
+    this->end_sensor_query_();
   } else {
     log_raw_data("Estia first-gen", frame->raw, len);
   }

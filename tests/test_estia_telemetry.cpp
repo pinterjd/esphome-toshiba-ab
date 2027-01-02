@@ -2869,14 +2869,14 @@ static void hm_sensor_reply_checks() {
     assert(unit.receive_data_frame(&f));
     near(coil.state, (18 - 32) / 1.8f);
     // Whole °F, signed (a negative reading is unverified): -10 °F -> -23.3 °C.
-    near(hm_sensor_value(0x02, 0xFFF6, MonitorUnit::FAHRENHEIT), -23.333f);
-    near(hm_sensor_value(0x03, 0x0020, MonitorUnit::FAHRENHEIT), 0.0f);
-    near(hm_sensor_value(0x02, 0x0048, MonitorUnit::FAHRENHEIT), 22.222f);
+    near(hm_monitor_value(hm_monitor_default_scale(0x02), 0xFFF6, MonitorUnit::FAHRENHEIT), -23.333f);
+    near(hm_monitor_value(hm_monitor_default_scale(0x03), 0x0020, MonitorUnit::FAHRENHEIT), 0.0f);
+    near(hm_monitor_value(hm_monitor_default_scale(0x02), 0x0048, MonitorUnit::FAHRENHEIT), 22.222f);
     // monitor_temperature_unit: celsius reads whole °C.
-    near(hm_sensor_value(0x02, 0x0016, MonitorUnit::CELSIUS), 22.0f);
-    near(hm_sensor_value(0x02, 0xFFF6, MonitorUnit::CELSIUS), -10.0f);
+    near(hm_monitor_value(hm_monitor_default_scale(0x02), 0x0016, MonitorUnit::CELSIUS), 22.0f);
+    near(hm_monitor_value(hm_monitor_default_scale(0x02), 0xFFF6, MonitorUnit::CELSIUS), -10.0f);
     // Other IDs stay unscaled.
-    near(hm_sensor_value(0x07, 0x01F9, MonitorUnit::FAHRENHEIT), 505.0f);
+    near(hm_monitor_value(hm_monitor_default_scale(0x07), 0x01F9, MonitorUnit::FAHRENHEIT), 505.0f);
   }
 
   // monitor_temperature_unit: celsius through the receive path, and a
@@ -2888,7 +2888,7 @@ static void hm_sensor_reply_checks() {
       unit.set_frame_format(format);
       unit.set_master_address(0x00);
       unit.set_remote_address(0x41);
-      unit.set_monitor_temperature_celsius(celsius);
+      unit.set_monitor_temperature_unit(uint8_t(celsius ? MonitorUnit::CELSIUS : MonitorUnit::FAHRENHEIT));
       unit.set_intake_air_valid_range(-40.0f, 60.0f);  // 22 °F is -5.6 °C, below the default 0-45
       sensor::Sensor intake;
       unit.set_intake_air_temperature_sensor(&intake);
@@ -4159,12 +4159,12 @@ static void hm_monitor_checks() {
   {
     TestEstia unit;
     hm_monitor_setup(unit);
-    unit.set_monitor_temperature_celsius(true);
+    unit.set_monitor_temperature_unit(uint8_t(MonitorUnit::CELSIUS));
     sensor::Sensor to;
     unit.add_polled_sensor(0x19, 1.0f, 0, &to);
     hm_monitor_answer(unit, 0x19, hm_monitor_reply(0x00, 0x41, 0x0016));
     near(to.state, 22.0f);
-    unit.set_monitor_temperature_celsius(false);
+    unit.set_monitor_temperature_unit(uint8_t(MonitorUnit::FAHRENHEIT));
     hm_monitor_answer(unit, 0x19, hm_monitor_reply(0x00, 0x41, 0xFFF6));
     near(to.state, -23.333f);
   }
@@ -4621,7 +4621,7 @@ static void plausibility_checks() {
   {
     TestEstia unit;
     hm_monitor_setup(unit);
-    unit.set_monitor_temperature_celsius(true);
+    unit.set_monitor_temperature_unit(uint8_t(MonitorUnit::CELSIUS));
     sensor::Sensor intake;
     std::vector<float> published;
     intake.add_on_state_callback([&](float v) { published.push_back(v); });

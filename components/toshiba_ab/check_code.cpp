@@ -133,8 +133,7 @@ bool __attribute__((noinline)) ToshibaAbClimate::take_check_code_answer_(const D
   if (!refused && (frame->data_length != CHECK_CODE_MEMORY_BYTES + 6 || d[0] != MARKER_MEMORY || d[4] != 0x00 ||
                    d[5] != (CHECK_CODE_MEMORY_AT >> 8) || d[6] != (CHECK_CODE_MEMORY_AT & 0xFF) || d[7] != 0x00))
     return false;
-  this->sensor_query_outstanding_ = false;
-  this->last_sensor_query_id_ = 0xFF;
+  this->end_sensor_query_();
   if (this->setting_guard_active_())
     return true;
   if (refused) {

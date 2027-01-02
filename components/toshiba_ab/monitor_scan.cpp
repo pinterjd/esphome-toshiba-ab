@@ -610,8 +610,7 @@ void ToshibaAbClimate::scan_close_(uint8_t end, const char *why) {
 #endif
   if (s.awaiting) {
     s.awaiting = false;
-    this->sensor_query_outstanding_ = false;
-    this->last_sensor_query_id_ = 0xFF;
+    this->end_sensor_query_();
   }
   s.end = end;
   s.abort_reason = why;
@@ -637,8 +636,7 @@ void ToshibaAbClimate::monitor_scan_finish_code_(uint32_t now, bool busy, bool a
   MonitorScan &s = this->scan_;
   s.awaiting = false;
   s.retried = false;
-  this->sensor_query_outstanding_ = false;
-  this->last_sensor_query_id_ = 0xFF;
+  this->end_sensor_query_();
   if (s.kind == ScanKind::MONITOR) {
     if (s.code == s.last) {
       this->scan_close_(1, nullptr);
@@ -675,8 +673,7 @@ __attribute__((noinline)) void ToshibaAbClimate::scan_answer_(ReadStatus status,
   MonitorScan &s = this->scan_;
   const uint32_t now = scan_millis();
   s.awaiting = false;
-  this->sensor_query_outstanding_ = false;
-  this->last_sensor_query_id_ = 0xFF;
+  this->end_sensor_query_();
   if (status == ReadStatus::BUSY && !s.retried) {
     s.retried = true;
     s.next_ms = now + (s.kind == ScanKind::SNAPSHOT ? SNAPSHOT_RETRY_MS : MONITOR_SCAN_A3_RETRY_MS);
@@ -720,8 +717,7 @@ __attribute__((noinline)) void ToshibaAbClimate::scan_no_answer_(uint32_t now) {
   if (s.kind == ScanKind::SNAPSHOT && !s.retried) {
     s.retried = true;
     s.awaiting = false;
-    this->sensor_query_outstanding_ = false;
-    this->last_sensor_query_id_ = 0xFF;
+    this->end_sensor_query_();
     s.next_ms = now + SNAPSHOT_RETRY_MS;
     return;
   }
@@ -789,8 +785,7 @@ __attribute__((noinline)) void ToshibaAbClimate::monitor_scan_reply_(const DataF
         s.retried = true;
         s.awaiting = false;
         s.next_ms = now + MONITOR_SCAN_A3_RETRY_MS;
-        this->sensor_query_outstanding_ = false;
-        this->last_sensor_query_id_ = 0xFF;
+        this->end_sensor_query_();
         ESP_LOGD(SCAN_TAG, "Code 0x%02X busy (A3); retrying in %us", s.code,
                  static_cast<unsigned>(MONITOR_SCAN_A3_RETRY_MS / 1000));
         return;
